@@ -63,6 +63,7 @@ import shutil
 import sqlite3
 import subprocess
 import threading
+import urllib.error
 import urllib.request
 import webbrowser
 from pathlib import Path
@@ -149,7 +150,7 @@ class PhotoCatalogApp(tk.Tk):
         self._token: str | None = None
         self._sync_lock = threading.Lock()
 
-        # The catalog folder is a git checkout (AppData, branch photocatalog) holding .sql text dumps:
+        # The catalog folder is a git checkout (your data repository, branch photocatalog) holding .sql text dumps:
         # rebuild any .db whose .sql changed since it was last built or saved.
         self._startup_restored = []
         try:
@@ -267,6 +268,7 @@ class PhotoCatalogApp(tk.Tk):
         self._sync_info.pack(side="left", padx=(0, 6))
         self._sync_btn = ttk.Button(sync_row, text="⇅  Sync", command=self._sync)
         self._sync_btn.pack(side="left")
+        ttk.Button(sync_row, text="Data repository…", command=self._edit_data_repo).pack(side="left", padx=(6, 0))
 
         self.after(0, self._refresh_catalog_info)
         self.after(0, self._refresh_sync_info)
@@ -284,7 +286,23 @@ class PhotoCatalogApp(tk.Tk):
             self.db_path.set(p)
             self._refresh_catalog_info()
 
-    # ── data sync (AppData repository, branch photocatalog) ──────────────────
+    # ── data sync (your private data repository; a setting) ──────────────────
+
+    def _edit_data_repo(self):
+        """Show / change the private repository the catalogs sync with (a setting)."""
+        from tkinter import simpledialog
+        current = datasync.current_repository()
+        url = simpledialog.askstring(
+            "Data repository",
+            f"Your private repository for the catalogs (branch {datasync.data_branch()}):",
+            initialvalue=current, parent=self)
+        if not url or url.strip() == current:
+            return
+        try:
+            datasync.set_data_repository(url.strip())
+        except Exception as e:
+            messagebox.showerror("Data repository", str(e))
+        self._refresh_sync_info()
 
     def _refresh_sync_info(self):
         try:
@@ -345,7 +363,7 @@ class PhotoCatalogApp(tk.Tk):
     def _merge_catalog(self):
         """Load an existing catalog from anywhere, merge it into a synced catalog, then Sync (push)."""
         if not datasync.is_repo():
-            messagebox.showerror("Merge", f"{DEFAULT_CATALOG_DIR} is not a synced folder (git checkout of AppData).")
+            messagebox.showerror("Merge", f"{DEFAULT_CATALOG_DIR} is not a synced folder (git checkout of the data repository).")
             return
         cur = self.db_path.get().strip()
         start = Path(cur).parent if cur and Path(cur).parent.exists() else Path.home()
@@ -1740,18 +1758,22 @@ class PhotoCatalogApp(tk.Tk):
                 ssl_ctx = ssl.create_default_context(cafile=certifi.where())
             except ImportError:
                 ssl_ctx = ssl.create_default_context()
-            token = _github_token()
-            if not token:
-                raise RuntimeError("this Mac account is not signed in to GitHub (the repository is private)")
-            self._token = token
-            req = urllib.request.Request(
-                RELEASES_API,
-                headers={"Accept": "application/vnd.github+json",
-                         "Authorization": f"Bearer {token}",
-                         "User-Agent": f"PhotoCatalog/{__version__}"},
-            )
-            with urllib.request.urlopen(req, timeout=8, context=ssl_ctx) as r:
-                data = json.loads(r.read())
+            def get(token):
+                h = {"Accept": "application/vnd.github+json", "User-Agent": f"PhotoCatalog/{__version__}"}
+                if token:
+                    h["Authorization"] = f"Bearer {token}"
+                with urllib.request.urlopen(urllib.request.Request(RELEASES_API, headers=h), timeout=8, context=ssl_ctx) as r:
+                    return json.loads(r.read())
+
+            # public repository: no sign-in; a private one falls back to the Mac's git sign-in
+            self._token = None
+            try:
+                data = get(None)
+            except urllib.error.HTTPError as e:
+                if e.code not in (401, 404) or not (token := _github_token()):
+                    raise
+                self._token = token
+                data = get(token)
 
             tag = data.get("tag_name", "").lstrip("v")
             assets = data.get("assets", [])
@@ -1817,7 +1839,7 @@ class PhotoCatalogApp(tk.Tk):
                 req = urllib.request.Request(
                     self._update_asset_url,
                     headers={"Accept": "application/octet-stream",
-                             "Authorization": f"Bearer {self._token}",
+                             **({"Authorization": f"Bearer {self._token}"} if self._token else {}),
                              "User-Agent": f"PhotoCatalog/{__version__}"},
                 )
                 with urllib.request.urlopen(req, context=ssl_ctx) as resp:

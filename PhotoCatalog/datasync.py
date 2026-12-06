@@ -1,7 +1,7 @@
 """Keep the catalogs in git as text, transparently.
 
-The catalog folder (~/Pictures/PhotoCatalogs) is a clone of the ``photocatalog`` branch of the private
-AppData repository (one data repository for all apps, one branch per app). Inside it, each catalog
+The catalog folder (~/Pictures/PhotoCatalogs) is a clone of the ``photocatalog`` branch of your own
+private data repository (a setting; one data repository for all apps, one branch per app). Inside it, each catalog
 ``<name>/<name>.db`` has a text twin ``<name>/<name>.sql`` (a SQLite dump). Only the ``.sql`` is
 committed; the ``.db`` is what the app works on and is never committed.
 
@@ -24,8 +24,47 @@ import subprocess
 from pathlib import Path
 
 DATA_DIR = Path.home() / "Pictures" / "PhotoCatalogs"
-DATA_REPO = "https://github.com/andreabarsanti-alt/AppData.git"
-DATA_BRANCH = "photocatalog"
+# The data repository is a setting (your own private repository; the code is public, so no default URL):
+# "data_repository" and "data_branch" in ~/.photocatalog_prefs.json, prefilled per installation.
+PREFS_FILE = Path.home() / ".photocatalog_prefs.json"
+DEFAULT_BRANCH = "photocatalog"
+
+
+def _prefs() -> dict:
+    try:
+        return json.loads(PREFS_FILE.read_text())
+    except Exception:
+        return {}
+
+
+def data_repository() -> str:
+    return _prefs().get("data_repository", "")
+
+
+def data_branch() -> str:
+    return _prefs().get("data_branch") or DEFAULT_BRANCH
+
+
+def set_data_repository(url: str, root: Path = DATA_DIR) -> None:
+    """Saves the setting and, if the catalog folder is already a checkout, points its origin at ``url``."""
+    p = _prefs()
+    p["data_repository"] = url
+    p.setdefault("data_branch", data_branch())
+    PREFS_FILE.write_text(json.dumps(p, indent=2))
+    if (root / ".git").exists():
+        r = subprocess.run([GIT, "-C", str(root), "remote", "set-url", "origin", url], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise SyncError(r.stderr.strip())
+
+
+def current_repository(root: Path = DATA_DIR) -> str:
+    """The catalog folder's origin, or the setting."""
+    if (root / ".git").exists():
+        r = subprocess.run([GIT, "-C", str(root), "remote", "get-url", "origin"], capture_output=True, text=True)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    return data_repository()
+
 GIT = "/usr/bin/git" if Path("/usr/bin/git").exists() else "git"
 
 GITIGNORE = """\
@@ -215,7 +254,7 @@ def status(root: Path = DATA_DIR) -> dict:
 def sync(root: Path = DATA_DIR) -> str:
     """Commit, pull (rebase), rebuild catalogs that changed, push. Returns a short report."""
     if not is_repo(root):
-        raise SyncError(f"{root} is not a git checkout of AppData/{DATA_BRANCH}.")
+        raise SyncError(f"{root} is not a git checkout of the data repository (branch {data_branch()}).")
     commit("Update catalogs", root)
     try:
         git(root, "pull", "--rebase", "-q")
@@ -233,11 +272,15 @@ def sync(root: Path = DATA_DIR) -> str:
     return report
 
 
-def clone(dest: Path = DATA_DIR, url: str = DATA_REPO) -> None:
-    """Clone the photocatalog branch into ``dest`` (which must not exist or be empty)."""
+def clone(dest: Path = DATA_DIR, url: str | None = None) -> None:
+    """Clone the data branch of the data repository (the setting, or ``url``) into ``dest`` (which must not
+    exist or be empty)."""
+    url = url or data_repository()
+    if not url:
+        raise SyncError("No data repository set (data_repository in ~/.photocatalog_prefs.json).")
     if dest.exists() and any(dest.iterdir()):
         raise SyncError(f"{dest} is not empty.")
-    r = subprocess.run([GIT, "clone", "-q", "--branch", DATA_BRANCH, "--single-branch", url, str(dest)],
+    r = subprocess.run([GIT, "clone", "-q", "--branch", data_branch(), "--single-branch", url, str(dest)],
                        capture_output=True, text=True)
     if r.returncode != 0:
         raise SyncError(r.stderr.strip())
