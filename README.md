@@ -56,7 +56,9 @@ The GUI has four tabs:
 
 `~/Pictures/PhotoCatalogs` is a checkout of the `photocatalog` branch of the private AppData data
 repository. Each catalog is stored there as `<name>.sql`, a text dump; the app rebuilds `<name>.db`
-from it whenever it changes, so you only ever work with the `.db`. The `.sql` is saved and committed
+from it whenever it changes, so you only ever work with the `.db`. **Merge…** loads an existing
+catalog from anywhere (e.g. an external drive), merges it into the current synced catalog (or makes
+it a new one) and syncs. The `.sql` is saved and committed
 after every command and when the app quits; **⇅ Sync** (catalog bar) pulls and pushes. On a new Mac:
 
 ```bash

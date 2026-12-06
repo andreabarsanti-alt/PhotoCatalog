@@ -29,7 +29,7 @@ if len(sys.argv) > 1 and sys.argv[1] == "--photocatalog-cli":
     except Exception:
         pass
 
-    _known = {"build-catalog", "find-duplicates", "serve-duplicates", "compute-hashes"}
+    _known = {"build-catalog", "find-duplicates", "serve-duplicates", "compute-hashes", "merge-catalog"}
     _rest = sys.argv[2:]
     # Strip any bootloader-injected flags before the actual subcommand
     while _rest and _rest[0].startswith("-") and _rest[0] not in _known:
@@ -44,6 +44,8 @@ if len(sys.argv) > 1 and sys.argv[1] == "--photocatalog-cli":
         from PhotoCatalog.serve_duplicates import main
     elif subcmd == "compute-hashes":
         from PhotoCatalog.enrich import main
+    elif subcmd == "merge-catalog":
+        from PhotoCatalog.merge_catalog import main
     else:
         print(f"Unknown sub-command: {subcmd!r}  (sys.argv was: {sys.argv!r})", file=sys.stderr)
         sys.exit(1)
@@ -225,7 +227,10 @@ class PhotoCatalogApp(tk.Tk):
         self._db_combo.bind("<<ComboboxSelected>>", lambda _: self._refresh_catalog_info())
         self._db_combo.bind("<FocusOut>", lambda _: self._refresh_catalog_info())
 
-        ttk.Button(frame, text="Browse…", command=self._browse_db).grid(row=0, column=1)
+        db_btns = ttk.Frame(frame)
+        db_btns.grid(row=0, column=1)
+        ttk.Button(db_btns, text="Browse…", command=self._browse_db).pack(side="left")
+        ttk.Button(db_btns, text="Merge…", command=self._merge_catalog).pack(side="left", padx=(4, 0))
 
         self._catalog_info = ttk.Label(frame, text="", foreground="gray")
         self._catalog_info.grid(row=1, column=0, sticky="w", pady=(2, 0))
@@ -310,6 +315,55 @@ class PhotoCatalogApp(tk.Tk):
             self.after(0, done)
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _merge_catalog(self):
+        """Load an existing catalog from anywhere, merge it into a synced catalog, then Sync (push)."""
+        if not datasync.is_repo():
+            messagebox.showerror("Merge", f"{DEFAULT_CATALOG_DIR} is not a synced folder (git checkout of AppData).")
+            return
+        cur = self.db_path.get().strip()
+        start = Path(cur).parent if cur and Path(cur).parent.exists() else Path.home()
+        src = filedialog.askopenfilename(
+            title="Catalog to merge (it is only read)",
+            initialdir=str(start),
+            filetypes=[("Catalog", "*.db *.sql"), ("All files", "*.*")],
+        )
+        if not src:
+            return
+        src_p = Path(src)
+        in_repo = bool(cur) and Path(cur).resolve().is_relative_to(DEFAULT_CATALOG_DIR.resolve())
+        new_target = DEFAULT_CATALOG_DIR / src_p.stem / f"{src_p.stem}.db"
+        if in_repo and Path(cur).resolve() != src_p.resolve():
+            ans = messagebox.askyesnocancel(
+                "Merge catalog",
+                f"Merge\n  {src_p}\n\ninto the current catalog\n  {Path(cur).stem}?\n\n"
+                f"Yes = merge into {Path(cur).stem}\n"
+                f"No = make it a synced catalog of its own ({new_target.stem})\n\n"
+                "The other file is only read. Afterwards the result is synced (pushed).",
+            )
+            if ans is None:
+                return
+            target = Path(cur) if ans else new_target
+        else:
+            if not messagebox.askokcancel(
+                "Merge catalog",
+                f"Bring\n  {src_p}\n\ninto the synced folder as catalog {new_target.stem}?\n"
+                f"(merged into it if it already exists)\n\nThe other file is only read. Afterwards it is synced (pushed).",
+            ):
+                return
+            target = new_target
+        self.db_path.set(str(target))
+        cmd = _python_cmd() + ["PhotoCatalog.merge_catalog" if not getattr(sys, "frozen", False) else "merge-catalog",
+                               "--db", str(target), "--from", str(src_p)]
+        self._run_cmd(cmd, on_done=lambda rc: self.after(0, self._after_merge, rc))
+
+    def _after_merge(self, rc: int):
+        self._refresh_catalog_info()
+        self._update_combo_values()
+        if rc == 0:
+            self._sync()
+        else:
+            messagebox.showerror("Merge", "The merge failed; see the output. Nothing was pushed.")
 
     # ── notebook ──────────────────────────────────────────────────────────────
 
@@ -1902,7 +1956,7 @@ class PhotoCatalogApp(tk.Tk):
 
     # ── subprocess runner ─────────────────────────────────────────────────────
 
-    def _run_cmd(self, cmd: list[str], caffeinate: bool = False):
+    def _run_cmd(self, cmd: list[str], caffeinate: bool = False, on_done=None):
         if self._proc and self._proc.poll() is None:
             if not messagebox.askyesno(
                 "Already running",
@@ -1943,6 +1997,8 @@ class PhotoCatalogApp(tk.Tk):
                 self._output_q.put(line)
             proc.wait()
             self._save_catalogs(f"{label} ({Path(db_for_commit).stem or 'catalog'})")
+            if on_done is not None and self._proc is proc:
+                on_done(proc.returncode)
             # Only signal completion if we are still the current process;
             # prevents a spurious "Done" when this proc was stopped early.
             if self._proc is proc:

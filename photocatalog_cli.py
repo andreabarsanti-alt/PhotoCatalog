@@ -12,6 +12,7 @@ Usage:
     PhotoCatalogCLI find-duplicates [args...]
     PhotoCatalogCLI serve-duplicates [args...]
     PhotoCatalogCLI compute-hashes [args...]
+    PhotoCatalogCLI merge-catalog --db <into> --from <other .db/.sql>
 """
 import multiprocessing
 import sys
@@ -28,7 +29,7 @@ if len(sys.argv) >= 3 and sys.argv[1] == "-c":
     exec(sys.argv[2])  # noqa: S102
     sys.exit(0)
 
-_KNOWN = {"build-catalog", "find-duplicates", "serve-duplicates", "compute-hashes"}
+_KNOWN = {"build-catalog", "find-duplicates", "serve-duplicates", "compute-hashes", "merge-catalog"}
 
 # The PyInstaller bootloader may inject flags like -B before the subcommand.
 # Only strip flags that are NOT known subcommands.
@@ -57,5 +58,7 @@ elif subcmd == "serve-duplicates":
     from PhotoCatalog.serve_duplicates import main
 elif subcmd == "compute-hashes":
     from PhotoCatalog.enrich import main
+elif subcmd == "merge-catalog":
+    from PhotoCatalog.merge_catalog import main
 
 main()

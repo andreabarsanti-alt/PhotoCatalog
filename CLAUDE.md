@@ -15,6 +15,7 @@ PhotoCatalog/           # Python package
     serve_duplicates.py    # Web UI: two-pane duplicate browser with image previews
     enrich.py              # Computed enrichment: perceptual hashes, iCloud download
     datasync.py            # Catalog folder ⇄ git (AppData repo, branch photocatalog) as .sql text dumps
+    merge_catalog.py       # CLI: merge another catalog (.db/.sql) into one (GUI: Merge… then Sync)
     sources/
         mac_photos.py   # Ingest via osxphotos Python library
         lightroom.py    # Ingest via direct SQLite read of .lrcat
@@ -151,4 +152,8 @@ That folder is a git checkout of the **`photocatalog` branch of the private AppD
   It runs at GUI start, after Sync, and in `db.connect()` (so CLI use is covered too).
 - `datasync.commit()` dumps every catalog and commits: after every GUI command and on quit. **Sync** (button in the
   catalog bar) = commit, `pull --rebase`, restore, push. A conflicting `.sql` aborts the rebase and reports it.
-- Catalogs outside that folder (e.g. on an external drive) are not synced.
+- Catalogs outside that folder (e.g. on an external drive) are not synced; bring them in with **Merge…** (catalog bar):
+  pick any `.db`/`.sql` (only read), merge into the current synced catalog or into a new one named after it, then Sync.
+  Merge matches photos on `source_file`, fills empty columns, adds sources, newest `decided_at` wins, adds the other
+  catalog's groups (renumbered) for photos not yet grouped; idempotent; older schemas OK (common columns only).
+- General rules for app data and sync: personal skill `app-development-guidelines`.
