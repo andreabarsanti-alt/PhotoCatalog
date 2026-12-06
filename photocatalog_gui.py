@@ -68,10 +68,11 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, scrolledtext
 
 from PhotoCatalog import __version__
+from PhotoCatalog import datasync
 
 SCRIPT_DIR = Path(__file__).parent.resolve()
 VENV_PYTHON = str(SCRIPT_DIR / ".venv" / "bin" / "python3")
-DEFAULT_CATALOG_DIR = Path.home() / "Pictures" / "PhotoCatalogs"
+DEFAULT_CATALOG_DIR = datasync.DATA_DIR
 GITHUB_REPO = "andreabarsanti-alt/PhotoCatalog"
 RELEASES_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 INSTALL_DIR = Path("/Applications")
@@ -118,11 +119,22 @@ class PhotoCatalogApp(tk.Tk):
         self._cancel = threading.Event()
         self._latest_version: str | None = None
         self._update_asset_url: str | None = None
+        self._sync_lock = threading.Lock()
+
+        # The catalog folder is a git checkout (AppData, branch photocatalog) holding .sql text dumps:
+        # rebuild any .db whose .sql changed since it was last built or saved.
+        self._startup_restored = []
+        try:
+            self._startup_restored = datasync.restore_all()
+        except Exception as e:
+            self._startup_restored = [f"error: {e}"]
 
         self._build_db_bar()
         self._build_notebook()
         self._build_output()
         self._poll_output()
+        for r in self._startup_restored:
+            self._append(f"Catalog updated from synced data: {r}\n")
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
@@ -146,7 +158,7 @@ class PhotoCatalogApp(tk.Tk):
     def _find_catalogs(self) -> list[str]:
         if not DEFAULT_CATALOG_DIR.exists():
             return []
-        return [str(p) for p in sorted(DEFAULT_CATALOG_DIR.rglob("*.db"))]
+        return [str(p) for p in datasync.catalogs(DEFAULT_CATALOG_DIR)]
 
     def _find_photo_libraries(self) -> list[str]:
         found = []
@@ -216,9 +228,17 @@ class PhotoCatalogApp(tk.Tk):
         ttk.Button(frame, text="Browse…", command=self._browse_db).grid(row=0, column=1)
 
         self._catalog_info = ttk.Label(frame, text="", foreground="gray")
-        self._catalog_info.grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 0))
+        self._catalog_info.grid(row=1, column=0, sticky="w", pady=(2, 0))
+
+        sync_row = ttk.Frame(frame)
+        sync_row.grid(row=1, column=1, sticky="e", pady=(2, 0))
+        self._sync_info = ttk.Label(sync_row, text="", foreground="gray")
+        self._sync_info.pack(side="left", padx=(0, 6))
+        self._sync_btn = ttk.Button(sync_row, text="⇅  Sync", command=self._sync)
+        self._sync_btn.pack(side="left")
 
         self.after(0, self._refresh_catalog_info)
+        self.after(0, self._refresh_sync_info)
 
     def _browse_db(self):
         init = Path(self.db_path.get()).parent
@@ -232,6 +252,64 @@ class PhotoCatalogApp(tk.Tk):
         if p:
             self.db_path.set(p)
             self._refresh_catalog_info()
+
+    # ── data sync (AppData repository, branch photocatalog) ──────────────────
+
+    def _refresh_sync_info(self):
+        try:
+            s = datasync.status()
+        except Exception as e:
+            self._sync_info.config(text=f"Sync: {e}")
+            return
+        if not s.get("repo"):
+            self._sync_info.config(text="Not synced (catalog folder is not a git checkout)")
+            self._sync_btn.state(["disabled"])
+            return
+        parts = []
+        if s["changes"]:
+            parts.append(f"{s['changes']} unsaved")
+        if s["ahead"]:
+            parts.append(f"{s['ahead']} to push")
+        if s["behind"]:
+            parts.append(f"{s['behind']} to pull")
+        self._sync_info.config(text="Synced: " + (", ".join(parts) if parts else "up to date"))
+
+    def _save_catalogs(self, message: str):
+        """Write every catalog's .sql and commit (no network). Safe from any thread."""
+        with self._sync_lock:
+            try:
+                datasync.commit(message)
+            except Exception as e:
+                self._output_q.put(f"\n(sync) could not save catalogs to git: {e}\n")
+        self.after(0, self._refresh_sync_info)
+
+    def _sync(self):
+        if self._proc and self._proc.poll() is None:
+            messagebox.showinfo("Sync", "Stop the running command first (the catalog is in use).")
+            return
+        self._sync_btn.state(["disabled"])
+        self._sync_info.config(text="Syncing…")
+
+        def worker():
+            try:
+                with self._sync_lock:
+                    msg = datasync.sync()
+                ok = True
+            except Exception as e:
+                msg, ok = str(e), False
+
+            def done():
+                self._sync_btn.state(["!disabled"])
+                self._refresh_sync_info()
+                self._refresh_catalog_info()
+                self._update_combo_values()
+                if ok:
+                    self._status.config(text=msg)
+                else:
+                    messagebox.showerror("Sync failed", msg)
+            self.after(0, done)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     # ── notebook ──────────────────────────────────────────────────────────────
 
@@ -1742,6 +1820,8 @@ class PhotoCatalogApp(tk.Tk):
                 self._proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 self._proc.kill()
+        # Save every catalog's .sql and commit (pushing is up to Sync).
+        self._save_catalogs("Update catalogs")
         # Force-exit so any remaining daemon threads don't keep the process alive.
         import os as _os
         _os._exit(0)
@@ -1836,6 +1916,9 @@ class PhotoCatalogApp(tk.Tk):
                 self._proc.kill()
 
         self._record_catalog_used(self.db_path.get().strip())
+        db_for_commit = self.db_path.get().strip()
+        prefix = len(_python_cmd())
+        label = _module_to_subcmd(cmd[prefix]).replace("-", " ") if len(cmd) > prefix else "update"
         self._clear()
         self._status.config(text="Running…")
         display = " ".join(f'"{c}"' if " " in c else c for c in cmd)
@@ -1859,6 +1942,7 @@ class PhotoCatalogApp(tk.Tk):
             for line in proc.stdout:
                 self._output_q.put(line)
             proc.wait()
+            self._save_catalogs(f"{label} ({Path(db_for_commit).stem or 'catalog'})")
             # Only signal completion if we are still the current process;
             # prevents a spurious "Done" when this proc was stopped early.
             if self._proc is proc:

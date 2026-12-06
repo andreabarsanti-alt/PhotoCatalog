@@ -52,6 +52,17 @@ The GUI has four tabs:
 3. **Browse Duplicates** → review each group, mark one copy as Keep and the rest as Discard
 4. *(coming soon)* Resolve — safe bulk-move of discarded copies
 
+### Catalogs on several Macs (Sync)
+
+`~/Pictures/PhotoCatalogs` is a checkout of the `photocatalog` branch of the private AppData data
+repository. Each catalog is stored there as `<name>.sql`, a text dump; the app rebuilds `<name>.db`
+from it whenever it changes, so you only ever work with the `.db`. The `.sql` is saved and committed
+after every command and when the app quits; **⇅ Sync** (catalog bar) pulls and pushes. On a new Mac:
+
+```bash
+git clone --branch photocatalog --single-branch https://github.com/andreabarsanti-alt/AppData.git ~/Pictures/PhotoCatalogs
+```
+
 ---
 
 ## Command-line usage

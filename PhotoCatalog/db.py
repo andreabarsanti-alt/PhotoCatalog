@@ -154,7 +154,12 @@ LEFT JOIN duplicate_groups fn ON fn.photo_id = p.id AND fn.strategy = 'filename'
 
 
 def connect(db_path: str) -> sqlite3.Connection:
-    """Open a SQLite connection with tuned PRAGMAs."""
+    """Open a SQLite connection with tuned PRAGMAs.
+
+    If the catalog lives in the synced folder and its .sql text twin is newer (e.g. pulled from
+    another Mac), the .db is rebuilt from it first (see datasync)."""
+    from .datasync import connect_hook
+    connect_hook(str(db_path))
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")

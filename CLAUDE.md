@@ -14,6 +14,7 @@ PhotoCatalog/           # Python package
     explore_duplicates.py  # CLI: browse duplicate groups (terminal + HTML report)
     serve_duplicates.py    # Web UI: two-pane duplicate browser with image previews
     enrich.py              # Computed enrichment: perceptual hashes, iCloud download
+    datasync.py            # Catalog folder ⇄ git (AppData repo, branch photocatalog) as .sql text dumps
     sources/
         mac_photos.py   # Ingest via osxphotos Python library
         lightroom.py    # Ingest via direct SQLite read of .lrcat
@@ -136,8 +137,18 @@ Groups are sorted by score descending (strongest first), then by group_id.
 
 ## Next steps (in order)
 1. **Resolve duplicates** — safe strategy to mark which copy to keep (prefer MacPhotos > Lightroom > Folder, tiebreak by file size), move or record discards
-2. **Multi-machine export** — portable DB or sync mechanism so the catalog can be used on different personal machines
+2. ~~Multi-machine export~~ — done: catalogs sync through AppData (see below)
 
-## Catalog location
+## Catalog location and sync
 Catalogs are stored in `/Users/andrea/Pictures/PhotoCatalogs/`.
 Example: `/Users/andrea/Pictures/PhotoCatalogs/MyCatalog/MyCatalog.db`
+
+That folder is a git checkout of the **`photocatalog` branch of the private AppData repository**
+(one data repository for all apps, one branch per app; BackupManager is branch `backupmanager`).
+- Git holds only `<name>/<name>.sql` (a `sqlite3` `iterdump`); `.db`, `-wal`, `-shm`, `.db.bak`, `icloud_downloads/` are ignored.
+- `datasync.restore()` rebuilds a `.db` from its `.sql` when the `.sql`'s sha256 differs from the one recorded in
+  `.git/photocatalog-sync.json` (i.e. it changed through a pull), keeping the old `.db` as `.db.bak`.
+  It runs at GUI start, after Sync, and in `db.connect()` (so CLI use is covered too).
+- `datasync.commit()` dumps every catalog and commits: after every GUI command and on quit. **Sync** (button in the
+  catalog bar) = commit, `pull --rebase`, restore, push. A conflicting `.sql` aborts the rebase and reports it.
+- Catalogs outside that folder (e.g. on an external drive) are not synced.
