@@ -81,6 +81,30 @@ INSTALL_DIR = Path("/Applications")
 PREFS_FILE = Path.home() / ".photocatalog_prefs.json"
 
 
+def _github_token() -> str | None:
+    """The Mac's GitHub sign-in (the one git and Sync use, kept in the keychain). The repository is
+    private, so the releases API needs it; None when this account isn't signed in."""
+    try:
+        r = subprocess.run(
+            ["/usr/bin/git", "credential", "fill"],
+            input="protocol=https\nhost=github.com\n\n", capture_output=True, text=True, timeout=15,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "/usr/bin/false", "SSH_ASKPASS": "/usr/bin/false"},
+        )
+        for line in r.stdout.splitlines():
+            if line.startswith("password="):
+                return line[len("password="):] or None
+    except Exception:
+        pass
+    return None
+
+
+def _version_tuple(v: str) -> tuple:
+    try:
+        return tuple(int(x) for x in v.lstrip("v").split("."))
+    except ValueError:
+        return ()
+
+
 def _python_cmd() -> list[str]:
     """Return the correct Python invocation prefix depending on environment."""
     if getattr(sys, "frozen", False):
@@ -121,6 +145,8 @@ class PhotoCatalogApp(tk.Tk):
         self._cancel = threading.Event()
         self._latest_version: str | None = None
         self._update_asset_url: str | None = None
+        self._update_asset_name: str | None = None
+        self._token: str | None = None
         self._sync_lock = threading.Lock()
 
         # The catalog folder is a git checkout (AppData, branch photocatalog) holding .sql text dumps:
@@ -1714,9 +1740,14 @@ class PhotoCatalogApp(tk.Tk):
                 ssl_ctx = ssl.create_default_context(cafile=certifi.where())
             except ImportError:
                 ssl_ctx = ssl.create_default_context()
+            token = _github_token()
+            if not token:
+                raise RuntimeError("this Mac account is not signed in to GitHub (the repository is private)")
+            self._token = token
             req = urllib.request.Request(
                 RELEASES_API,
                 headers={"Accept": "application/vnd.github+json",
+                         "Authorization": f"Bearer {token}",
                          "User-Agent": f"PhotoCatalog/{__version__}"},
             )
             with urllib.request.urlopen(req, timeout=8, context=ssl_ctx) as r:
@@ -1728,7 +1759,9 @@ class PhotoCatalogApp(tk.Tk):
                 (a for a in assets if a["name"].endswith(".dmg")), None
             )
             self._latest_version = tag
-            self._update_asset_url = dmg_asset["browser_download_url"] if dmg_asset else None
+            # private repository: download through the API (the browser URL needs a web sign-in)
+            self._update_asset_url = dmg_asset["url"] if dmg_asset else None
+            self._update_asset_name = dmg_asset["name"] if dmg_asset else None
             self.after(0, self._refresh_update_ui)
         except Exception as e:
             msg = f"Could not check for updates: {e}"
@@ -1745,7 +1778,7 @@ class PhotoCatalogApp(tk.Tk):
             self._update_status.config(text="No release information available.")
             return
 
-        if latest == __version__:
+        if _version_tuple(latest) <= _version_tuple(__version__):
             self._update_status.config(
                 text=f"You're up to date  (v{__version__})"
             )
@@ -1766,7 +1799,7 @@ class PhotoCatalogApp(tk.Tk):
             messagebox.showerror("Error", "No DMG download URL available.")
             return
 
-        fname = self._update_asset_url.split("/")[-1]
+        fname = self._update_asset_name or "PhotoCatalog.dmg"
         dest = Path.home() / "Downloads" / fname
 
         self._dl_btn.config(state="disabled")
@@ -1783,7 +1816,9 @@ class PhotoCatalogApp(tk.Tk):
 
                 req = urllib.request.Request(
                     self._update_asset_url,
-                    headers={"User-Agent": f"PhotoCatalog/{__version__}"},
+                    headers={"Accept": "application/octet-stream",
+                             "Authorization": f"Bearer {self._token}",
+                             "User-Agent": f"PhotoCatalog/{__version__}"},
                 )
                 with urllib.request.urlopen(req, context=ssl_ctx) as resp:
                     total = int(resp.headers.get("Content-Length", 0))

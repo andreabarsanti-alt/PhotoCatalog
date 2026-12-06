@@ -12,10 +12,11 @@ them in a web-based UI where you can mark each copy as Keep or Discard.
 
 ### Option A — Download the app (recommended)
 
-1. Go to the [latest release](https://github.com/andreabarsanti-alt/PhotoCatalog/releases/latest)
+1. Signed in to GitHub (the repository is private), go to the [latest release](https://github.com/andreabarsanti-alt/PhotoCatalog/releases/latest)
 2. Download `PhotoCatalog-x.x.x.dmg`
 3. Open the DMG and drag **PhotoCatalog.app** to `/Applications`
-4. Launch from `/Applications` — the app will check for updates automatically on every launch
+4. Launch from `/Applications` — the app will check for updates automatically on every launch, using the
+   Mac's GitHub sign-in (the keychain entry git uses); **About → Download & Install** fetches and installs the new DMG
 
 ### Option B — Run from source (development)
 
