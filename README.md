@@ -20,7 +20,7 @@ Version 2 replaces the Python app (1.x, still in this repository's history).
 3. The app checks for new releases at launch (**PhotoCatalog → Check for Updates…**) and installs them with
    **Download & Install**.
 
-Requires macOS 13 or later, Apple silicon (Intel builds: later).
+Requires macOS 13 or later; runs on Apple silicon and Intel Macs (universal).
 
 ## Use
 
