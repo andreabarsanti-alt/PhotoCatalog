@@ -118,11 +118,13 @@ final class API: @unchecked Sendable {
 
     func stats() -> [String: Any] {
         cat.lock.lock(); defer { cat.lock.unlock() }
-        var k = 0, d = 0, db: Int64 = 0
+        var k = 0, d = 0, db: Int64 = 0, outside = 0
+        let grouped = Set(cat.groups.flatMap(\.photos))
         for x in cat.decisions.values {
             if x.action == "keep" { k += 1 } else if x.action == "discard" { d += 1; db += cat.photo(x.id)?.1.size ?? 0 }
+            if x.action == "discard", x.done == nil, !grouped.contains(x.id) { outside += 1 }
         }
-        return ["keep": k, "discard": d, "discard_bytes": db, "groups": cat.groups.count,
+        return ["keep": k, "discard": d, "discard_bytes": db, "discard_outside": outside, "groups": cat.groups.count,
                 "photos": cat.photos.values.reduce(0) { $0 + $1.count }, "sources": cat.sources.count]
     }
 
@@ -215,19 +217,42 @@ final class API: @unchecked Sendable {
             return try json(stats())
         case ("POST", "reset-decisions"):
             cat.lock.lock()
+            // with no groups given: every decision not handled yet, those of photos outside the groups included
             let only = (body["groups"] as? [Int]).map(Set.init)
             let ids = Set(cat.groups.filter { only == nil || only!.contains($0.id) }.flatMap(\.photos))
-            cat.decisions = cat.decisions.filter { !ids.contains($0.key) || $0.value.done != nil }
+            cat.decisions = cat.decisions.filter { $0.value.done != nil || (only != nil && !ids.contains($0.key)) }
             try cat.saveDecisions()
             cat.lock.unlock()
             git.commit("Clear decisions")
             return try json(stats())
         case ("POST", "auto"):
-            let n = try Duplicates.auto(cat, action: body["action"] as? String ?? "", pattern: (body["pattern"] as? String).flatMap { $0.isEmpty ? nil : $0 },
-                                        field: body["field"] as? String, op: body["op"] as? String ?? "matches", negate: body["negate"] as? Bool ?? false,
-                                        only: (body["groups"] as? [Int]).map(Set.init))
-            git.commit("Rule \(body["action"] as? String ?? ""): \(n) photos")
+            let st = Duplicates.Step(action: body["action"] as? String ?? "", field: body["field"] as? String, op: body["op"] as? String,
+                                     value: (body["value"] ?? body["pattern"]) as? String, negate: body["negate"] as? Bool)
+            let n = try Duplicates.auto(cat, st, only: (body["groups"] as? [Int]).map(Set.init))
+            git.commit("Rule \(st.action): \(n) photos")
             return try json(["changed": n])
+        case ("POST", "flow"):
+            let steps = try JSON.decoder.decode([Duplicates.Step].self, from: JSONSerialization.data(withJSONObject: body["steps"] ?? []))
+            let name = (body["name"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let r = try Duplicates.runFlow(cat, steps: steps, only: (body["groups"] as? [Int]).map(Set.init),
+                                           replace: body["replace"] as? Bool ?? true, finish: body["finish"] as? Bool ?? false)
+            git.commit("Flow\(name.map { " “\($0)”" } ?? ""): \(r.steps.reduce(0, +) + r.finish) decisions" + (r.cleared > 0 ? ", \(r.cleared) earlier rule decisions replaced" : ""))
+            return try json(["cleared": r.cleared, "steps": r.steps, "finish": r.finish])
+        // the flow being edited on this Mac (not synced; presets are)
+        case ("GET", "draft"): return UserDefaults.standard.string(forKey: "reviewFlow") ?? "null"
+        case ("POST", "draft"):
+            UserDefaults.standard.set(try json(body), forKey: "reviewFlow")
+            return #"{"ok":true}"#
+        case ("GET", "presets"): return try JSON.string(cat.presets.values.filter { $0.deleted != true }.sorted { $0.name.lowercased() < $1.name.lowercased() })
+        case ("POST", "presets"):
+            var pr = try JSON.decoder.decode(Preset.self, from: JSONSerialization.data(withJSONObject: body))
+            pr.name = pr.name.trimmingCharacters(in: .whitespaces)
+            guard !pr.name.isEmpty else { throw AppError("Give the preset a name.") }
+            if pr.deleted != true { for st in pr.steps { try Duplicates.check(st) } }
+            pr.at = isoNow()
+            try cat.savePreset(pr)
+            git.commit((pr.deleted == true ? "Delete" : "Save") + " the preset \(pr.name)")
+            return #"{"ok":true}"#
         case ("GET", "pending"): return try JSON.string(Actions.pending(cat))
         case ("POST", "clean"): return try clean(body)
         case ("POST", "export"):

@@ -28,7 +28,8 @@ repository (a setting: **Data Repository…**). All text, one record per line, s
 |---|---|
 | `sources.jsonl` | `id`, `kind` (folder / lightroom / library / photos), `path`, `name`, `machine` (none for an external drive), `user`, `added`, `imported`, `photos` |
 | `photos/<source>.jsonl` | one photo: `key` (path relative to the folder, absolute path for Lightroom, UUID in a library, Photos identifier) and its details (`file`: the original inside a library); `hash` (256-bit pHash), `hash8` (64-bit); `size` + `mtime` to notice changes |
-| `decisions.jsonl` | `id` (`<source>/<key>`), `action` (keep / discard), `at`, `done` (what was done with a discard) |
+| `decisions.jsonl` | `id` (`<source>/<key>`), `action` (keep / discard), `at`, `done` (what was done with a discard), `by` ("rule" when a rule made it; none: by hand) |
+| `presets.jsonl` | Review flows: `name`, `at`, `steps` (`action`, `field`, `op`, `value`, `negate`), `signals`, `video`, `here`, `replace`, `finish`; `deleted` marks a deleted one, so a Sync does not bring it back |
 | `groups.jsonl` | `id`, `score`, `signals` (all eight), `photos` |
 
 `.gitattributes` merges `*.jsonl` with `merge=union`: two Macs changing the catalog at the same time keep both

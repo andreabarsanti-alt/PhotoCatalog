@@ -70,6 +70,18 @@ details summary { cursor: pointer; color: var(--mu); font-size: 12px; }
 body.review main { max-width: none; padding: 0; height: 100vh; display: flex; flex-direction: column; }
 body.review .head { padding: 16px 16px 0; }
 .rv { display: flex; flex: 1; min-height: 0; border-top: 1px solid var(--ln); margin-top: 10px; }
+.rv-flow { width: 330px; flex-shrink: 0; display: flex; flex-direction: column; border-right: 1px solid var(--ln); background: var(--s); min-height: 0; }
+.fl-sec { padding: 10px 12px; border-bottom: 1px solid var(--ln); }
+.fl-sec select, .fl-sec input[type=text] { margin-top: 4px; }
+.fl-sec .sigf { padding: 4px 0; border: 0; grid-template-columns: repeat(4, 1fr); }
+.fl-sec label.ck { display: flex; margin: 6px 0 0; font-size: 12px; }
+.step { display: flex; gap: 8px; align-items: flex-start; padding: 6px 8px; margin-bottom: 4px; border: 1px solid var(--ln); border-radius: 8px; background: var(--bg); font-size: 12px; cursor: grab; }
+.step .n { font-weight: 700; color: var(--mu); min-width: 14px; }
+.step .tx { flex: 1; } .step code { font-size: 11px; }
+.step .ctl { display: flex; gap: 6px; color: var(--mu); } .step .ctl a { cursor: pointer; color: var(--mu); } .step .ctl a:hover { color: var(--ink); text-decoration: none; }
+.add { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--ln); display: flex; flex-direction: column; gap: 2px; }
+.add button { align-self: flex-start; margin-top: 6px; }
+.sigf.vt { grid-template-columns: 1fr 1fr; }
 .rv-left { width: 300px; flex-shrink: 0; display: flex; flex-direction: column; border-right: 1px solid var(--ln); background: var(--s); }
 .rv-right { flex: 1; overflow-y: auto; padding: 16px; }
 .rv-tools { padding: 8px 16px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }

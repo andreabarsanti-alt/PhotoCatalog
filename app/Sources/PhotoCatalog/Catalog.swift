@@ -68,6 +68,21 @@ struct Decision: Codable {
     var action: String          // keep | discard
     var at: String
     var done: String?           // what was done with a discard (moved, added to an album …)
+    var by: String? = nil       // "rule" when a rule made it (running a flow again replaces those); nil: by hand
+}
+
+/// A saved flow: the list filters and the rules, in order. Deleting leaves a line marked deleted, so that a Sync
+/// with a Mac that still has the preset does not bring it back.
+struct Preset: Codable {
+    var name: String
+    var at: String? = nil
+    var steps: [Duplicates.Step] = []
+    var signals: [String]? = nil    // the groups it is for: those that share these signals
+    var video: Bool? = nil
+    var here: Bool? = nil
+    var replace: Bool? = nil        // replace the decisions earlier rules made
+    var finish: Bool? = nil         // end with "keep the last one"
+    var deleted: Bool? = nil
 }
 
 struct Group: Codable {
@@ -84,6 +99,7 @@ final class Catalog: @unchecked Sendable {
     private(set) var photos: [String: [String: Photo]] = [:]     // source id → key → photo
     var decisions: [String: Decision] = [:]
     var groups: [Group] = []
+    private(set) var presets: [String: Preset] = [:]
 
     init(root: URL) {
         self.root = root
@@ -97,6 +113,7 @@ final class Catalog: @unchecked Sendable {
     var sourcesFile: URL { root.appendingPathComponent("sources.jsonl") }
     var decisionsFile: URL { root.appendingPathComponent("decisions.jsonl") }
     var groupsFile: URL { root.appendingPathComponent("groups.jsonl") }
+    var presetsFile: URL { root.appendingPathComponent("presets.jsonl") }
     func photosFile(_ id: String) -> URL { root.appendingPathComponent("photos/\(id).jsonl") }
 
     /// Reads everything from the files (at start and after a Sync brought changes).
@@ -110,15 +127,17 @@ final class Catalog: @unchecked Sendable {
             photos[id] = m
         }
         decisions = Dictionary(readLines(decisionsFile, Decision.self).map { ($0.id, $0) }, uniquingKeysWith: { a, b in a.at >= b.at ? a : b })
+        presets = Dictionary(readLines(presetsFile, Preset.self).map { ($0.name, $0) }, uniquingKeysWith: { a, b in (a.at ?? "") >= (b.at ?? "") ? a : b })
         groups = Array(Dictionary(readLines(groupsFile, Group.self).map { ($0.id, $0) }, uniquingKeysWith: { _, b in b }).values).sorted { $0.id < $1.id }
     }
 
     /// Rewrites every file from memory (after a merge left two lines for one record). True if anything changed.
     func normalize() throws -> Bool {
         lock.lock(); defer { lock.unlock() }
-        let files = [sourcesFile, decisionsFile, groupsFile] + sources.keys.map(photosFile)
+        let files = [sourcesFile, decisionsFile, groupsFile, presetsFile] + sources.keys.map(photosFile)
         let before = files.map { try? Data(contentsOf: $0) }
         try saveSources(); try saveDecisions(); try saveGroups()
+        if !presets.isEmpty { try writeLines(presets.values.sorted { $0.name < $1.name }, to: presetsFile) }
         for id in sources.keys { try savePhotos(id) }
         return files.map { try? Data(contentsOf: $0) } != before
     }
@@ -163,6 +182,12 @@ final class Catalog: @unchecked Sendable {
     func saveGroups() throws {
         lock.lock(); defer { lock.unlock() }
         try writeLines(groups.sorted { $0.id < $1.id }, to: groupsFile)
+    }
+
+    func savePreset(_ p: Preset) throws {
+        lock.lock(); defer { lock.unlock() }
+        presets[p.name] = p
+        try writeLines(presets.values.sorted { $0.name < $1.name }, to: presetsFile)
     }
 
     // MARK: changes

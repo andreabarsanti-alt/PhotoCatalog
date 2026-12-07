@@ -15,19 +15,30 @@ const $ = id => document.getElementById(id);
 const SIGNALS = ["phash", "fuzzy", "dims", "date", "type", "size", "name", "blank"];
 const SIG = { phash: "pHash", fuzzy: "Fuzzy", dims: "Dims", date: "Date", type: "Type", size: "Size", name: "Name", blank: "Blank" };
 const SIG_HELP = { phash: "the same picture (perceptual hash)", fuzzy: "nearly the same picture (light edits, other compression)",
-  dims: "same width and height (either way round)", date: "same capture date", type: "same file type", size: "same file size",
+  dims: "same width and height (either way round)", date: "same capture date and time, to the second", type: "same file type", size: "same file size",
   name: "same file name and capture minute", blank: "nearly uniform pictures (black frames, blank scans)" };
 const KIND = { folder: "Folder", lightroom: "Lightroom", library: "Photos library", photos: "System Photos library" };
 
 let S = null, SOURCES = [], JOB = null, ERR = "", MSG = "", UPDATE = null, POLL = null;
 let FIELDS = [];
 // review state
-let GROUPS = [], ACTIVE = null, DETAIL = null, FILT = new Set(), SHOW_SETTLED = false, ONLY_VIDEO = false, ONLY_HERE = false, HIDE_DISCARDED = false, RULE = null;
+let GROUPS = [], ACTIVE = null, DETAIL = null, FILT = new Set(), SHOW_SETTLED = false, ONLY_VIDEO = false, ONLY_HERE = false, HIDE_DISCARDED = false;
+// the flow: rules run in order on the groups that match the filters; kept between launches, saved as presets in the catalog
+let FLOW = { name: "", steps: [], replace: true, finish: true }, RESULT = null, PRESETS = [], DRAG = null;
+let DRAFT = { action: "prefer_resolution", field: "taken", op: "earliest", value: "", negate: false };
+function saveFlow() { post("draft", { ...FLOW, signals: [...FILT], video: ONLY_VIDEO, here: ONLY_HERE }).catch(() => {}); }
+async function loadFlow() {
+  try {
+    const d = await get("draft"); if (!d) return;
+    FLOW = { name: d.name || "", steps: d.steps || [], replace: d.replace !== false, finish: d.finish !== false };
+    FILT = new Set(d.signals || []); ONLY_VIDEO = !!d.video; ONLY_HERE = !!d.here;
+  } catch (e) { }
+}
 
 async function load() {
   try {
     [S, SOURCES, JOB] = await Promise.all([get("state"), get("sources"), get("job")]);
-    if (route() === "review") GROUPS = await get("groups");
+    if (route() === "review") [GROUPS, PRESETS] = await Promise.all([get("groups"), get("presets")]);
     if (route() === "clean") PENDING = null;
     ERR = "";
   } catch (e) { ERR = e.message; }
@@ -137,7 +148,7 @@ function findPage() {
       <div class="lbl" style="margin-top:12px">Logic</div>
       <label class="ck"><input type="radio" name="lg" ${FIND.logic === "OR" ? "checked" : ""} onchange="FIND.logic='OR'"> any of them (OR)</label>
       <label class="ck"><input type="radio" name="lg" ${FIND.logic === "AND" ? "checked" : ""} onchange="FIND.logic='AND'"> all of them (AND)</label>
-      <div style="margin-top:12px"><label class="ck"><input type="checkbox" ${FIND.keep ? "checked" : ""} onchange="FIND.keep=this.checked"> Keep settled groups (one photo kept) as they are</label></div>
+      <div style="margin-top:12px"><label class="ck"><input type="checkbox" ${FIND.keep ? "checked" : ""} onchange="FIND.keep=this.checked"> Keep the groups already decided (one photo kept) as they are</label></div>
       <div class="btns"><button class="primary" ${S.busy ? "disabled" : ""} onclick="actions.find()">Find duplicates</button></div>
     </div><div class="card"><div class="lbl">Catalog</div><dl>
       <dt>Photos</dt><dd>${num(st.photos)}</dd><dt>Groups</dt><dd>${num(st.groups)} <a href="#/review">review →</a></dd>
@@ -162,57 +173,99 @@ function visible(withSettled) {
 }
 
 function reviewPage() {
-  const list = visible();
+  const list = visible(), st = S.stats;
   const dots = g => `<span class="dots">${SIGNALS.map(k => `<i class="${g.signals[k] ? "y" : ""} ${k === "phash" ? "ph" : k === "fuzzy" ? "fz" : ""}" title="${SIG[k]}"></i>`).join("")}</span>`;
-  const st = S.stats;
-  return `<div class="rv-tools">
-      <span class="sub">${num(list.length)}${list.length !== GROUPS.length ? " of " + num(GROUPS.length) : ""} groups · ${num(st.keep)} kept · ${num(st.discard)} discarded (${bytes(st.discard_bytes)})</span>
-      <span style="flex:1"></span>
-      <span class="sub" title="Settled groups included, also when hidden">For the groups that match the filters:</span>
-      <button onclick="actions.rule('keep_unique')" title="Where only one photo is left, keep it">Keep the last one</button>
-      <button onclick="actions.rule('prefer_resolution')">Prefer higher resolution</button>
-      <button onclick="actions.rule('prefer_bigger')">Prefer bigger file</button>
-      <button onclick="actions.rule('prefer_this_mac')" title="Discard copies that are not on this Mac or a connected drive">Prefer on this Mac</button>
-      <button onclick="RULE = RULE ? null : {field: 'name', op: 'matches', value: '', negate: false}; render()">Prefer by field…</button>
-      <button onclick="RULE = {field: 'taken', op: 'earliest', value: '', negate: false}; render()">Prefer by date…</button>
-      <button class="danger" onclick="actions.resetDecisions()">Clear decisions</button>
-    </div>
-    ${RULE ? `<div class="rv-tools"><span class="sub">${RULE.negate ? "Discard" : "Keep"} the photos whose</span>
-      <select style="width:auto" onchange="RULE.field=this.value; RULE.op=ruleOps()[0][0]; render()">${[["orig_or_name", "file name"], ["path", "path"], ["type", "file type"], ...FIELDS.map(f => [f.value, f.label.toLowerCase()])].map(([v, l]) => `<option value="${v}" ${RULE.field === v ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
-      <select style="width:auto" onchange="RULE.op=this.value; render()">${ruleOps().map(([v, l]) => `<option value="${v}" ${RULE.op === v ? "selected" : ""}>${l}</option>`).join("")}</select>
-      ${NO_VALUE.includes(RULE.op) ? "" : `<input id="rulepat" type="text" style="width:220px" value="${esc(RULE.value || "")}" placeholder="${esc(rulePlaceholder())}" oninput="RULE.value=this.value" onkeydown="if(event.key==='Enter')actions.applyRule()">`}
-      <label class="ck"><input type="checkbox" ${RULE.negate ? "checked" : ""} onchange="RULE.negate=this.checked; render()"> the opposite (discard those)</label>
-      <button class="primary" onclick="actions.applyRule()">Apply</button>
-      <button onclick="actions.rule('prefer_shorter_filename')">Shorter name</button><button onclick="actions.rule('prefer_longer_filename')">Longer name</button>
-      <button onclick="actions.rule('prefer_has_original_filename')">Has original name</button>
-      <button onclick="RULE=null; render()">Cancel</button></div>` : ""}
-    <div class="rv"><div class="rv-left">
-      <div class="sigf">${SIGNALS.map(k => `<span class="sf ${FILT.has(k) ? "on" : ""}" title="${SIG_HELP[k]}" onclick="FILT.has('${k}') ? FILT.delete('${k}') : FILT.add('${k}'); render()">${SIG[k]}</span>`).join("")}
-        <span class="sf ${ONLY_VIDEO ? "on" : ""}" onclick="ONLY_VIDEO=!ONLY_VIDEO; render()" title="Only groups with videos">Video</span>
-        <span class="sf ${ONLY_HERE ? "on" : ""}" onclick="ONLY_HERE=!ONLY_HERE; render()" title="Only groups with photos this Mac can show">Here</span>
-        <span class="sf ${SHOW_SETTLED ? "on" : ""}" onclick="SHOW_SETTLED=!SHOW_SETTLED; render()" title="Also groups with one photo left">Settled</span>
-        <span class="sf ${HIDE_DISCARDED ? "on" : ""}" onclick="HIDE_DISCARDED=!HIDE_DISCARDED; render()" title="Hide discarded photos in a group">Hide ✕</span></div>
+  const chip = (on, click, label, title) => `<span class="sf ${on ? "on" : ""}" title="${esc(title)}" onclick="${click}; render()">${label}</span>`;
+  return `<div class="rv-tools"><span class="sub">${num(GROUPS.length)} groups · ${num(st.keep)} kept · ${num(st.discard)} discarded (${bytes(st.discard_bytes)})</span>
+      ${st.discard_outside ? `<span class="warnt" title="Discards of photos that are in no group (decided before the last Find duplicates). Clean & export still handles them.">· ${num(st.discard_outside)} of them in no group</span>` : ""}</div>
+    <div class="rv">${flowPanel()}
+    <div class="rv-left">
+      <div class="sigf vt">${chip(SHOW_SETTLED, "SHOW_SETTLED=!SHOW_SETTLED", "Show settled", "Also list the groups with one photo left")}${chip(HIDE_DISCARDED, "HIDE_DISCARDED=!HIDE_DISCARDED", "Hide discarded", "Hide the discarded photos of a group")}</div>
+      <div class="sub" style="padding:6px 12px;border-bottom:1px solid var(--ln)">${num(list.length)} groups listed${SHOW_SETTLED ? "" : ` (${num(visible(true).length - list.length)} settled hidden)`}</div>
       <div class="glist" id="glist">${list.map(g => `<div class="gi ${ACTIVE === g.id ? "on" : ""}" onclick="actions.open(${g.id})">
           <div class="nm">${esc(g.label || "group " + g.id)}</div><div class="sub">${g.n} photos${g.discards ? `, ${g.discards} discarded` : ""}${dots(g)}</div></div>`).join("")
-          || `<div class="empty">${GROUPS.length ? "No group matches the filters." : `No groups yet: <a href="#/find">find duplicates</a>.`}</div>`}</div>
+          || `<div class="empty">${GROUPS.length ? "No group to list." : `No groups yet: <a href="#/find">find duplicates</a>.`}</div>`}</div>
     </div><div class="rv-right" id="detail">${detailHtml()}</div></div>`;
 }
 
-// The conditions a "Prefer by field" rule can use on the chosen field, by the field's kind.
+// ---------- the flow ----------
+
+const STEP_TYPES = [
+  ["prefer_resolution", "Keep the highest resolution"], ["prefer_bigger", "Keep the biggest file"],
+  ["prefer_this_mac", "Keep the copies on this Mac or a connected drive"], ["prefer_has_original_filename", "Keep those with an original file name"],
+  ["prefer_shorter_filename", "Keep the shortest file name"], ["prefer_longer_filename", "Keep the longest file name"],
+  ["prefer_field", "Keep by a field…"],
+];
 const NO_VALUE = ["set", "yes", "no", "earliest", "latest", "smallest", "largest"];
-function ruleKind() { return (FIELDS.find(f => f.value === RULE.field) || {}).kind || "text"; }
-function ruleOps() {
+const RULE_FIELDS = () => [["orig_or_name", "file name (original, else on disk)"], ...FIELDS.filter(f => f.value !== "hash").map(f => [f.value, f.label.toLowerCase()])];
+function fieldKind(f) { return (FIELDS.find(x => x.value === f) || {}).kind || "text"; }
+function fieldOps(f) {
   return {
     text: [["matches", "matches"], ["set", "has a value"]],
     date: [["earliest", "is earlier than the others"], ["latest", "is later than the others"], ["before", "is before"], ["after", "is after"], ["on", "is on"], ["set", "has a value"]],
-    number: [["smallest", "is the smallest"], ["largest", "is the largest"], ["less", "is less than"], ["more", "is more than"], ["equal", "is"], ["set", "has a value"]],
+    number: [["largest", "is the largest"], ["smallest", "is the smallest"], ["more", "is more than"], ["less", "is less than"], ["equal", "is"], ["set", "has a value"]],
     flag: [["yes", "is yes"], ["no", "is no"]],
-  }[ruleKind()];
+  }[fieldKind(f)];
 }
-function rulePlaceholder() {
-  if (ruleKind() === "date") return "YYYY, YYYY-MM or YYYY-MM-DD";
-  if (ruleKind() === "number") return { size: "MB", dims: "pixels, longer side", exposure: "seconds, or 1/250", focal: "mm", fnum: "f-number, e.g. 2.8" }[RULE.field] || "number";
+function valueHint(f) {
+  const k = fieldKind(f);
+  if (k === "date") return "YYYY, YYYY-MM or YYYY-MM-DD";
+  if (k === "number") return { size: "MB", dims: "pixels, longer side", exposure: "seconds, or 1/250", focal: "mm", fnum: "f-number, e.g. 2.8" }[f] || "number";
   return "regular expression, any case";
+}
+function stepText(st) {
+  if (st.action !== "prefer_field") return esc((STEP_TYPES.find(t => t[0] === st.action) || [, st.action])[1]);
+  const fl = (RULE_FIELDS().find(x => x[0] === st.field) || [, st.field])[1], op = (fieldOps(st.field).find(x => x[0] === st.op) || [, st.op])[1];
+  return `${st.negate ? "<b>Discard</b>" : "Keep"} those whose <b>${esc(fl)}</b> ${esc(op)}${NO_VALUE.includes(st.op) ? "" : ` <code>${esc(st.value)}</code>`}`;
+}
+
+function flowPanel() {
+  const scope = visible(true).length;
+  const changed = FLOW.name && canon(presetOf(FLOW.name)) !== canon(currentPreset(FLOW.name));
+  const d = DRAFT, isField = d.action === "prefer_field";
+  const r = RESULT;
+  return `<div class="rv-flow">
+    <div class="fl-sec"><div class="hd"><span class="lbl" style="margin:0">Preset</span>
+        <span class="btns" style="margin:0"><button onclick="actions.savePreset(false)" ${FLOW.name ? "" : "disabled"} title="Save the changes to this preset">Save</button><button onclick="actions.savePreset(true)">Save as…</button>${FLOW.name ? `<button class="danger" onclick="actions.deletePreset()" title="Delete this preset">✕</button>` : ""}</span></div>
+      <select onchange="actions.loadPreset(this.value)"><option value="">${FLOW.name ? "— new flow —" : "— not saved —"}</option>${PRESETS.map(p => `<option ${p.name === FLOW.name ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
+      ${changed ? `<div class="sub warnt">Changed since it was saved.</div>` : ""}</div>
+    <div class="fl-sec"><div class="lbl">1 · Groups that share</div>
+      <div class="sigf">${SIGNALS.map(k => `<span class="sf ${FILT.has(k) ? "on" : ""}" title="${SIG_HELP[k]}" onclick="actions.toggleSignal('${k}')">${SIG[k]}</span>`).join("")}</div>
+      <div class="sigf">${`<span class="sf ${ONLY_VIDEO ? "on" : ""}" onclick="ONLY_VIDEO=!ONLY_VIDEO; saveFlow(); render()" title="Only groups with a video">With video</span><span class="sf ${ONLY_HERE ? "on" : ""}" onclick="ONLY_HERE=!ONLY_HERE; saveFlow(); render()" title="Only groups with photos this Mac can reach">On this Mac</span>`}</div>
+      <div class="sub">${scope === GROUPS.length ? `All ${num(scope)} groups` : `${num(scope)} of ${num(GROUPS.length)} groups`} (settled included). None chosen: all groups.</div></div>
+    <div class="fl-sec" style="flex:1;overflow-y:auto"><div class="lbl">2 · Rules, in order</div>
+      <div class="sub" style="margin-bottom:6px">Each rule decides only the photos the rules above left undecided, and only where it can tell them apart. Drag to reorder.</div>
+      ${FLOW.steps.map((st, i) => `<div class="step" draggable="true" ondragstart="DRAG=${i}" ondragover="event.preventDefault()" ondrop="actions.moveStep(DRAG, ${i})">
+          <span class="n">${i + 1}</span><span class="tx">${stepText(st)}${r && r.steps[i] != null ? `<span class="sub"> → ${num(r.steps[i])} discarded</span>` : ""}</span>
+          <span class="ctl"><a onclick="actions.moveStep(${i}, ${i - 1})" title="Up">↑</a><a onclick="actions.moveStep(${i}, ${i + 1})" title="Down">↓</a><a onclick="actions.removeStep(${i})" title="Remove">✕</a></span></div>`).join("")
+        || `<div class="sub" style="padding:6px 0">No rules yet: add one below.</div>`}
+      <div class="add">
+        <select onchange="DRAFT.action=this.value; render()">${STEP_TYPES.map(([v, l]) => `<option value="${v}" ${d.action === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+        ${isField ? `<select onchange="DRAFT.field=this.value; DRAFT.op=fieldOps(this.value)[0][0]; render()">${RULE_FIELDS().map(([v, l]) => `<option value="${v}" ${d.field === v ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
+          <select onchange="DRAFT.op=this.value; render()">${fieldOps(d.field).map(([v, l]) => `<option value="${v}" ${d.op === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+          ${NO_VALUE.includes(d.op) ? "" : `<input id="draftval" type="text" value="${esc(d.value)}" placeholder="${esc(valueHint(d.field))}" oninput="DRAFT.value=this.value" onkeydown="if(event.key==='Enter')actions.addStep()">`}
+          <label class="ck"><input type="checkbox" ${d.negate ? "checked" : ""} onchange="DRAFT.negate=this.checked"> the opposite: discard those</label>` : ""}
+        <button onclick="actions.addStep()">Add rule</button></div></div>
+    <div class="fl-sec"><div class="lbl">3 · Run</div>
+      <label class="ck"><input type="checkbox" ${FLOW.finish ? "checked" : ""} onchange="FLOW.finish=this.checked; saveFlow(); render()"> Then keep the last photo left in each group</label>
+      <label class="ck" title="Decisions you made by hand, and discards already handled, always stay."><input type="checkbox" ${FLOW.replace ? "checked" : ""} onchange="FLOW.replace=this.checked; saveFlow(); render()"> Replace what rules decided before (yours stay)</label>
+      <div class="btns"><button class="primary" ${FLOW.steps.length || FLOW.finish ? "" : "disabled"} onclick="actions.runFlow()">Run on ${num(scope)} groups</button>
+        <button class="danger" onclick="actions.resetDecisions()">Clear decisions…</button></div>
+      ${r ? `<div class="sub" style="margin-top:6px">Last run: ${num(r.steps.reduce((a, b) => a + b, 0))} discarded${r.finish ? `, ${num(r.finish)} kept as the last one` : ""}${r.cleared ? `; ${num(r.cleared)} earlier rule decisions replaced` : ""}.</div>` : ""}</div>
+  </div>`;
+}
+// JSON with sorted keys and no empty values, to compare a flow with its saved preset
+function canon(v) {
+  const c = x => Array.isArray(x) ? x.map(c) : x && typeof x === "object"
+    ? Object.fromEntries(Object.keys(x).sort().filter(k => x[k] != null && x[k] !== "").map(k => [k, c(x[k])])) : x;
+  return JSON.stringify(c(v));
+}
+function currentPreset(name) {
+  return { name, steps: FLOW.steps, signals: [...FILT].sort(), video: ONLY_VIDEO, here: ONLY_HERE, replace: FLOW.replace, finish: FLOW.finish };
+}
+function presetOf(name) {
+  const p = PRESETS.find(x => x.name === name); if (!p) return null;
+  return { name, steps: p.steps.map(st => Object.fromEntries(Object.entries(st).filter(([, v]) => v != null))), signals: [...(p.signals || [])].sort(), video: !!p.video, here: !!p.here, replace: p.replace !== false, finish: !!p.finish };
 }
 
 function detailHtml() {
@@ -281,7 +334,7 @@ function helpPage() {
     <p><b>1. Sources.</b> Add folders, Lightroom Classic catalogs and this account's Photos library, then import them. Importing reads each photo's details and a small
     picture of it to compare content. It can be stopped and continued: files already read are skipped.</p>
     <p><b>2. Find duplicates</b> groups photos by the signals you choose. <b>3. Review</b> shows each group side by side (differences in red): keep or discard,
-    one by one or with a rule for all the groups listed. <b>4. Clean</b> does something with the discards, never deleting them.</p>
+    one by one, or with a flow: rules applied in order, saved as presets. <b>4. Clean</b> does something with the discards, never deleting them.</p>
     <p><b>Several Macs.</b> The catalog is a branch of your private data repository (folder ${esc(S?.data_folder)}); <b>Sync</b> commits, pulls and pushes.
     Every Mac has a name you choose (<b>PhotoCatalog → This Mac's Name…</b>; kept in <code>/Users/Shared/.machine-name</code>, shared with your other apps, never synced).
     Each source belongs to the Mac it was added on, or to an external drive. Photos on another Mac show where they are and can be decided on anywhere;
@@ -315,26 +368,52 @@ window.actions = {
     const scroll = $("glist")?.scrollTop, dscroll = $("detail")?.scrollTop;
     render(); if ($("glist")) $("glist").scrollTop = scroll; if ($("detail")) $("detail").scrollTop = dscroll;
   },
-  rule: async (action, extra) => {
+  toggleSignal: k => { FILT.has(k) ? FILT.delete(k) : FILT.add(k); saveFlow(); render(); },
+  addStep: () => {
+    const d = DRAFT, st = { action: d.action };
+    if (d.action === "prefer_field") {
+      Object.assign(st, { field: d.field, op: d.op, negate: d.negate });
+      if (!NO_VALUE.includes(d.op)) { const v = ($("draftval")?.value || "").trim(); if (!v) { ERR = "Type a value for the rule."; return render(); } st.value = v; }
+    }
+    ERR = ""; FLOW.steps = [...FLOW.steps, st]; RESULT = null; saveFlow(); render();
+  },
+  removeStep: i => { FLOW.steps = FLOW.steps.filter((_, j) => j !== i); RESULT = null; saveFlow(); render(); },
+  moveStep: (from, to) => {
+    if (from == null || to < 0 || to >= FLOW.steps.length || from === to) return;
+    const st = [...FLOW.steps], [x] = st.splice(from, 1); st.splice(to, 0, x);
+    FLOW.steps = st; DRAG = null; RESULT = null; saveFlow(); render();
+  },
+  runFlow: async () => {
     const groups = visible(true).map(g => g.id);
-    try { const r = await post("auto", { action, groups, ...(extra || {}) }); MSG = `${num(r.changed)} photos changed.`; RULE = null; }
-    catch (e) { ERR = e.message; }
-    GROUPS = await get("groups"); S = await get("state");
+    try { ERR = ""; RESULT = await post("flow", { steps: FLOW.steps, groups, replace: FLOW.replace, finish: FLOW.finish, name: FLOW.name }); }
+    catch (e) { ERR = e.message; RESULT = null; }
+    [GROUPS, S] = await Promise.all([get("groups"), get("state")]);
     if (ACTIVE) DETAIL = await get("group/" + ACTIVE).catch(() => null);
     render();
   },
-  applyRule: () => {
-    const needsValue = !NO_VALUE.includes(RULE.op);
-    const pattern = needsValue ? $("rulepat").value.trim() : ""; if (needsValue && !pattern) return;
-    const f = RULE.field;
-    const action = RULE.op !== "matches" ? "prefer_field"
-      : f === "orig_or_name" ? "prefer_filename" : f === "path" ? "prefer_path" : f === "type" ? "prefer_type" : "prefer_field";
-    actions.rule(action, { pattern, field: f === "orig_or_name" ? "name" : f, op: RULE.op, negate: RULE.negate });
+  loadPreset: name => {
+    const p = presetOf(name);
+    if (!p) { FLOW = { name: "", steps: [], replace: true, finish: true }; }
+    else { FLOW = { name, steps: p.steps, replace: p.replace, finish: p.finish }; FILT = new Set(p.signals); ONLY_VIDEO = p.video; ONLY_HERE = p.here; }
+    RESULT = null; saveFlow(); render();
+  },
+  savePreset: async asNew => {
+    let name = FLOW.name;
+    if (asNew || !name) { name = (prompt("Name of the preset", FLOW.name || "") || "").trim(); if (!name) return; }
+    if (asNew && name !== FLOW.name && PRESETS.some(p => p.name === name) && !confirm(`Replace the preset “${name}”?`)) return;
+    try { ERR = ""; await post("presets", currentPreset(name)); FLOW.name = name; saveFlow(); MSG = `Preset “${name}” saved.`; PRESETS = await get("presets"); }
+    catch (e) { ERR = e.message; }
+    render();
+  },
+  deletePreset: async () => {
+    if (!FLOW.name || !confirm(`Delete the preset “${FLOW.name}”? The flow stays here, not saved.`)) return;
+    try { await post("presets", { name: FLOW.name, steps: [], deleted: true }); FLOW.name = ""; saveFlow(); PRESETS = await get("presets"); } catch (e) { ERR = e.message; }
+    render();
   },
   resetDecisions: () => {
-    const gs = visible(true), filtered = gs.length < GROUPS.length;
-    if (confirm(`Clear the decisions of ${filtered ? `the ${num(gs.length)} groups that match the filters` : `all ${num(gs.length)} groups`}, settled ones included?\n\nDiscards already handled (moved, added to an album) keep theirs.`))
-      act(() => post("reset-decisions", { groups: gs.map(g => g.id) })).then(() => ACTIVE && actions.open(ACTIVE));
+    const gs = visible(true), all = gs.length === GROUPS.length, out = S.stats.discard_outside;
+    if (confirm(`Clear the decisions of ${all ? `all ${num(gs.length)} groups${out ? `, and the ${num(out)} discards of photos in no group` : ""}` : `the ${num(gs.length)} groups that share the chosen signals`}?\n\nDiscards already handled (moved, added to an album) keep theirs.`))
+      act(() => post("reset-decisions", all ? {} : { groups: gs.map(g => g.id) })).then(() => { RESULT = null; if (ACTIVE) actions.open(ACTIVE); });
   },
   reveal: id => act(() => post("reveal", { id })),
   clean: (id, kind) => {
@@ -358,4 +437,4 @@ window.actions = {
   installUpdate: () => act(() => post("update/install"), "Installing… PhotoCatalog restarts by itself."),
 };
 
-get("fields").then(f => { FIELDS = f; }).finally(() => { load(); actions.checkUpdate(false); post("fetch").then(load).catch(() => {}); });
+Promise.all([get("fields").then(f => { FIELDS = f; }), loadFlow()]).finally(() => { load(); actions.checkUpdate(false); post("fetch").then(load).catch(() => {}); });

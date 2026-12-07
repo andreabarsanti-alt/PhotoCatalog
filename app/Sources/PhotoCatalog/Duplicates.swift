@@ -136,7 +136,7 @@ enum Duplicates {
         if phash { outer: for i in 0..<hashes.count { for j in (i + 1)..<hashes.count where PHash.distance(hashes[i], hashes[j]) > sameDistance { phash = false; break outer } } }
         let dims = same(g.map(\.dims)), date = same(g.map(\.p.taken))
         let type = same(g.map { $0.p.type?.uppercased() }), size = same(g.map(\.p.size))
-        let name = !g.map(\.stems).reduce(g[0].stems) { $0.intersection($1) }.isEmpty
+        let name = same(g.map { $0.p.taken.map { String($0.prefix(16)) } }) && !g.map(\.stems).reduce(g[0].stems) { $0.intersection($1) }.isEmpty
         let small = g.compactMap(\.small)
         var fz = false
         if small.count >= 2 { outer: for i in 0..<small.count { for j in (i + 1)..<small.count where (small[i] ^ small[j]).nonzeroBitCount <= fuzzyDistance { fz = true; break outer } } }
@@ -177,87 +177,145 @@ enum Duplicates {
 
     // MARK: choosing what to keep
 
-    static func decide(_ cat: Catalog, _ id: String, _ action: String?) {
-        if let action { cat.decisions[id] = Decision(id: id, action: action, at: isoNow(), done: nil) } else { cat.decisions[id] = nil }
+    /// A decision made by hand (`by` nil) or by a rule (`by` "rule": a flow run again replaces those).
+    static func decide(_ cat: Catalog, _ id: String, _ action: String?, by: String? = nil) {
+        if let action { cat.decisions[id] = Decision(id: id, action: action, at: isoNow(), done: nil, by: by) } else { cat.decisions[id] = nil }
     }
 
-    /// Applies a rule to the undecided photos of each group (of `only`, if given). Returns how many photos changed.
-    /// `op` is how a field rule tests the value (see `Fields.test`); "matches" (a regular expression) by default.
-    static func auto(_ cat: Catalog, action: String, pattern: String?, field: String?, op: String = "matches", negate: Bool, only: Set<Int>?) throws -> Int {
-        cat.lock.lock(); defer { cat.lock.unlock() }
-        var changed = 0
-        let rx = op == "matches" ? try pattern.map { try NSRegularExpression(pattern: $0, options: .caseInsensitive) } : nil
-        if action == "prefer_field", op != "matches" { try Fields.check(field ?? "", op, pattern) }
+    /// One step of a flow. Every step looks only at the photos still undecided in each group, so the order matters.
+    ///   keep_unique                 where one photo is left (the others discarded), keep it
+    ///   prefer_resolution, prefer_bigger, prefer_this_mac, prefer_has_original_filename,
+    ///   prefer_shorter_filename, prefer_longer_filename
+    ///   prefer_field                keep the photos whose `field` meets `op` (`value`); `negate` discards them instead
+    /// Photos whose value is unknown are left undecided: a step never discards a photo for lack of information.
+    struct Step: Codable {
+        var action: String
+        var field: String?
+        var op: String?
+        var value: String?
+        var negate: Bool?
+    }
+
+    static let stepActions: Set<String> = ["keep_unique", "prefer_resolution", "prefer_bigger", "prefer_this_mac", "prefer_has_original_filename",
+                                           "prefer_shorter_filename", "prefer_longer_filename", "prefer_field",
+                                           // older names, kept for saved presets: field rules with a regular expression
+                                           "prefer_filename", "prefer_path", "prefer_type",
+                                           "prefer_oldest_taken", "prefer_newest_taken", "prefer_oldest_added", "prefer_newest_added"]
+
+    /// The older single-purpose rules as field steps.
+    static func normalized(_ st: Step) -> Step {
+        var x = st
+        switch st.action {
+        case "prefer_filename": x = Step(action: "prefer_field", field: "orig_or_name", op: "matches", value: st.value, negate: st.negate)
+        case "prefer_path": x = Step(action: "prefer_field", field: "path", op: "matches", value: st.value, negate: st.negate)
+        case "prefer_type": x = Step(action: "prefer_field", field: "type", op: "matches", value: st.value, negate: st.negate)
+        case "prefer_oldest_taken", "prefer_newest_taken", "prefer_oldest_added", "prefer_newest_added":
+            x = Step(action: "prefer_field", field: st.action.hasSuffix("taken") ? "taken" : "added", op: st.action.contains("oldest") ? "earliest" : "latest", value: nil, negate: false)
+        default: break
+        }
+        if x.action == "prefer_field", x.op == nil { x.op = "matches" }
+        return x
+    }
+
+    /// Throws if the step cannot run (unknown action, bad value).
+    static func check(_ st: Step) throws {
+        let st = normalized(st)
+        guard stepActions.contains(st.action) else { throw AppError("Unknown rule \(st.action)") }
+        guard st.action == "prefer_field" else { return }
+        let f = st.field ?? "", op = st.op ?? "matches"
+        guard Fields.list.contains(where: { $0.0 == f }) || f == "orig_or_name" else { throw AppError("Unknown field \(f)") }
+        if op == "matches" {
+            guard let v = st.value, !v.isEmpty else { throw AppError("Type what the \(Fields.label(f)) should match.") }
+            do { _ = try NSRegularExpression(pattern: v, options: .caseInsensitive) } catch { throw AppError("“\(v)” is not a valid regular expression.") }
+        } else { try Fields.check(f, op, st.value) }
+    }
+
+    /// Applies one step to the groups (`only`, if given). Returns how many photos it decided. The caller locks and saves.
+    static func apply(_ cat: Catalog, _ step: Step, only: Set<Int>?) throws -> Int {
+        let st = normalized(step)
+        try check(st)
+        let action = st.action, f = st.field ?? "", op = st.op ?? "matches", negate = st.negate ?? false
+        let rx = action == "prefer_field" && op == "matches" ? try st.value.map { try NSRegularExpression(pattern: $0, options: .caseInsensitive) } : nil
         func matches(_ s: String) -> Bool { rx?.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil }
+        var changed = 0
         for g in cat.groups where only == nil || only!.contains(g.id) {
             if action == "keep_unique" {
                 let survivors = g.photos.filter { cat.decisions[$0]?.action != "discard" }
-                if survivors.count == 1, cat.decisions[survivors[0]]?.action != "keep" { decide(cat, survivors[0], "keep"); changed += 1 }
+                if survivors.count == 1, cat.decisions[survivors[0]] == nil { decide(cat, survivors[0], "keep", by: "rule"); changed += 1 }
                 continue
             }
-            let undecided = g.photos.compactMap { id in cat.decisions[id] == nil ? cat.photo(id).map { (id, $0.0, $0.1) } : nil }
+            let undecided = g.photos.compactMap { id in cat.decisions[id] == nil ? cat.photo(id).map { (id: id, s: $0.0, p: $0.1) } : nil }
             guard undecided.count > 1 else { continue }
             var discard: [String] = []
+            /// Keeps the photos with the best known value; photos with no value are left alone.
+            func best<T: Comparable>(_ value: (Source, Photo) -> T?, highest: Bool) {
+                let known = undecided.compactMap { x in value(x.s, x.p).map { (x.id, $0) } }
+                guard known.count > 1, let target = highest ? known.map(\.1).max() : known.map(\.1).min() else { return }
+                discard = known.filter { $0.1 != target }.map(\.0)
+            }
             switch action {
-            case "prefer_filename", "prefer_path", "prefer_type", "prefer_field":
-                // "earliest", "latest", "smallest", "largest": compared with the other photos of the group
-                let f = field ?? "", relative = Fields.relative.contains(op)
-                var best: String?, bestN: Double?
-                if relative {
-                    if Fields.kind(f) == "date" {
-                        let vs = undecided.compactMap { Fields.date(f, $0.2) }
-                        best = op == "earliest" ? vs.min() : vs.max()
-                    } else {
-                        let vs = undecided.compactMap { Fields.number(f, $0.2) }
-                        bestN = op == "smallest" ? vs.min() : vs.max()
-                    }
-                }
-                let (m, n) = undecided.reduce(into: ([String](), [String]())) { acc, x in
-                    if relative {   // photos without the value are left undecided: they cannot be compared
-                        if best != nil, let d = Fields.date(f, x.2) { if d == best { acc.0.append(x.0) } else { acc.1.append(x.0) } }
-                        if bestN != nil, let v = Fields.number(f, x.2) { if v == bestN { acc.0.append(x.0) } else { acc.1.append(x.0) } }
-                        return
-                    }
-                    if action == "prefer_field", op != "matches" {
-                        if Fields.test(field ?? "", op, pattern, x.1, x.2) { acc.0.append(x.0) } else { acc.1.append(x.0) }
-                        return
-                    }
-                    let v: String
-                    switch action {
-                    case "prefer_path": v = Place.file(x.1, x.2) ?? x.2.key
-                    case "prefer_type": v = x.2.type ?? ""
-                    case "prefer_field": v = Fields.value(field ?? "", x.1, x.2) ?? ""
-                    default: v = x.2.orig ?? x.2.name ?? ""
-                    }
-                    if matches(v) { acc.0.append(x.0) } else { acc.1.append(x.0) }
-                }
-                if !m.isEmpty && !n.isEmpty { discard = negate ? m : n }
-            case "prefer_resolution", "prefer_bigger":
-                func s(_ p: Photo) -> Int64 { action == "prefer_bigger" ? (p.size ?? 0) : Int64(max(p.w ?? 0, p.h ?? 0)) }
-                let best = undecided.map { s($0.2) }.max() ?? 0
-                if best > 0 { discard = undecided.filter { s($0.2) < best }.map(\.0) }
+            case "prefer_resolution": best({ _, p in p.w.flatMap { w in p.h.map { max(w, $0) } }.flatMap { $0 > 0 ? $0 : nil } }, highest: true)
+            case "prefer_bigger": best({ _, p in p.size.flatMap { $0 > 0 ? $0 : nil } }, highest: true)
             case "prefer_shorter_filename", "prefer_longer_filename":
                 let shorter = action.contains("shorter")
-                func len(_ p: Photo) -> Int { let l = [p.orig, p.name].compactMap { $0.map { ($0 as NSString).deletingPathExtension.count } }; return (shorter ? l.min() : l.max()) ?? 0 }
-                let target = shorter ? undecided.map { len($0.2) }.min()! : undecided.map { len($0.2) }.max()!
-                if target > 0 { discard = undecided.filter { len($0.2) != target }.map(\.0) }
+                best({ _, p in
+                    let l = [p.orig, p.name].compactMap { $0.map { ($0 as NSString).deletingPathExtension.count } }.filter { $0 > 0 }
+                    return shorter ? l.min() : l.max()
+                }, highest: !shorter)
             case "prefer_has_original_filename":
-                let has = undecided.filter { $0.2.orig != nil }, not = undecided.filter { $0.2.orig == nil }
-                if !has.isEmpty && !not.isEmpty { discard = not.map(\.0) }
-            case "prefer_oldest_taken", "prefer_newest_taken", "prefer_oldest_added", "prefer_newest_added":
-                let withDate = undecided.compactMap { x -> (String, String)? in (action.hasSuffix("taken") ? x.2.taken : x.2.added).map { (x.0, $0) } }
-                guard withDate.count > 1 else { continue }
-                let target = action.contains("oldest") ? withDate.map(\.1).min()! : withDate.map(\.1).max()!
-                discard = withDate.filter { $0.1 != target }.map(\.0)
+                let has = undecided.filter { $0.p.orig != nil }
+                if !has.isEmpty && has.count < undecided.count { discard = undecided.filter { $0.p.orig == nil }.map(\.id) }
             case "prefer_this_mac":
-                let here = undecided.filter { Place.here($0.1, $0.2) }
-                if !here.isEmpty && here.count < undecided.count { discard = undecided.filter { !Place.here($0.1, $0.2) }.map(\.0) }
+                let here = undecided.filter { Place.here($0.s, $0.p) }
+                if !here.isEmpty && here.count < undecided.count { discard = undecided.filter { !Place.here($0.s, $0.p) }.map(\.id) }
+            case "prefer_field" where Fields.relative.contains(op):
+                if Fields.kind(f) == "date" { best({ _, p in Fields.date(f, p) }, highest: op == "latest") }
+                else { best({ _, p in Fields.number(f, p) }, highest: op == "largest") }
+                if negate {   // discard the best ones instead
+                    let known = Set(undecided.filter { x in Fields.kind(f) == "date" ? Fields.date(f, x.p) != nil : Fields.number(f, x.p) != nil }.map(\.id))
+                    let losers = Set(discard)
+                    discard = discard.isEmpty ? [] : known.subtracting(losers).sorted()
+                }
+            case "prefer_field":
+                var m: [String] = [], n: [String] = []
+                for x in undecided {
+                    let hit: Bool
+                    if op == "matches" { hit = matches(Fields.value(f, x.s, x.p) ?? "") }
+                    else { hit = Fields.test(f, op, st.value, x.s, x.p) }
+                    if hit { m.append(x.id) } else { n.append(x.id) }
+                }
+                if !m.isEmpty && !n.isEmpty { discard = negate ? m : n }
             default: throw AppError("Unknown rule \(action)")
             }
-            for id in discard { decide(cat, id, "discard"); changed += 1 }
+            for id in discard { decide(cat, id, "discard", by: "rule"); changed += 1 }
         }
-        try cat.saveDecisions()
         return changed
+    }
+
+    /// One rule on its own (the older `auto` request).
+    static func auto(_ cat: Catalog, _ step: Step, only: Set<Int>?) throws -> Int {
+        cat.lock.lock(); defer { cat.lock.unlock() }
+        let n = try apply(cat, step, only: only)
+        try cat.saveDecisions()
+        return n
+    }
+
+    /// Runs the steps in order. `replace`: first forget the decisions earlier rules made in these groups (not those
+    /// made by hand, nor discards already handled), so running a changed flow again gives what the new flow says.
+    /// `finish`: end with "keep the last one". Returns (cleared, decided per step, kept by the finish).
+    static func runFlow(_ cat: Catalog, steps: [Step], only: Set<Int>?, replace: Bool, finish: Bool) throws -> (cleared: Int, steps: [Int], finish: Int) {
+        for st in steps { try check(st) }
+        cat.lock.lock(); defer { cat.lock.unlock() }
+        var cleared = 0
+        if replace {
+            let ids = Set(cat.groups.filter { only == nil || only!.contains($0.id) }.flatMap(\.photos))
+            for id in ids where cat.decisions[id]?.by == "rule" && cat.decisions[id]?.done == nil { cat.decisions[id] = nil; cleared += 1 }
+        }
+        var counts: [Int] = []
+        for st in steps { counts.append(try apply(cat, st, only: only)) }
+        let fin = finish ? try apply(cat, Step(action: "keep_unique"), only: only) : 0
+        try cat.saveDecisions()
+        return (cleared, counts, fin)
     }
 }
 
@@ -272,6 +330,8 @@ enum Fields {
         ("rating", "LR rating"), ("pick", "LR pick"), ("color", "LR color"), ("wb", "White balance"), ("gray", "Grayscale"),
         ("hash", "pHash"),
     ]
+
+    static func label(_ f: String) -> String { f == "orig_or_name" ? "file name" : (list.first { $0.0 == f }?.1 ?? f).lowercased() }
 
     static let dates: Set<String> = ["taken", "added", "modified"]
     static let numbers: Set<String> = ["size", "dims", "focal", "fnum", "iso", "exposure", "rating", "pick"]
@@ -368,6 +428,7 @@ enum Fields {
         func n(_ d: Double?) -> String? { d.map { num($0, 4) } }
         func b(_ v: Bool?) -> String? { v.map { $0 ? "yes" : "no" } }
         switch f {
+        case "orig_or_name": return p.orig ?? p.name
         case "source": return s.name
         case "where": return Place.label(s, p)
         case "path": return Place.file(s, p) ?? "Photos: \(p.key)"
