@@ -171,14 +171,15 @@ function reviewPage() {
       <button onclick="actions.rule('prefer_resolution')">Prefer higher resolution</button>
       <button onclick="actions.rule('prefer_bigger')">Prefer bigger file</button>
       <button onclick="actions.rule('prefer_this_mac')" title="Discard copies that are not on this Mac or a connected drive">Prefer on this Mac</button>
-      <button onclick="RULE = RULE ? null : {field: 'name', negate: false}; render()">Prefer by field…</button>
+      <button onclick="RULE = RULE ? null : {field: 'name', op: 'matches', value: '', negate: false}; render()">Prefer by field…</button>
       <button onclick="RULE = null; actions.dateRules()">Prefer by date…</button>
       <button class="danger" onclick="actions.resetDecisions()">Clear decisions</button>
     </div>
     ${RULE ? `<div class="rv-tools"><span class="sub">${RULE.negate ? "Discard" : "Keep"} the photos whose</span>
-      <select style="width:auto" onchange="RULE.field=this.value">${[["orig_or_name", "file name"], ["path", "path"], ["type", "file type"], ...FIELDS.map(f => [f.value, f.label.toLowerCase()])].map(([v, l]) => `<option value="${v}" ${RULE.field === v ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
-      <span class="sub">matches</span><input id="rulepat" type="text" style="width:220px" placeholder="regular expression, any case" onkeydown="if(event.key==='Enter')actions.applyRule()">
-      <label class="ck"><input type="checkbox" ${RULE.negate ? "checked" : ""} onchange="RULE.negate=this.checked; render()"> the opposite (discard matching)</label>
+      <select style="width:auto" onchange="RULE.field=this.value; RULE.op=ruleOps()[0][0]; render()">${[["orig_or_name", "file name"], ["path", "path"], ["type", "file type"], ...FIELDS.map(f => [f.value, f.label.toLowerCase()])].map(([v, l]) => `<option value="${v}" ${RULE.field === v ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
+      <select style="width:auto" onchange="RULE.op=this.value; render()">${ruleOps().map(([v, l]) => `<option value="${v}" ${RULE.op === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+      ${["set", "yes", "no"].includes(RULE.op) ? "" : `<input id="rulepat" type="text" style="width:220px" value="${esc(RULE.value || "")}" placeholder="${esc(rulePlaceholder())}" oninput="RULE.value=this.value" onkeydown="if(event.key==='Enter')actions.applyRule()">`}
+      <label class="ck"><input type="checkbox" ${RULE.negate ? "checked" : ""} onchange="RULE.negate=this.checked; render()"> the opposite (discard those)</label>
       <button class="primary" onclick="actions.applyRule()">Apply</button>
       <button onclick="actions.rule('prefer_shorter_filename')">Shorter name</button><button onclick="actions.rule('prefer_longer_filename')">Longer name</button>
       <button onclick="actions.rule('prefer_has_original_filename')">Has original name</button>
@@ -193,6 +194,22 @@ function reviewPage() {
           <div class="nm">${esc(g.label || "group " + g.id)}</div><div class="sub">${g.n} photos${g.discards ? `, ${g.discards} discarded` : ""}${dots(g)}</div></div>`).join("")
           || `<div class="empty">${GROUPS.length ? "No group matches the filters." : `No groups yet: <a href="#/find">find duplicates</a>.`}</div>`}</div>
     </div><div class="rv-right" id="detail">${detailHtml()}</div></div>`;
+}
+
+// The conditions a "Prefer by field" rule can use on the chosen field, by the field's kind.
+function ruleKind() { return (FIELDS.find(f => f.value === RULE.field) || {}).kind || "text"; }
+function ruleOps() {
+  return {
+    text: [["matches", "matches"], ["set", "has a value"]],
+    date: [["before", "is before"], ["after", "is after"], ["on", "is on"], ["set", "has a value"]],
+    number: [["less", "is less than"], ["more", "is more than"], ["equal", "is"], ["set", "has a value"]],
+    flag: [["yes", "is yes"], ["no", "is no"]],
+  }[ruleKind()];
+}
+function rulePlaceholder() {
+  if (ruleKind() === "date") return "YYYY, YYYY-MM or YYYY-MM-DD";
+  if (ruleKind() === "number") return { size: "MB", dims: "pixels, longer side", exposure: "seconds, or 1/250", focal: "mm", fnum: "f-number, e.g. 2.8" }[RULE.field] || "number";
+  return "regular expression, any case";
 }
 
 function detailHtml() {
@@ -304,10 +321,12 @@ window.actions = {
     render();
   },
   applyRule: () => {
-    const pattern = $("rulepat").value.trim(); if (!pattern) return;
+    const needsValue = !["set", "yes", "no"].includes(RULE.op);
+    const pattern = needsValue ? $("rulepat").value.trim() : ""; if (needsValue && !pattern) return;
     const f = RULE.field;
-    const action = f === "orig_or_name" ? "prefer_filename" : f === "path" ? "prefer_path" : f === "type" ? "prefer_type" : "prefer_field";
-    actions.rule(action, { pattern, field: f, negate: RULE.negate });
+    const action = RULE.op !== "matches" ? "prefer_field"
+      : f === "orig_or_name" ? "prefer_filename" : f === "path" ? "prefer_path" : f === "type" ? "prefer_type" : "prefer_field";
+    actions.rule(action, { pattern, field: f === "orig_or_name" ? "name" : f, op: RULE.op, negate: RULE.negate });
   },
   dateRules: () => {
     const a = prompt("Keep the photo with the earliest or latest date, in each group:\n\n1 = earliest taken, 2 = latest taken, 3 = earliest added, 4 = latest added", "1");

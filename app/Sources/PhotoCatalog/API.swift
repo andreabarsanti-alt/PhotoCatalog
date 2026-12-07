@@ -203,7 +203,7 @@ final class API: @unchecked Sendable {
             guard parts.count > 1, let id = Int(parts[1]) else { throw AppError("Bad group.") }
             return try json(groupView(id))
         case ("GET", "stats"): return try json(stats())
-        case ("GET", "fields"): return try json(Fields.list.map { ["value": $0.0, "label": $0.1] })
+        case ("GET", "fields"): return try json(Fields.list.map { ["value": $0.0, "label": $0.1, "kind": Fields.kind($0.0)] })
         case ("POST", "decide"):
             let ids = body["ids"] as? [String] ?? []
             let action = body["action"] as? String
@@ -224,7 +224,7 @@ final class API: @unchecked Sendable {
             return try json(stats())
         case ("POST", "auto"):
             let n = try Duplicates.auto(cat, action: body["action"] as? String ?? "", pattern: (body["pattern"] as? String).flatMap { $0.isEmpty ? nil : $0 },
-                                        field: body["field"] as? String, negate: body["negate"] as? Bool ?? false,
+                                        field: body["field"] as? String, op: body["op"] as? String ?? "matches", negate: body["negate"] as? Bool ?? false,
                                         only: (body["groups"] as? [Int]).map(Set.init))
             git.commit("Rule \(body["action"] as? String ?? ""): \(n) photos")
             return try json(["changed": n])

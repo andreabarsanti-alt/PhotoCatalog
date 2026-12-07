@@ -182,10 +182,12 @@ enum Duplicates {
     }
 
     /// Applies a rule to the undecided photos of each group (of `only`, if given). Returns how many photos changed.
-    static func auto(_ cat: Catalog, action: String, pattern: String?, field: String?, negate: Bool, only: Set<Int>?) throws -> Int {
+    /// `op` is how a field rule tests the value (see `Fields.test`); "matches" (a regular expression) by default.
+    static func auto(_ cat: Catalog, action: String, pattern: String?, field: String?, op: String = "matches", negate: Bool, only: Set<Int>?) throws -> Int {
         cat.lock.lock(); defer { cat.lock.unlock() }
         var changed = 0
-        let rx = try pattern.map { try NSRegularExpression(pattern: $0, options: .caseInsensitive) }
+        let rx = op == "matches" ? try pattern.map { try NSRegularExpression(pattern: $0, options: .caseInsensitive) } : nil
+        if action == "prefer_field", op != "matches" { try Fields.check(field ?? "", op, pattern) }
         func matches(_ s: String) -> Bool { rx?.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil }
         for g in cat.groups where only == nil || only!.contains(g.id) {
             if action == "keep_unique" {
@@ -199,6 +201,10 @@ enum Duplicates {
             switch action {
             case "prefer_filename", "prefer_path", "prefer_type", "prefer_field":
                 let (m, n) = undecided.reduce(into: ([String](), [String]())) { acc, x in
+                    if action == "prefer_field", op != "matches" {
+                        if Fields.test(field ?? "", op, pattern, x.1, x.2) { acc.0.append(x.0) } else { acc.1.append(x.0) }
+                        return
+                    }
                     let v: String
                     switch action {
                     case "prefer_path": v = Place.file(x.1, x.2) ?? x.2.key
@@ -249,6 +255,89 @@ enum Fields {
         ("rating", "LR rating"), ("pick", "LR pick"), ("color", "LR color"), ("wb", "White balance"), ("gray", "Grayscale"),
         ("hash", "pHash"),
     ]
+
+    static let dates: Set<String> = ["taken", "added", "modified"]
+    static let numbers: Set<String> = ["size", "dims", "focal", "fnum", "iso", "exposure", "rating", "pick"]
+    static let flags: Set<String> = ["edited", "favorite", "live", "burst", "gray"]
+
+    /// How a rule can test the field: "date", "number", "flag" or "text" (a regular expression).
+    static func kind(_ f: String) -> String {
+        dates.contains(f) ? "date" : numbers.contains(f) ? "number" : flags.contains(f) ? "flag" : "text"
+    }
+
+    /// The field as a number: size in MB, dimensions as the longer side in pixels, shutter in seconds.
+    static func number(_ f: String, _ p: Photo) -> Double? {
+        switch f {
+        case "size": return p.size.map { Double($0) / 1_000_000 }
+        case "dims": return p.w.flatMap { w in p.h.map { Double(max(w, $0)) } }
+        case "focal": return p.focal
+        case "fnum": return p.fnum
+        case "iso": return p.iso.map(Double.init)
+        case "exposure": return p.exposure
+        case "rating": return p.rating.map(Double.init)
+        case "pick": return p.pick.map(Double.init)
+        default: return nil
+        }
+    }
+
+    static func flag(_ f: String, _ p: Photo) -> Bool? {
+        switch f {
+        case "edited": return p.edited
+        case "favorite": return p.favorite
+        case "live": return p.live
+        case "burst": return p.burst
+        case "gray": return p.gray
+        default: return nil
+        }
+    }
+
+    /// A number as typed: "12", "2.8", "1/250".
+    static func parse(_ s: String?) -> Double? {
+        guard let s = s?.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: "."), !s.isEmpty else { return nil }
+        let parts = s.split(separator: "/")
+        if parts.count == 2, let a = Double(parts[0]), let b = Double(parts[1]), b != 0 { return a / b }
+        return Double(s)
+    }
+
+    /// A date as typed: YYYY, YYYY-MM, YYYY-MM-DD, optionally with a time; "/" and "." also separate.
+    static func date(_ s: String?) -> String? {
+        guard var s = s?.trimmingCharacters(in: .whitespaces), !s.isEmpty else { return nil }
+        s = s.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ".", with: "-").replacingOccurrences(of: " ", with: "T")
+        return s.range(of: #"^\d{4}(-\d{2}(-\d{2}(T\d{2}(:\d{2}(:\d{2})?)?)?)?)?$"#, options: .regularExpression) != nil ? s : nil
+    }
+
+    /// Throws if the condition cannot be applied to the field.
+    static func check(_ f: String, _ op: String, _ value: String?) throws {
+        switch (kind(f), op) {
+        case ("date", "before"), ("date", "after"), ("date", "on"):
+            if date(value) == nil { throw AppError("Type the date as YYYY, YYYY-MM or YYYY-MM-DD") }
+        case ("number", "less"), ("number", "more"), ("number", "equal"):
+            if parse(value) == nil { throw AppError("Type a number (a shutter speed may be 1/250)") }
+        case ("flag", "yes"), ("flag", "no"), (_, "set"):
+            break
+        default: throw AppError("A rule on \(f) cannot test \"\(op)\"")
+        }
+    }
+
+    /// Whether the photo meets the condition; a photo without the value never does.
+    /// Dates compare at the precision typed: "after 2022-08" means from September 2022.
+    static func test(_ f: String, _ op: String, _ typed: String?, _ s: Source, _ p: Photo) -> Bool {
+        if op == "set" { return value(f, s, p).map { !$0.isEmpty } ?? false }
+        switch kind(f) {
+        case "date":
+            guard let d = date(typed), let v = f == "taken" ? p.taken : f == "added" ? p.added : p.modified else { return false }
+            let cut = String(v.prefix(d.count))
+            return op == "before" ? cut < d : op == "after" ? cut > d : cut == d
+        case "number":
+            guard let n = parse(typed), let v = number(f, p) else { return false }
+            let eps = max(abs(n), 1) * 1e-6
+            return op == "less" ? v < n - eps : op == "more" ? v > n + eps : abs(v - n) <= eps
+        case "flag":
+            guard let v = flag(f, p) else { return false }
+            return op == "yes" ? v : !v
+        default: return false
+        }
+    }
 
     static func value(_ f: String, _ s: Source, _ p: Photo) -> String? {
         func n(_ d: Double?) -> String? { d.map { num($0, 4) } }
