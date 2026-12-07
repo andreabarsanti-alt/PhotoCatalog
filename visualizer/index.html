@@ -70,21 +70,26 @@ details summary { cursor: pointer; color: var(--mu); font-size: 12px; }
 body.review main { max-width: none; padding: 0; height: 100vh; display: flex; flex-direction: column; }
 body.review .head { padding: 16px 16px 0; }
 .rv { display: flex; flex: 1; min-height: 0; border-top: 1px solid var(--ln); margin-top: 10px; }
-.rv-flow { width: 330px; flex-shrink: 0; display: flex; flex-direction: column; border-right: 1px solid var(--ln); background: var(--s); min-height: 0; }
-.fl-sec { padding: 10px 12px; border-bottom: 1px solid var(--ln); }
-.fl-tabs { display: flex; border-bottom: 1px solid var(--ln); }
-.fl-tabs a { flex: 1; text-align: center; padding: 8px 0; font-size: 12px; font-weight: 600; color: var(--mu); cursor: pointer; border-bottom: 2px solid transparent; }
+.band { display: flex; align-items: stretch; border-top: 1px solid var(--ln); margin-top: 10px; background: var(--s); max-height: 44vh; }
+.band.closed { align-items: center; gap: 14px; padding: 6px 16px; font-size: 13px; } .band.closed a { cursor: pointer; }
+.b-sec { flex-shrink: 0; padding: 10px 12px; overflow-y: auto; }
+.b-sec select, .b-sec input[type=text], .b-sec textarea { margin-top: 4px; }
+.b-sec .sigf { padding: 4px 0; border: 0; grid-template-columns: repeat(4, 1fr); }
+.b-sec label.ck { display: flex; margin: 6px 0 0; font-size: 12px; }
+.b-grow { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.b-arrow { align-self: center; font-size: 26px; color: var(--mu); padding: 0 2px; flex-shrink: 0; }
+.b-steps { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; padding-bottom: 4px; }
+.step { width: 190px; flex-shrink: 0; padding: 6px 9px; border: 1px solid var(--ln); border-radius: 8px; background: var(--bg); font-size: 12px; cursor: grab; }
+.step .n { font-weight: 700; color: var(--mu); }
+.step .tx { margin-top: 2px; overflow-wrap: anywhere; } .step code { font-size: 11px; }
+.step .ctl { display: flex; gap: 7px; } .step .ctl a { cursor: pointer; color: var(--mu); } .step .ctl a:hover { color: var(--ink); text-decoration: none; }
+.step.add { width: 250px; cursor: default; border-style: dashed; display: flex; flex-direction: column; gap: 2px; }
+.step.add button { align-self: flex-start; margin-top: 6px; }
+.step.add textarea { font-size: 12px; }
+.fl-tabs { display: flex; border-bottom: 1px solid var(--ln); margin: -4px 0 6px; }
+.fl-tabs a { flex: 1; text-align: center; padding: 4px 0 6px; font-size: 12px; font-weight: 600; color: var(--mu); cursor: pointer; border-bottom: 2px solid transparent; }
 .fl-tabs a.on { color: var(--ink); border-bottom-color: var(--accent); } .fl-tabs a:hover { text-decoration: none; color: var(--ink); }
-.fl-sec select, .fl-sec input[type=text] { margin-top: 4px; }
-.fl-sec .sigf { padding: 4px 0; border: 0; grid-template-columns: repeat(4, 1fr); }
-.fl-sec label.ck { display: flex; margin: 6px 0 0; font-size: 12px; }
-.step { display: flex; gap: 8px; align-items: flex-start; padding: 6px 8px; margin-bottom: 4px; border: 1px solid var(--ln); border-radius: 8px; background: var(--bg); font-size: 12px; cursor: grab; }
-.step .n { font-weight: 700; color: var(--mu); min-width: 14px; }
-.step .tx { flex: 1; } .step code { font-size: 11px; }
-.step .ctl { display: flex; gap: 6px; color: var(--mu); } .step .ctl a { cursor: pointer; color: var(--mu); } .step .ctl a:hover { color: var(--ink); text-decoration: none; }
-.add { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--ln); display: flex; flex-direction: column; gap: 2px; }
-.add button { align-self: flex-start; margin-top: 6px; }
-.add textarea { margin-top: 4px; font-size: 12px; }
+.fl-tabs a.hide { flex: 0 0 22px; }
 .fhelp { font-size: 11px; color: var(--mu); margin-top: 6px; } .fhelp summary { cursor: pointer; } .fhelp code { font-size: 11px; color: var(--ink); }
 .sigf.vt { grid-template-columns: 1fr 1fr; }
 .rv-left { width: 300px; flex-shrink: 0; display: flex; flex-direction: column; border-right: 1px solid var(--ln); background: var(--s); }
