@@ -4,9 +4,12 @@ import CoreGraphics
 import AVFoundation
 import UniformTypeIdentifiers
 
-/// Perceptual hash (pHash, as in Python's imagehash): the picture in grey at (4·n)², its 2-D DCT, the n×n lowest
-/// frequencies, one bit per coefficient above their median. n = 16 (256 bits) groups the same picture; n = 8 (64
-/// bits) is compared by Hamming distance for near matches.
+/// Perceptual hash computed exactly as 1.x did with Python's imagehash.phash on a Pillow image, so the hashes
+/// 1.x stored stay valid: grey as Pillow's convert("L") (L = R·0.299 + G·0.587 + B·0.114 in 16-bit fixed point),
+/// a LANCZOS resize to (4n)² with Pillow's 8-bit fixed-point coefficients, the 2-D DCT, the n×n lowest frequencies,
+/// one bit per coefficient above their median. n = 16 (256 bits) groups the same picture; n = 8 (64 bits) is
+/// compared by Hamming distance for near matches. Decoders differ a little (Apple's HEIC decoder and libheif),
+/// so the same file can come out a few bits apart: `Duplicates.sameDistance`.
 enum PHash {
     private static var tables: [Int: [Double]] = [:]
     private static let tablesLock = NSLock()
@@ -21,33 +24,96 @@ enum PHash {
         return t
     }
 
-    /// Grey pixels of the image squeezed to side × side.
-    static func grey(_ img: CGImage, side: Int) -> [Double]? {
-        var px = [UInt8](repeating: 0, count: side * side)
-        let ok = px.withUnsafeMutableBytes { buf -> Bool in
-            guard let ctx = CGContext(data: buf.baseAddress, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side,
-                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
-            ctx.interpolationQuality = .high
-            ctx.setFillColor(gray: 1, alpha: 1); ctx.fill(CGRect(x: 0, y: 0, width: side, height: side))
-            ctx.draw(img, in: CGRect(x: 0, y: 0, width: side, height: side))
+    /// The picture's grey pixels as Pillow's convert("L") makes them (RGB read in the image's own colour space,
+    /// without colour matching, as Pillow does; alpha ignored).
+    static func grey(_ img: CGImage) -> (w: Int, h: Int, px: [UInt8])? {
+        let w = img.width, h = img.height
+        guard w > 0, h > 0 else { return nil }
+        let space = (img.colorSpace?.model == .rgb ? img.colorSpace : nil) ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        var rgba = [UInt8](repeating: 0, count: w * h * 4)
+        let ok = rgba.withUnsafeMutableBytes { b -> Bool in
+            guard let ctx = CGContext(data: b.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+            ctx.interpolationQuality = .none
+            ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
             return true
         }
-        return ok ? px.map(Double.init) : nil
+        guard ok else { return nil }
+        var g = [UInt8](repeating: 0, count: w * h)
+        rgba.withUnsafeBufferPointer { s in g.withUnsafeMutableBufferPointer { d in
+            for i in 0..<(w * h) {
+                let r: Int = Int(s[i * 4]) * 19595, g: Int = Int(s[i * 4 + 1]) * 38470, b: Int = Int(s[i * 4 + 2]) * 7471
+                d[i] = UInt8((r + g + b + 0x8000) >> 16)
+            } } }
+        return (w, h, g)
     }
 
-    static func hash(_ img: CGImage, size n: Int) -> String? {
+    // Pillow's resampling (Resample.c): LANCZOS (a = 3), 8-bit coefficients with 22 bits of precision, horizontal pass first.
+    private static let precision = 22
+
+    private static func lanczos(_ x: Double) -> Double {
+        func sinc(_ x: Double) -> Double { x == 0 ? 1 : sin(x * .pi) / (x * .pi) }
+        return (-3.0 <= x && x < 3.0) ? sinc(x) * sinc(x / 3) : 0
+    }
+
+    private static func coefficients(_ inSize: Int, _ outSize: Int) -> (ksize: Int, bounds: [(Int, Int)], k: [Int]) {
+        let scale = Double(inSize) / Double(outSize)
+        let filterscale = max(scale, 1)
+        let support = 3.0 * filterscale
+        let ksize = Int(ceil(support)) * 2 + 1
+        var kk = [Int](repeating: 0, count: outSize * ksize)
+        var bounds: [(Int, Int)] = []
+        var k = [Double](repeating: 0, count: ksize)
+        for xx in 0..<outSize {
+            let center = (Double(xx) + 0.5) * scale
+            var ww = 0.0
+            var xmin = Int(center - support + 0.5); if xmin < 0 { xmin = 0 }
+            var xmax = Int(center + support + 0.5); if xmax > inSize { xmax = inSize }; xmax -= xmin
+            for x in 0..<ksize { k[x] = 0 }
+            for x in 0..<xmax { let w = lanczos((Double(x + xmin) - center + 0.5) / filterscale); k[x] = w; ww += w }
+            if ww != 0 { for x in 0..<xmax { k[x] /= ww } }
+            for x in 0..<ksize {
+                let v = k[x] * Double(1 << precision)
+                kk[xx * ksize + x] = v < 0 ? Int(-0.5 + v) : Int(0.5 + v)
+            }
+            bounds.append((xmin, xmax))
+        }
+        return (ksize, bounds, kk)
+    }
+
+    private static func clip8(_ v: Int) -> UInt8 { let s = v >> precision; return UInt8(s < 0 ? 0 : s > 255 ? 255 : s) }
+
+    /// Pillow's Image.resize((n, n), LANCZOS) of an "L" image.
+    static func resize(_ src: [UInt8], _ w: Int, _ h: Int, to n: Int) -> [UInt8] {
+        let hc = coefficients(w, n), vc = coefficients(h, n)
+        var tmp = [UInt8](repeating: 0, count: n * h)
+        src.withUnsafeBufferPointer { s in hc.k.withUnsafeBufferPointer { k in
+            for y in 0..<h { for xx in 0..<n {
+                let (xmin, xmax) = hc.bounds[xx]; var ss = 1 << (precision - 1)
+                let row = y * w + xmin, kr = xx * hc.ksize
+                for x in 0..<xmax { ss += Int(s[row + x]) * k[kr + x] }
+                tmp[y * n + xx] = clip8(ss) } } } }
+        var out = [UInt8](repeating: 0, count: n * n)
+        for yy in 0..<n { let (ymin, ymax) = vc.bounds[yy]; for x in 0..<n {
+            var ss = 1 << (precision - 1)
+            for y in 0..<ymax { ss += Int(tmp[(y + ymin) * n + x]) * vc.k[yy * vc.ksize + y] }
+            out[yy * n + x] = clip8(ss) } }
+        return out
+    }
+
+    /// imagehash.phash of grey pixels, as hex.
+    static func hash(_ g: [UInt8], _ w: Int, _ h: Int, size n: Int) -> String {
         let N = n * 4
-        guard let g = grey(img, side: N) else { return nil }
+        let px = resize(g, w, h, to: N).map(Double.init)
         let c = table(N)
-        // rows: tmp = g · Cᵀ (only the first n columns are needed), then low = C[0..<n] · tmp
         var tmp = [Double](repeating: 0, count: N * n)
         for y in 0..<N { for k in 0..<n {
-            var s = 0.0; for x in 0..<N { s += g[y * N + x] * c[k * N + x] }; tmp[y * n + k] = s } }
+            var s = 0.0; for x in 0..<N { s += px[y * N + x] * c[k * N + x] }; tmp[y * n + k] = s } }
         var low = [Double](repeating: 0, count: n * n)
         for k in 0..<n { for j in 0..<n {
             var s = 0.0; for y in 0..<N { s += c[k * N + y] * tmp[y * n + j] }; low[k * n + j] = s } }
         let sorted = low.sorted()
-        let med = n * n % 2 == 0 ? (sorted[n * n / 2 - 1] + sorted[n * n / 2]) / 2 : sorted[n * n / 2]
+        let med = (sorted[n * n / 2 - 1] + sorted[n * n / 2]) / 2
         var hex = ""; var nibble = 0
         for (i, v) in low.enumerated() {
             nibble = nibble << 1 | (v > med ? 1 : 0)
@@ -56,7 +122,24 @@ enum PHash {
         return hex
     }
 
+    /// Both hashes of a picture: (256 bits, 64 bits).
+    static func hashes(_ img: CGImage) -> (String, String)? {
+        guard let g = grey(img) else { return nil }
+        return (hash(g.px, g.w, g.h, size: 16), hash(g.px, g.w, g.h, size: 8))
+    }
+
     static func bits(_ hex: String) -> Int { hex.reduce(0) { $0 + (Int(String($1), radix: 16) ?? 0).nonzeroBitCount } }
+
+    /// Bits that differ between two hashes of the same length (Int.max if they can't be compared).
+    static func distance(_ a: String, _ b: String) -> Int {
+        guard a.count == b.count else { return .max }
+        var d = 0
+        for (x, y) in zip(a.utf8, b.utf8) {
+            guard let p = Int(String(UnicodeScalar(x)), radix: 16), let q = Int(String(UnicodeScalar(y)), radix: 16) else { return .max }
+            d += (p ^ q).nonzeroBitCount
+        }
+        return d
+    }
 }
 
 enum Media {
@@ -135,13 +218,52 @@ enum Media {
                 p.keywords = iptc[kCGImagePropertyIPTCKeywords] as? [String]
             }
         }
-        if hashing, let img = thumbnail(src, max: 256) { addHashes(&p, img) }
+        if hashing, let img = hashImage(src, ext: ext) { addHashes(&p, img) }
         return p
     }
 
     static func addHashes(_ p: inout Photo, _ img: CGImage) {
-        p.hash = PHash.hash(img, size: 16)
-        p.hash8 = PHash.hash(img, size: 8)
+        if let (h, h8) = PHash.hashes(img) { p.hash = h; p.hash8 = h8 }
+    }
+
+    /// Formats Pillow (with pillow-heif) opened in 1.x: hashed from the full picture, as stored (Pillow does not
+    /// apply EXIF orientation; pillow-heif turns HEIC upright). Others (camera raw) from an upright 1024-px rendering.
+    static let pillowExtensions: Set<String> = ["jpg", "jpeg", "png", "tif", "tiff", "gif", "bmp", "webp", "heic", "heif"]
+
+    /// The picture to hash, as 1.x saw it.
+    static func hashImage(_ src: CGImageSource, ext: String) -> CGImage? {
+        guard pillowExtensions.contains(ext) else { return thumbnail(src, max: 1024) }
+        guard let img = CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+        if ext == "heic" || ext == "heif" {
+            let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] ?? [:]
+            let o = props[kCGImagePropertyOrientation] as? Int ?? 1
+            return o > 1 ? (upright(img, o) ?? img) : img
+        }
+        return img
+    }
+
+    /// The picture turned as its EXIF orientation (1–8) says.
+    static func upright(_ img: CGImage, _ o: Int) -> CGImage? {
+        let w = img.width, h = img.height, swap = o >= 5
+        let space = (img.colorSpace?.model == .rgb ? img.colorSpace : nil) ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        guard let ctx = CGContext(data: nil, width: swap ? h : w, height: swap ? w : h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        let W = CGFloat(w), H = CGFloat(h)
+        let t: CGAffineTransform
+        switch o {
+        case 2: t = CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: W, ty: 0)
+        case 3: t = CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: W, ty: H)
+        case 4: t = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: H)
+        case 5: t = CGAffineTransform(a: 0, b: -1, c: -1, d: 0, tx: H, ty: W)
+        case 6: t = CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: W)
+        case 7: t = CGAffineTransform(a: 0, b: 1, c: 1, d: 0, tx: 0, ty: 0)
+        case 8: t = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: H, ty: 0)
+        default: return img
+        }
+        ctx.concatenate(t)
+        ctx.interpolationQuality = .none
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: W, height: H))
+        return ctx.makeImage()
     }
 
     /// The picture made small (upright; from the full image, not an embedded preview that may have borders).

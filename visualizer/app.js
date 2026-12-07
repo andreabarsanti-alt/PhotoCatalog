@@ -17,7 +17,7 @@ const SIG = { phash: "pHash", fuzzy: "Fuzzy", dims: "Dims", date: "Date", type: 
 const SIG_HELP = { phash: "the same picture (perceptual hash)", fuzzy: "nearly the same picture (light edits, other compression)",
   dims: "same width and height (either way round)", date: "same capture date", type: "same file type", size: "same file size",
   name: "same file name and capture minute", blank: "nearly uniform pictures (black frames, blank scans)" };
-const KIND = { folder: "Folder", lightroom: "Lightroom", photos: "Photos library" };
+const KIND = { folder: "Folder", lightroom: "Lightroom", library: "Photos library", photos: "System Photos library" };
 
 let S = null, SOURCES = [], JOB = null, ERR = "", MSG = "", UPDATE = null, POLL = null;
 let FIELDS = [];
@@ -111,13 +111,19 @@ function sourcesPage() {
   }).join("");
   return `<div class="btns" style="margin:14px 0">
       <button class="primary" onclick="actions.add('folder')">Add folder…</button>
+      <button onclick="actions.add('library')">Add Photos library…</button>
       <button onclick="actions.add('lightroom')">Add Lightroom catalog…</button>
-      <button onclick="actions.add('photos')">Add this account's Photos library</button></div>
+      <button onclick="actions.add('photos')">Add this account's System Photos library</button>
+      <span style="flex:1"></span>
+      <button ${S.busy ? "disabled" : ""} onclick="actions.import1x()" title="Bring the sources, photos (with the hashes already computed) and decisions of a PhotoCatalog 1.x catalog">Import 1.x catalog (.db)…</button></div>
     <div class="tw">${SOURCES.length ? `<table><tr><th>Source</th><th>Where</th><th class="r">Photos</th><th>Last import</th><th></th></tr>${rows}</table>`
       : `<div class="empty">No sources yet. Add the folders, Lightroom catalogs and Photos libraries to compare.</div>`}</div>
     <p class="sub">Every source belongs to the Mac it was added on, or to an external drive when it is on one (/Volumes/…); a drive can be read from any Mac it is connected to.
     Sources of other Macs come with Sync and are shown, compared and decided on everywhere, but only their own Mac imports them or does something with their files.
-    Importing again reads only new and changed files, and is safe to stop and continue.</p>`;
+    Importing again reads only new and changed files, and is safe to stop and continue.
+    <b>Photos library</b> reads a .photoslibrary anywhere (on a drive too) without Photos: its database and originals, never changed.
+    <b>System Photos library</b> goes through Photos (this account's library, photos in iCloud included).
+    Photos from a 1.x catalog keep the hashes 1.x computed: importing their source again only checks them.</p>`;
 }
 
 // ---------- find ----------
@@ -199,14 +205,14 @@ function detailHtml() {
     const cls = p.decision === "keep" ? "keep" : p.decision === "discard" ? "discard" : "";
     if (HIDE_DISCARDED && p.decision === "discard") return "";
     const img = p.here ? `<img src="photo://preview/${encodeURIComponent(p.id)}" onerror="this.parentNode.textContent='No preview'">`
-      : `${p.kind === "photos" ? "Photos library" : "File"} on ${esc(p.place)}`;
+      : `${p.kind === "photos" || p.kind === "library" ? "Photos library" : "File"} on ${esc(p.place)}`;
     const rows = FIELDS.filter(f => p.fields[f.value] != null && f.value !== "where").map(f => {
       let v = p.fields[f.value]; if (f.value === "size") v = bytes(+v);
       return `<tr class="${differs[f.value] ? "diff" : ""}"><td>${esc(f.label)}</td><td>${esc(v)}</td></tr>`;
     }).join("");
     return `<div class="pc ${cls}"><div class="img">${img}</div>
       <div style="padding:8px 10px 0"><span class="where ${p.here ? "" : "away"}">${esc(p.place)}</span> ${p.done ? `<span class="pill ok">${esc(p.done)}</span>` : ""}
-        ${p.here && p.kind !== "photos" ? `<a href="javascript:void(0)" class="sub" onclick="actions.reveal(${esc(JSON.stringify(p.id))})">Show in Finder</a>` : ""}</div>
+        ${p.here && p.kind !== "photos" && p.kind !== "library" ? `<a href="javascript:void(0)" class="sub" onclick="actions.reveal(${esc(JSON.stringify(p.id))})">Show in Finder</a>` : ""}</div>
       <table>${rows}</table>
       <div class="dec"><button class="k ${p.decision === "keep" ? "on" : ""}" onclick="actions.decide([${esc(JSON.stringify(p.id))}], 'keep')">Keep</button>
         <button class="d ${p.decision === "discard" ? "on" : ""}" onclick="actions.decide([${esc(JSON.stringify(p.id))}], 'discard')">Discard</button>
@@ -231,7 +237,7 @@ let PENDING = null;
 function cleanPage() {
   if (!PENDING) { get("pending").then(p => { PENDING = p; render(); }); return `<p class="sub">Loading…</p>`; }
   const rows = PENDING.map(p => {
-    const what = p.kind === "folder" ? "Move them out of the folder…" : p.kind === "photos" ? "Add them to an album in Photos…" : "Mark them in Lightroom…";
+    const what = p.kind === "folder" ? "Move them out of the folder…" : p.kind === "photos" || p.kind === "library" ? "Add them to an album in Photos…" : "Mark them in Lightroom…";
     return `<tr><td><b>${esc(p.name)}</b> <span class="sub">${KIND[p.kind]} · ${esc(p.place)}</span></td>
       <td class="r num">${num(p.here)}<div class="sub">${bytes(p.here_bytes)}</div></td>
       <td class="r num">${p.elsewhere ? num(p.elsewhere) : "–"}</td><td class="r num">${p.missing ? `<span class="warnt">${num(p.missing)}</span>` : "–"}</td>
@@ -271,6 +277,7 @@ window.actions = {
   stop: () => post("job").then(load),
   add: kind => act(() => post("add", { kind }), r => r.cancelled ? "" : `Added ${r.name}. Import it to read its photos.`),
   importSource: (id, kind) => act(() => post("import", { source: id })),
+  import1x: () => act(() => post("import-1x")),
   remove: (id, name) => { if (confirm(`Remove ${name} from the catalog?\n\nIts photos, decisions and group places are forgotten by the catalog. The photos themselves are not touched.`)) act(() => post("remove", { source: id })); },
   rename: (id, name) => { const n = prompt("Name of the source", name); if (n) act(() => post("rename-source", { source: id, name: n })); },
   find: () => act(() => post("find", { signals: FIND.signals, logic: FIND.logic, keep_resolved: FIND.keep })),
@@ -311,7 +318,10 @@ window.actions = {
   reveal: id => act(() => post("reveal", { id })),
   clean: (id, kind) => {
     let body = { source: id };
-    if (kind === "photos") { const n = prompt("Add the discards to this album in Photos (created if needed):", "PhotoCatalog Discards"); if (!n) return; body.name = n; }
+    if (kind === "photos" || kind === "library") {
+      const n = prompt((kind === "library" ? "This library must be the System Photo Library in Photos while this runs.\n\n" : "")
+        + "Add the discards to this album in Photos (created if needed):", "PhotoCatalog Discards"); if (!n) return; body.name = n;
+    }
     if (kind === "lightroom") {
       const c = prompt("Mark the discards in Lightroom (quit Lightroom first).\n\nType a collection name, or keyword:NAME for a keyword:", "PhotoCatalog Discards"); if (!c) return;
       if (c.startsWith("keyword:")) { body.mode = "keyword"; body.name = c.slice(8).trim(); } else body.name = c;

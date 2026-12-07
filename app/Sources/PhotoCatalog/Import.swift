@@ -36,14 +36,21 @@ enum Importer {
         var m = cat.photos[source] ?? [:]
         var todo: [(String, String)] = []
         let fm = FileManager.default
+        var adopted = 0
         for (path, key) in items {
             if let old = m[key], let a = try? fm.attributesOfItem(atPath: path),
-               (a[.size] as? NSNumber)?.int64Value == old.size, (a[.modificationDate] as? Date).map({ Int64($0.timeIntervalSince1970) }) == old.mtime,
-               old.hash != nil || old.video == true {
-                r.same += 1
-            } else { todo.append((path, key)) }
+               (a[.size] as? NSNumber)?.int64Value == old.size, old.hash != nil || old.video == true {
+                let mtime = (a[.modificationDate] as? Date).map { Int64($0.timeIntervalSince1970) }
+                if mtime == old.mtime { r.same += 1; continue }
+                if old.mtime == nil {               // from a 1.x catalog: same size, so keep what 1.x read
+                    var p = old; p.mtime = mtime; m[key] = p
+                    r.same += 1; adopted += 1; continue
+                }
+            }
+            todo.append((path, key))
         }
-        task.say("\(items.count) files: \(r.same) already in the catalog, \(todo.count) to read")
+        if adopted > 0 { cat.setPhotos(source, m); try? cat.savePhotos(source) }
+        task.say("\(items.count) files: \(r.same) already in the catalog" + (adopted > 0 ? " (\(adopted) as 1.x read them)" : "") + ", \(todo.count) to read")
         let chunk = 2000
         var start = 0
         while start < todo.count, !task.isCancelled {

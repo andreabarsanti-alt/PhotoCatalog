@@ -9,7 +9,9 @@
 | `main.swift` | window, menus, data folder, this Mac's name, `photo://preview/<id>` previews, command line (`--api`, `--hash`) |
 | `API.swift` | requests from the page (`window.webkit.messageHandlers.api`); one background job at a time, committed when it ends |
 | `Catalog.swift` | the catalog in memory and its files; `Place`: where a photo is and whether this Mac can reach it |
-| `Import.swift` | folders (ImageIO), Lightroom catalogs (SQLite, read-only), the Photos library (PhotoKit) |
+| `Import.swift` | folders (ImageIO), Lightroom catalogs (SQLite, read-only), the system Photos library (PhotoKit) |
+| `Library.swift` | a Photos library at a path (`.photoslibrary`, on a drive too): its database (a copy) and originals, without Photos |
+| `Legacy.swift` | importing a 1.x catalog (`PhotoCatalog.db`): sources, photos with their 1.x hashes, decisions |
 | `Media.swift` | metadata, perceptual hashes, previews |
 | `Duplicates.swift` | grouping, scores, keep/discard rules; `Fields`: the details shown and tested by rules |
 | `Actions.swift` | moving discards, Photos album, Lightroom collection/keyword, export |
@@ -24,8 +26,8 @@ repository (a setting: **Data Repository…**). All text, one record per line, s
 
 | File | Record |
 |---|---|
-| `sources.jsonl` | `id`, `kind` (folder / lightroom / photos), `path`, `name`, `machine` (none for an external drive), `user`, `added`, `imported`, `photos` |
-| `photos/<source>.jsonl` | one photo: `key` (path relative to the folder, absolute path for Lightroom, Photos identifier) and its details; `hash` (256-bit pHash), `hash8` (64-bit); `size` + `mtime` to notice changes |
+| `sources.jsonl` | `id`, `kind` (folder / lightroom / library / photos), `path`, `name`, `machine` (none for an external drive), `user`, `added`, `imported`, `photos` |
+| `photos/<source>.jsonl` | one photo: `key` (path relative to the folder, absolute path for Lightroom, UUID in a library, Photos identifier) and its details (`file`: the original inside a library); `hash` (256-bit pHash), `hash8` (64-bit); `size` + `mtime` to notice changes |
 | `decisions.jsonl` | `id` (`<source>/<key>`), `action` (keep / discard), `at`, `done` (what was done with a discard) |
 | `groups.jsonl` | `id`, `score`, `signals` (all eight), `photos` |
 
@@ -43,13 +45,38 @@ forgotten. Renaming this Mac renames its sources' `machine`; a Mac that takes an
 
 ## Duplicates
 
-pHash as in Python's imagehash: grey (4n)², 2-D DCT, n×n lowest frequencies above their median (n = 16 and 8),
-computed from a 256-px rendering (upright). Matches the 1.x hashes to a few bits, not exactly. Signals and scores
-as in 1.x: score = 10 + others when the 256-bit hashes match, else the number of matching signals; `fuzzy` = 64-bit
+pHash exactly as 1.x computed it (Python imagehash on a Pillow image), so 1.x hashes stay valid: the full picture
+as stored (Pillow ignores EXIF orientation; pillow-heif turns HEIC upright, so HEIC is turned upright here too), grey
+as Pillow's `convert("L")` (16-bit fixed point), Pillow's LANCZOS resize to (4n)² (8-bit fixed-point coefficients,
+horizontal pass first), 2-D DCT, n×n lowest frequencies above their median (n = 16 and 8). Camera raw files (which
+Pillow could not open) are hashed from an upright 1024-px rendering. Checked on samples of the 1.x catalog: 97–100%
+within 4 bits of the 1.x hash, most equal; HEIC differs by a few bits because Apple's decoder and libheif differ.
+So `phash` (the same picture) is 256-bit hashes within 4 bits (`sameDistance`), found through 5 slices of the hash.
+Signals and scores as in 1.x: score = 10 + others when the 256-bit hashes match, else the number of matching signals; `fuzzy` = 64-bit
 hashes within 10 bits (pairs sharing one of 8 bytes are checked); `blank` = fewer than 10 bits set. "Keep settled
 groups" leaves groups with exactly one kept photo as they are.
 
-## Photos library
+## Photos library at a path (`library`)
+
+Read without Photos, never written. `database/Photos.sqlite` is copied with its `-wal`/`-shm` to a temporary folder
+and read there (columns looked up, so older and newer databases both work). Listed as 1.x (osxphotos) listed them:
+not trashed (`ZTRASHEDSTATE = 0`), visible (`ZVISIBILITYSTATE = 0`: not the hidden frames of a burst), the library's
+own (`ZBUNDLESCOPE = 0`: not shared-album photos). Key = `ZUUID`; `file` = `originals/<ZDIRECTORY>/<ZFILENAME>` when
+the original is in the library, else (only in iCloud) Photos' largest rendering in `resources/derivatives/` is used
+for the hash and the preview. Details from the database (`ZADDITIONALASSETATTRIBUTES`, `ZEXTENDEDATTRIBUTES`,
+keywords, description); the capture time in the photo's own time zone. A photo already in the catalog with the same
+original (name and size) keeps its hashes: originals do not change in Photos. Discards go to an album through
+PhotoKit (identifier `<UUID>/L0/001`), so the library must be the System Photo Library at that moment.
+
+## 1.x catalogs
+
+**Import 1.x catalog (.db)…** copies the `.db` and reads it: each 1.x source becomes a source here (MacPhotos →
+`library`), or matches one already here (kind and path); photos keep their 1.x details and hashes (no `hash8`: 1.x
+did not compute it, so "nearly the same picture" only finds photos read by version 2); decisions come too; 1.x
+groups do not (Find duplicates again). Photos from 1.x have no `mtime`: the next import of a folder keeps them when
+the file's size is the same (and records the date); a library keeps them when the original's name and size match.
+
+## System Photos library (`photos`)
 
 PhotoKit (permission asked once; ad-hoc signed builds may ask again after an update). Only the system library of the
 account. Details: original file name, type, size (`PHAssetResource.fileSize`, private, checked before use), pixel size,

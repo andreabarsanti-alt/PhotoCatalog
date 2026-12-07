@@ -165,10 +165,18 @@ final class API: @unchecked Sendable {
                 switch s.kind {
                 case .folder: r = try Importer.importFolder(s, cat: cat, task: job)
                 case .lightroom: r = try Importer.importLightroom(s, cat: cat, task: job)
+                case .library: r = try Library.importLibrary(s, cat: cat, task: job)
                 case .photos: r = try Importer.importPhotos(s, cat: cat, task: job, download: download)
                 }
                 if !job.isCancelled { try cat.updateSource(sid) { $0.imported = isoNow() } }
                 return r.text
+            }
+        case ("POST", "import-1x"):
+            guard !busy else { throw AppError("Wait until the running task ends.") }
+            guard let u = choose("Choose a PhotoCatalog 1.x catalog (PhotoCatalog.db)", "Import", false, ["db", "sqlite"], false) else { return #"{"cancelled":true}"# }
+            let path = u.standardizedFileURL.path
+            return try start("Importing the 1.x catalog \(u.lastPathComponent)", commit: { "Import the 1.x catalog \(path): \($0)" }) { [cat] job in
+                try Legacy.importCatalog(path, into: cat, task: job)
             }
         case ("POST", "remove"):
             guard !busy else { throw AppError("Wait until the running task ends.") }
@@ -227,7 +235,8 @@ final class API: @unchecked Sendable {
             guard let dest = choose("Choose the folder to copy the photos into (by date: YYYY/MM/DD)", "Export Here", true, [], true) else { return #"{"cancelled":true}"# }
             return try start("Exporting", commit: { _ in "Export" }) { [cat] job in try Actions.export(cat, keptOnly: keptOnly, to: dest, job: job) }
         case ("POST", "reveal"):
-            guard let id = body["id"] as? String, let (s, p) = cat.photo(id), Place.here(s, p), let f = Place.file(s, p) else { throw AppError("The file is not on this Mac.") }
+            guard let id = body["id"] as? String, let (s, p) = cat.photo(id), Place.here(s, p), let f = Place.file(s, p),
+                  FileManager.default.fileExists(atPath: f) else { throw AppError("The file is not on this Mac.") }
             reveal(URL(fileURLWithPath: f))
             return #"{"ok":true}"#
         case ("GET", "update"): return try JSON.string(Update.check())
@@ -253,6 +262,13 @@ final class API: @unchecked Sendable {
             guard let u = choose("Choose a Lightroom Classic catalog (.lrcat)", "Add", false, ["lrcat"], false) else { return #"{"cancelled":true}"# }
             s.kind = .lightroom; s.path = u.standardizedFileURL.path; s.name = u.deletingPathExtension().lastPathComponent
             if Place.volume(s.path) != nil { s.machine = nil }
+        case "library":
+            guard let u = choose("Choose a Photos library (.photoslibrary), on this Mac or on a drive", "Add", false, ["photoslibrary"], false) else { return #"{"cancelled":true}"# }
+            guard FileManager.default.fileExists(atPath: u.appendingPathComponent("database/Photos.sqlite").path) else {
+                throw AppError("\(u.lastPathComponent) is not a Photos library PhotoCatalog can read (no database/Photos.sqlite).")
+            }
+            s.kind = .library; s.path = u.standardizedFileURL.path; s.name = u.deletingPathExtension().lastPathComponent
+            if let v = Place.volume(s.path) { s.machine = nil; s.name += " (\(v))" }
         case "photos":
             s.kind = .photos; s.name = "Photos (\(Machine.name), \(Machine.user))"
         default: throw AppError("Unknown kind of source.")
@@ -274,7 +290,7 @@ final class API: @unchecked Sendable {
             guard let dest = choose("Choose where to move the discarded photos of \(s.name) (by date: YYYY/MM/DD)", "Move Here", true, [], true) else { return #"{"cancelled":true}"# }
             if dest.standardizedFileURL.path.hasPrefix(s.path + "/") || dest.standardizedFileURL.path == s.path { throw AppError("Choose a folder outside \(s.path).") }
             return try start("Moving discards of \(s.name)", commit: { "Clean \(s.name): \($0)" }) { [cat] job in try Actions.moveFolderDiscards(cat, source: sid, to: dest, job: job) }
-        case .photos:
+        case .photos, .library:
             let album = name.isEmpty ? "PhotoCatalog Discards" : name
             return try start("Adding discards to “\(album)”", commit: { "Clean \(s.name): \($0)" }) { [cat] job in try Actions.addToAlbum(cat, source: sid, album: album, job: job) }
         case .lightroom:
@@ -298,6 +314,7 @@ final class API: @unchecked Sendable {
         if s.kind == .photos {
             if (try? Importer.photosAccess()) != nil, let a = PHAsset.fetchAssets(withLocalIdentifiers: [p.key], options: nil).firstObject,
                let img = Importer.image(a, .default(), size: 480, network: false) { d = Media.jpeg(img) }
+        } else if s.kind == .library, let f = Library.previewFile(s, p) { d = Media.preview(path: f)
         } else if let f = Place.file(s, p) { d = Media.preview(path: f) }
         if let d {
             previewLock.lock(); previews[id] = d; previewOrder.append(id)

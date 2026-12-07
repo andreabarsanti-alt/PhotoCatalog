@@ -1,7 +1,7 @@
 import Foundation
 
 /// Groups photos that look like copies of each other. Eight signals are computed for every group:
-///   phash  same 256-bit perceptual hash        fuzzy  64-bit hashes within 10 bits
+///   phash  256-bit perceptual hashes within 4 bits (the same picture)   fuzzy  64-bit hashes within 10 bits
 ///   dims   same width × height (either way)     date   same capture date
 ///   type   same file type                        size   same file size
 ///   name   same file name stem, same minute      blank  all pictures nearly uniform
@@ -10,6 +10,8 @@ import Foundation
 enum Duplicates {
     static let signals = ["phash", "fuzzy", "dims", "date", "type", "size", "name", "blank"]
     static let fuzzyDistance = 10
+    /// The same file hashed by 1.x (Pillow, libheif) and by this app (ImageIO) can differ by a couple of bits.
+    static let sameDistance = 4
     static let blankBits = 10
 
     struct Item { let id: String; let p: Photo
@@ -21,7 +23,7 @@ enum Duplicates {
 
     static func key(_ sig: String, _ x: Item) -> String? {
         switch sig {
-        case "phash": return x.p.hash
+        case "phash": return nil         // pairwise: near()
         case "dims": return x.dims
         case "date": return x.p.taken
         case "type": return x.p.type?.uppercased()
@@ -43,7 +45,7 @@ enum Duplicates {
 
     static func groupOr(_ items: [Item], _ sigs: [String]) -> [[Int]] {
         var uf = UF(items.count)
-        for sig in sigs where sig != "fuzzy" {
+        for sig in sigs where sig != "fuzzy" && sig != "phash" {
             var idx: [String: Int] = [:]
             func add(_ k: String, _ i: Int) { if let j = idx[k] { uf.union(j, i) } else { idx[k] = i } }
             for (i, x) in items.enumerated() {
@@ -53,10 +55,38 @@ enum Duplicates {
                 } else if let k = key(sig, x) { add(k, i) }
             }
         }
+        if sigs.contains("phash") { near(items, &uf) }
         if sigs.contains("fuzzy") { fuzzy(items, &uf) }
         var comp: [Int: [Int]] = [:]
         for i in items.indices { comp[uf.find(i), default: []].append(i) }
         return comp.values.filter { $0.count >= 2 }
+    }
+
+    /// The same picture: 256-bit hashes within `sameDistance` bits. Equal hashes are joined first; distinct hashes
+    /// that share one of 5 slices (two hashes within 4 bits always do) are then checked.
+    static func near(_ items: [Item], _ uf: inout UF) {
+        var first: [String: Int] = [:]
+        for (i, x) in items.enumerated() {
+            guard let h = x.p.hash else { continue }
+            if let j = first[h] { uf.union(j, i) } else { first[h] = i }
+        }
+        let uniq = Array(first)
+        guard uniq.count >= 2, let len = uniq.first?.key.count, len > 0 else { return }
+        let slices = sameDistance + 1
+        let cuts = (0...slices).map { $0 * len / slices }
+        let chars = uniq.map { Array($0.key.utf8) }
+        var checked = Set<Int64>()
+        for s in 0..<slices {
+            var buckets: [ArraySlice<UInt8>: [Int]] = [:]
+            for (u, c) in chars.enumerated() where c.count == len { buckets[c[cuts[s]..<cuts[s + 1]], default: []].append(u) }
+            for b in buckets.values where b.count >= 2 && b.count <= 5000 {
+                for a in 0..<b.count { for c in (a + 1)..<b.count {
+                    let (u, v) = (b[a], b[c])
+                    guard checked.insert(Int64(min(u, v)) << 32 | Int64(max(u, v))).inserted else { continue }
+                    if PHash.distance(uniq[u].key, uniq[v].key) <= sameDistance { uf.union(uniq[u].value, uniq[v].value) }
+                } }
+            }
+        }
     }
 
     /// Near matches: pairs that share one of the 8 bytes of their 64-bit hash are candidates, each checked
@@ -79,28 +109,31 @@ enum Duplicates {
     }
 
     static func groupAnd(_ items: [Item], _ sigs: [String]) -> [[Int]] {
-        let bucketSigs = sigs.filter { $0 != "fuzzy" }
-        if bucketSigs.isEmpty { return groupOr(items, ["fuzzy"]) }
+        let pairSigs = sigs.filter { $0 == "phash" || $0 == "fuzzy" }
+        let bucketSigs = sigs.filter { $0 != "fuzzy" && $0 != "phash" }
+        // pairwise signals one after the other, each inside the groups of the previous ones
+        func refine(_ groups: [[Int]]) -> [[Int]] {
+            var gs = groups
+            for sig in pairSigs {
+                gs = gs.flatMap { b in groupOr(b.map { items[$0] }, [sig]).map { $0.map { b[$0] } } }
+            }
+            return gs
+        }
+        if bucketSigs.isEmpty { return refine([Array(items.indices)]) }
         var idx: [String: [Int]] = [:]
         outer: for (i, x) in items.enumerated() {
             var parts: [String] = []
             for s in bucketSigs { guard let k = key(s, x) else { continue outer }; parts.append(k) }
             idx[parts.joined(separator: "\u{1F}"), default: []].append(i)
         }
-        let buckets = idx.values.filter { $0.count >= 2 }
-        guard sigs.contains("fuzzy") else { return Array(buckets) }
-        var out: [[Int]] = []
-        for b in buckets {
-            let sub = b.map { items[$0] }
-            out += groupOr(sub, ["fuzzy"]).map { $0.map { b[$0] } }
-        }
-        return out
+        return refine(idx.values.filter { $0.count >= 2 })
     }
 
     static func score(_ g: [Item]) -> (Int, [String: Bool]) {
         func same<T: Hashable>(_ v: [T?]) -> Bool { v.allSatisfy { $0 != nil } && Set(v.compactMap { $0 }).count == 1 }
         let hashes = g.compactMap(\.p.hash)
-        let phash = hashes.count >= 2 && Set(hashes).count == 1
+        var phash = hashes.count == g.count && hashes.count >= 2
+        if phash { outer: for i in 0..<hashes.count { for j in (i + 1)..<hashes.count where PHash.distance(hashes[i], hashes[j]) > sameDistance { phash = false; break outer } } }
         let dims = same(g.map(\.dims)), date = same(g.map(\.p.taken))
         let type = same(g.map { $0.p.type?.uppercased() }), size = same(g.map(\.p.size))
         let name = !g.map(\.stems).reduce(g[0].stems) { $0.intersection($1) }.isEmpty

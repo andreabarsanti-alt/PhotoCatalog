@@ -1,21 +1,22 @@
 import Foundation
 
 // The catalog is the data folder (a checkout of the data repository's photocatalog branch), all text:
-//   sources.jsonl            where photos come from, and on which Mac, one per line
+//   sources.jsonl            where photos come from (folder, Lightroom catalog, Photos library at a path, this
+//                            account's system Photos library), and on which Mac, one per line
 //   photos/<source id>.jsonl one photo per line, sorted by key
 //   decisions.jsonl          one keep/discard decision per line, sorted by photo id
 //   groups.jsonl             duplicate groups found by the last search, one per line
 // A photo's id is "<source id>/<key>": the key is its path relative to the folder (folders), its absolute path
-// (Lightroom) or its Photos identifier (Photos library). Everything is held in memory while the app runs.
+// (Lightroom), its Photos identifier (system Photos library) or its UUID (Photos library at a path). Everything is held in memory while the app runs.
 // Every file has one record per line and .gitattributes merges them with `merge=union`: changes made on two Macs
 // at the same time keep both sides' lines, and reading keeps one record per id (for decisions the newest).
 
-enum SourceKind: String, Codable { case folder, lightroom, photos }
+enum SourceKind: String, Codable { case folder, lightroom, library, photos }
 
 struct Source: Codable {
     var id: String
     var kind: SourceKind
-    var path: String            // folder root, .lrcat file, or "" for the Photos library
+    var path: String            // folder root, .lrcat file, .photoslibrary bundle, or "" for the system Photos library
     var name: String
     var machine: String?        // the Mac it is on; nil for a folder on an external drive (/Volumes/…)
     var user: String            // account that added it (the Photos library is an account's)
@@ -28,6 +29,7 @@ struct Photo: Codable {
     var key: String
     var name: String?           // file name on disk
     var orig: String?           // original file name (Photos)
+    var file: String?           // the original inside a Photos library ("originals/9/<UUID>.heic"); none if only in iCloud
     var type: String?           // JPEG, HEIC, CR2, MOV …
     var video: Bool?
     var size: Int64?
@@ -238,11 +240,12 @@ final class Catalog: @unchecked Sendable {
 // MARK: - Where a photo is
 
 enum Place {
-    /// The file of a folder or Lightroom photo (nil for the Photos library).
+    /// The file of a photo (nil for the system Photos library, or a library photo kept only in iCloud).
     static func file(_ s: Source, _ p: Photo) -> String? {
         switch s.kind {
         case .folder: return (s.path as NSString).appendingPathComponent(p.key)
         case .lightroom: return p.key
+        case .library: return p.file.map { (s.path as NSString).appendingPathComponent($0) }
         case .photos: return nil
         }
     }
@@ -258,7 +261,7 @@ enum Place {
 
     /// Where it is, for people: "this Mac", "MacBook (another Mac)", "drive PHOTOS".
     static func label(_ s: Source, _ p: Photo?) -> String {
-        if let f = p.flatMap({ file(s, $0) }) ?? (s.kind == .folder ? s.path : nil), let v = volume(f) { return "drive \(v)" }
+        if let f = p.flatMap({ file(s, $0) }) ?? (s.kind == .folder || s.kind == .library ? s.path : nil), let v = volume(f) { return "drive \(v)" }
         guard let m = s.machine else { return "a drive" }
         if m != Machine.name { return m }
         if s.kind == .photos, s.user != Machine.user { return "this Mac (\(s.user))" }
@@ -268,6 +271,7 @@ enum Place {
     /// Whether this Mac can reach it now (its Mac, or its drive connected), and the file exists.
     static func here(_ s: Source, _ p: Photo) -> Bool {
         if s.kind == .photos { return s.machine == Machine.name && s.user == Machine.user }
+        if s.kind == .library { return sourceHere(s) }        // its photos are in the library even when only in iCloud
         guard let f = file(s, p) else { return false }
         if volume(f) == nil && s.machine != Machine.name { return false }
         return FileManager.default.fileExists(atPath: f)
@@ -276,6 +280,7 @@ enum Place {
     /// Whether the photo is supposed to be on this Mac (not another Mac, not a drive).
     static func onThisMac(_ s: Source, _ p: Photo) -> Bool {
         if s.kind == .photos { return s.machine == Machine.name && s.user == Machine.user }
+        if s.kind == .library { return volume(s.path) == nil && s.machine == Machine.name }
         guard let f = file(s, p) else { return false }
         return volume(f) == nil && s.machine == Machine.name
     }

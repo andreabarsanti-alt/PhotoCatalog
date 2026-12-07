@@ -82,13 +82,20 @@ enum Actions {
     }
 
     /// Photos library discards: added to an album (Photos asks before anything is deleted, so deleting stays yours).
+    /// A library at a path is reached through Photos too, so it must be the System Photo Library while this runs.
     static func addToAlbum(_ cat: Catalog, source sid: String, album: String, job: Job) throws -> String {
         try Importer.photosAccess(write: true)
         let list = discardsHere(cat, sid)
-        let byId = Dictionary(list.map { ($0.2.key, $0.0) }, uniquingKeysWith: { a, _ in a })
+        let library = cat.sources[sid]?.kind == .library
+        let byId = Dictionary(list.map { (library ? $0.2.key + "/L0/001" : $0.2.key, $0.0) }, uniquingKeysWith: { a, _ in a })
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: Array(byId.keys), options: nil)
         var found: [PHAsset] = []
         assets.enumerateObjects { a, _, _ in found.append(a) }
+        if library, found.isEmpty, !list.isEmpty, let s = cat.sources[sid] {
+            throw AppError("Photos can only change its System Photo Library, and \((s.path as NSString).lastPathComponent) is not it now. "
+                + "Open it in Photos (hold ⌥ while opening Photos), make it the System Photo Library (Photos → Settings → General → "
+                + "Use as System Photo Library), then do this again. You can switch back afterwards.")
+        }
         let opts = PHFetchOptions(); opts.predicate = NSPredicate(format: "title == %@", album)
         var collection = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: opts).firstObject
         if collection == nil {
@@ -192,9 +199,9 @@ enum Actions {
                     guard let a = PHAsset.fetchAssets(withLocalIdentifiers: [p.key], options: nil).firstObject else { skipped += 1; continue }
                     let res = PHAssetResource.assetResources(for: a).filter { [.photo, .video, .pairedVideo].contains($0.type) }
                     for r in res { try writeResource(r, to: freeName(dir, r.originalFilename)) }
-                } else if let f = Place.file(s, p) {
-                    try fm.copyItem(at: URL(fileURLWithPath: f), to: freeName(dir, (f as NSString).lastPathComponent))
-                }
+                } else if let f = Place.file(s, p), fm.fileExists(atPath: f) {
+                    try fm.copyItem(at: URL(fileURLWithPath: f), to: freeName(dir, s.kind == .library ? (p.orig ?? (f as NSString).lastPathComponent) : (f as NSString).lastPathComponent))
+                } else { skipped += 1; continue }
                 copied += 1
             } catch { failed += 1; job.say("Could not copy \(p.name ?? p.orig ?? p.key): \(error.localizedDescription)") }
         }

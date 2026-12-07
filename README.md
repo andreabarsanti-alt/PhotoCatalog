@@ -26,10 +26,10 @@ Requires macOS 13 or later; runs on Apple silicon and Intel Macs (universal).
 
 | Tab | What it does |
 |---|---|
-| **Sources** | Add folders, Lightroom Classic catalogs (`.lrcat`) and this account's Photos library; import them (only new and changed files are read; safe to stop and continue) |
+| **Sources** | Add folders, Photos libraries (`.photoslibrary`, on a drive too, read without Photos), Lightroom Classic catalogs (`.lrcat`) and this account's System Photos library; import them (only new and changed files are read; safe to stop and continue). **Import 1.x catalog (.db)…** brings a 1.x catalog with the hashes it already computed |
 | **Find duplicates** | Group photos by any of eight signals (same picture, nearly the same picture, dimensions, date, type, size, name, blank), with OR or AND |
 | **Review** | Groups side by side with previews and differences in red; Keep / Discard, or rules for all the groups listed (prefer higher resolution, bigger, on this Mac, by name/path/type/any field with a regular expression, by date) |
-| **Clean & export** | Folder discards are moved to a folder you choose (by date); Photos discards are added to an album; Lightroom discards get a collection or keyword. Export copies the photos you keep into one folder by date |
+| **Clean & export** | Folder discards are moved to a folder you choose (by date); Photos discards are added to an album (a library must be the System Photo Library then); Lightroom discards get a collection or keyword. Export copies the photos you keep into one folder by date |
 
 ## Several Macs
 
