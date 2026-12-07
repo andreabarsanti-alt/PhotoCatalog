@@ -13,7 +13,8 @@
 | `Library.swift` | a Photos library at a path (`.photoslibrary`, on a drive too): its database (a copy) and originals, without Photos |
 | `Legacy.swift` | importing a 1.x catalog (`PhotoCatalog.db`): sources, photos with their 1.x hashes, decisions |
 | `Media.swift` | metadata, perceptual hashes, previews |
-| `Duplicates.swift` | grouping, scores, keep/discard rules; `Fields`: the details shown and tested by rules |
+| `Duplicates.swift` | grouping, scores, keep/discard rules, flows and sequences; `Fields`: the details shown and tested by rules |
+| `Formula.swift` | formula rules: a JavaScript expression (JavaScriptCore) per photo; fields read through a proxy, so a photo lacking a field the formula uses stays undecided |
 | `Actions.swift` | moving discards, Photos album, Lightroom collection/keyword, export |
 | `Git.swift`, `Update.swift`, `System.swift` | as in RunLog (sync, releases, helpers); `Machine` = this Mac's name |
 

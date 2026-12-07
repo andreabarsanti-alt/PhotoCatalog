@@ -197,7 +197,7 @@ enum Duplicates {
     }
 
     static let stepActions: Set<String> = ["keep_unique", "prefer_resolution", "prefer_bigger", "prefer_this_mac", "prefer_has_original_filename",
-                                           "prefer_shorter_filename", "prefer_longer_filename", "prefer_field",
+                                           "prefer_shorter_filename", "prefer_longer_filename", "prefer_field", "prefer_formula",
                                            // older names, kept for saved presets: field rules with a regular expression
                                            "prefer_filename", "prefer_path", "prefer_type",
                                            "prefer_oldest_taken", "prefer_newest_taken", "prefer_oldest_added", "prefer_newest_added"]
@@ -221,6 +221,11 @@ enum Duplicates {
     static func check(_ st: Step) throws {
         let st = normalized(st)
         guard stepActions.contains(st.action) else { throw AppError("Unknown rule \(st.action)") }
+        if st.action == "prefer_formula" {
+            guard let v = st.value?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty else { throw AppError("Write the formula.") }
+            try Formula(v).probe()
+            return
+        }
         guard st.action == "prefer_field" else { return }
         let f = st.field ?? "", op = st.op ?? "matches"
         guard Fields.list.contains(where: { $0.0 == f }) || f == "orig_or_name" else { throw AppError("Unknown field \(f)") }
@@ -237,6 +242,7 @@ enum Duplicates {
         let action = st.action, f = st.field ?? "", op = st.op ?? "matches", negate = st.negate ?? false
         let rx = action == "prefer_field" && op == "matches" ? try st.value.map { try NSRegularExpression(pattern: $0, options: .caseInsensitive) } : nil
         func matches(_ s: String) -> Bool { rx?.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil }
+        let formula = action == "prefer_formula" ? try Formula(st.value ?? "") : nil
         var changed = 0
         for g in cat.groups where only == nil || only!.contains(g.id) {
             if action == "keep_unique" {
@@ -268,6 +274,10 @@ enum Duplicates {
             case "prefer_this_mac":
                 let here = undecided.filter { Place.here($0.s, $0.p) }
                 if !here.isEmpty && here.count < undecided.count { discard = undecided.filter { !Place.here($0.s, $0.p) }.map(\.id) }
+            case "prefer_formula":
+                let r = formula!.evaluate(undecided.map { Formula.object($0.s, $0.p) })
+                let m = zip(undecided, r).filter { $0.1 == true }.map(\.0.id), n = zip(undecided, r).filter { $0.1 == false }.map(\.0.id)
+                if !m.isEmpty && !n.isEmpty { discard = negate ? m : n }
             case "prefer_field" where Fields.relative.contains(op):
                 if Fields.kind(f) == "date" { best({ _, p in Fields.date(f, p) }, highest: op == "latest") }
                 else { best({ _, p in Fields.number(f, p) }, highest: op == "largest") }

@@ -198,8 +198,19 @@ const STEP_TYPES = [
   ["prefer_resolution", "Keep the highest resolution"], ["prefer_bigger", "Keep the biggest file"],
   ["prefer_this_mac", "Keep the copies on this Mac or a connected drive"], ["prefer_has_original_filename", "Keep those with an original file name"],
   ["prefer_shorter_filename", "Keep the shortest file name"], ["prefer_longer_filename", "Keep the longest file name"],
-  ["prefer_field", "Keep by a field…"],
+  ["prefer_field", "Keep by a field…"], ["prefer_formula", "Keep where a formula is true…"],
 ];
+const FORMULA_HELP = `<details class="fhelp"><summary>Fields and examples</summary>
+  <div>A JavaScript expression, true for the photos to keep, tried on each photo still undecided in a group.
+  <b>Fields</b>: name, orig, path, type, size (MB), w, h, dims (longer side), taken, added, modified ("YYYY-MM-DDTHH:MM:SS"),
+  make, model, lens, focal, fnum, iso, exposure, lat, lon, caption, keywords (list), edited, favorite, live, burst, video, gray,
+  rating, pick, color, wb, source, kind (folder, library, photos, lightroom), here.
+  <b>The group</b>: count, min("added"), max("size"). A photo without a field the formula uses is left undecided; has("caption") tests one.
+  <b>Examples</b>:<br><code>added == min("added")</code> the earliest added
+  <br><code>kind == "library" &amp;&amp; size &gt; 2</code>
+  <br><code>/^IMG_\\d+/.test(orig) &amp;&amp; !edited</code>
+  <br><code>taken &lt; "2020" || model.includes("iPhone")</code>
+  <br><code>has("lat") &amp;&amp; keywords.length &gt; 0</code></div></details>`;
 const NO_VALUE = ["set", "yes", "no", "earliest", "latest", "smallest", "largest"];
 const RULE_FIELDS = () => [["orig_or_name", "file name (original, else on disk)"], ...FIELDS.filter(f => f.value !== "hash").map(f => [f.value, f.label.toLowerCase()])];
 function fieldKind(f) { return (FIELDS.find(x => x.value === f) || {}).kind || "text"; }
@@ -218,6 +229,7 @@ function valueHint(f) {
   return "regular expression, any case";
 }
 function stepText(st) {
+  if (st.action === "prefer_formula") return `${st.negate ? "<b>Discard</b>" : "Keep"} where <code>${esc(st.value)}</code>`;
   if (st.action !== "prefer_field") return esc((STEP_TYPES.find(t => t[0] === st.action) || [, st.action])[1]);
   const fl = (RULE_FIELDS().find(x => x[0] === st.field) || [, st.field])[1], op = (fieldOps(st.field).find(x => x[0] === st.op) || [, st.op])[1];
   return `${st.negate ? "<b>Discard</b>" : "Keep"} those whose <b>${esc(fl)}</b> ${esc(op)}${NO_VALUE.includes(st.op) ? "" : ` <code>${esc(st.value)}</code>`}`;
@@ -249,6 +261,8 @@ function flowPanel() {
           <select onchange="DRAFT.op=this.value; render()">${fieldOps(d.field).map(([v, l]) => `<option value="${v}" ${d.op === v ? "selected" : ""}>${l}</option>`).join("")}</select>
           ${NO_VALUE.includes(d.op) ? "" : `<input id="draftval" type="text" value="${esc(d.value)}" placeholder="${esc(valueHint(d.field))}" oninput="DRAFT.value=this.value" onkeydown="if(event.key==='Enter')actions.addStep()">`}
           <label class="ck"><input type="checkbox" ${d.negate ? "checked" : ""} onchange="DRAFT.negate=this.checked"> the opposite: discard those</label>` : ""}
+        ${d.action === "prefer_formula" ? `<textarea id="draftformula" rows="3" spellcheck="false" class="mono" placeholder='added == min("added")' oninput="DRAFT.formula=this.value">${esc(d.formula || "")}</textarea>
+          <label class="ck"><input type="checkbox" ${d.negate ? "checked" : ""} onchange="DRAFT.negate=this.checked"> the opposite: discard those</label>${FORMULA_HELP}` : ""}
         <button onclick="actions.addStep()">Add rule</button></div></div>
     <div class="fl-sec"><div class="lbl">3 · Run</div>
       <label class="ck"><input type="checkbox" ${FLOW.finish ? "checked" : ""} onchange="FLOW.finish=this.checked; saveFlow(); render()"> Then keep the last photo left in each group</label>
@@ -414,13 +428,15 @@ window.actions = {
     render(); if ($("glist")) $("glist").scrollTop = scroll; if ($("detail")) $("detail").scrollTop = dscroll;
   },
   toggleSignal: k => { FILT.has(k) ? FILT.delete(k) : FILT.add(k); saveFlow(); render(); },
-  addStep: () => {
+  addStep: async () => {
     const d = DRAFT, st = { action: d.action };
     if (d.action === "prefer_field") {
       Object.assign(st, { field: d.field, op: d.op, negate: d.negate });
       if (!NO_VALUE.includes(d.op)) { const v = ($("draftval")?.value || "").trim(); if (!v) { ERR = "Type a value for the rule."; return render(); } st.value = v; }
     }
-    ERR = ""; FLOW.steps = [...FLOW.steps, st]; RESULT = null; saveFlow(); render();
+    if (d.action === "prefer_formula") Object.assign(st, { value: ($("draftformula")?.value || "").trim(), negate: d.negate });
+    try { await post("check-step", st); } catch (e) { ERR = e.message; return render(); }
+    ERR = ""; FLOW.steps = [...FLOW.steps, st]; RESULT = null; if (d.action === "prefer_formula") DRAFT.formula = ""; saveFlow(); render();
   },
   removeStep: i => { FLOW.steps = FLOW.steps.filter((_, j) => j !== i); RESULT = null; saveFlow(); render(); },
   moveStep: (from, to) => {

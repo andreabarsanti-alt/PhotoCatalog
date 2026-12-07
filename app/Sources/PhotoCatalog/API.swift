@@ -249,6 +249,9 @@ final class API: @unchecked Sendable {
         case ("POST", "draft"):
             UserDefaults.standard.set(try json(body), forKey: "reviewFlow")
             return #"{"ok":true}"#
+        case ("POST", "check-step"):
+            try Duplicates.check(try JSON.decoder.decode(Duplicates.Step.self, from: JSONSerialization.data(withJSONObject: body)))
+            return #"{"ok":true}"#
         case ("GET", "presets"): return try JSON.string(cat.presets.values.filter { $0.deleted != true }.sorted { $0.name.lowercased() < $1.name.lowercased() })
         case ("POST", "presets"):
             var pr = try JSON.decoder.decode(Preset.self, from: JSONSerialization.data(withJSONObject: body))
