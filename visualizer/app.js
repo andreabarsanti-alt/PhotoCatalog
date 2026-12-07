@@ -148,13 +148,15 @@ function findPage() {
 
 // ---------- review ----------
 
-function visible() {
+// The groups the list shows. Rules and Clear decisions also act on the settled groups the list hides
+// (one photo left): otherwise a rule that settles most groups could not be undone, nor "Keep the last one" find them.
+function visible(withSettled) {
   return GROUPS.filter(g => {
     if (![...FILT].every(s => g.signals[s])) return false;
     if (ONLY_VIDEO && !g.video) return false;
     if (ONLY_HERE && !g.here) return false;
     const left = g.n - g.discards;
-    if (!SHOW_SETTLED && left <= 1) return false;
+    if (!SHOW_SETTLED && !withSettled && left <= 1) return false;
     return true;
   });
 }
@@ -166,7 +168,7 @@ function reviewPage() {
   return `<div class="rv-tools">
       <span class="sub">${num(list.length)}${list.length !== GROUPS.length ? " of " + num(GROUPS.length) : ""} groups · ${num(st.keep)} kept · ${num(st.discard)} discarded (${bytes(st.discard_bytes)})</span>
       <span style="flex:1"></span>
-      <span class="sub">For the groups listed:</span>
+      <span class="sub" title="Settled groups included, also when hidden">For the groups that match the filters:</span>
       <button onclick="actions.rule('keep_unique')" title="Where only one photo is left, keep it">Keep the last one</button>
       <button onclick="actions.rule('prefer_resolution')">Prefer higher resolution</button>
       <button onclick="actions.rule('prefer_bigger')">Prefer bigger file</button>
@@ -313,7 +315,7 @@ window.actions = {
     render(); if ($("glist")) $("glist").scrollTop = scroll; if ($("detail")) $("detail").scrollTop = dscroll;
   },
   rule: async (action, extra) => {
-    const groups = visible().map(g => g.id);
+    const groups = visible(true).map(g => g.id);
     try { const r = await post("auto", { action, groups, ...(extra || {}) }); MSG = `${num(r.changed)} photos changed.`; RULE = null; }
     catch (e) { ERR = e.message; }
     GROUPS = await get("groups"); S = await get("state");
@@ -333,7 +335,11 @@ window.actions = {
     const m = { 1: "prefer_oldest_taken", 2: "prefer_newest_taken", 3: "prefer_oldest_added", 4: "prefer_newest_added" }[a?.trim()];
     if (m) actions.rule(m);
   },
-  resetDecisions: () => { if (confirm("Clear the decisions of the groups listed?\n\nDiscards already handled (moved, added to an album) keep theirs.")) act(() => post("reset-decisions", { groups: visible().map(g => g.id) })).then(() => ACTIVE && actions.open(ACTIVE)); },
+  resetDecisions: () => {
+    const gs = visible(true), filtered = gs.length < GROUPS.length;
+    if (confirm(`Clear the decisions of ${filtered ? `the ${num(gs.length)} groups that match the filters` : `all ${num(gs.length)} groups`}, settled ones included?\n\nDiscards already handled (moved, added to an album) keep theirs.`))
+      act(() => post("reset-decisions", { groups: gs.map(g => g.id) })).then(() => ACTIVE && actions.open(ACTIVE));
+  },
   reveal: id => act(() => post("reveal", { id })),
   clean: (id, kind) => {
     let body = { source: id };
