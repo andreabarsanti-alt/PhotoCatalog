@@ -35,22 +35,30 @@ enum Importer {
         var r = ImportResult()
         var m = cat.photos[source] ?? [:]
         var todo: [(String, String)] = []
+        var detailsOnly = Set<String>()     // unchanged files read by an older version: details again, hashes kept
         let fm = FileManager.default
-        var adopted = 0
+        var adopted = 0, refreshed = 0
         for (path, key) in items {
             if let old = m[key], let a = try? fm.attributesOfItem(atPath: path),
                (a[.size] as? NSNumber)?.int64Value == old.size, old.hash != nil || old.video == true {
                 let mtime = (a[.modificationDate] as? Date).map { Int64($0.timeIntervalSince1970) }
-                if mtime == old.mtime { r.same += 1; continue }
-                if old.mtime == nil {               // from a 1.x catalog: same size, so keep what 1.x read
-                    var p = old; p.mtime = mtime; m[key] = p
-                    r.same += 1; adopted += 1; continue
+                if mtime == old.mtime || old.mtime == nil {     // unchanged; no mtime: from a 1.x catalog, same size
+                    var p = old
+                    if old.mtime == nil { p.mtime = mtime; adopted += 1 }
+                    if (old.v ?? 1) < Media.detailsVersion {
+                        if old.taken == nil { detailsOnly.insert(key); todo.append((path, key)); continue }
+                        if let c = a[.creationDate] as? Date { p.added = Media.local(c) }
+                        p.v = Media.detailsVersion; refreshed += 1
+                    }
+                    m[key] = p; r.same += 1; continue
                 }
             }
             todo.append((path, key))
         }
-        if adopted > 0 { cat.setPhotos(source, m); try? cat.savePhotos(source) }
-        task.say("\(items.count) files: \(r.same) already in the catalog" + (adopted > 0 ? " (\(adopted) as 1.x read them)" : "") + ", \(todo.count) to read")
+        if adopted + refreshed > 0 { cat.setPhotos(source, m); try? cat.savePhotos(source) }
+        task.say("\(items.count) files: \(r.same + detailsOnly.count) already in the catalog" + (adopted > 0 ? " (\(adopted) as 1.x read them)" : "")
+                 + ", \(todo.count - detailsOnly.count) to read" + (detailsOnly.isEmpty ? "" : "; \(detailsOnly.count) with no capture date: their details are read again"))
+        let before = m
         let chunk = 2000
         var start = 0
         var saved = Date()
@@ -61,14 +69,16 @@ enum Importer {
             var counter = 0
             DispatchQueue.concurrentPerform(iterations: slice.count) { i in
                 if task.isCancelled { return }
-                var p = autoreleasepool { Media.read(path: slice[i].0, key: slice[i].1) }
+                let again = detailsOnly.contains(slice[i].1)
+                var p = autoreleasepool { Media.read(path: slice[i].0, key: slice[i].1, hashing: !again) }
+                if again, var q = p, let old = before[slice[i].1] { q.hash = old.hash; q.hash8 = old.hash8; q.mtime = q.mtime ?? old.mtime; p = q }
                 if var q = p, let b = base(slice[i].1) { merge(&q, from: b); p = q }
                 outLock.lock(); out[i] = p; counter += 1; let c = counter; outLock.unlock()
                 if c % 20 == 0 { task.step(start + c, todo.count, (slice[i].0 as NSString).lastPathComponent) }
             }
             for (i, p) in out.enumerated() {
                 guard let p else { if !task.isCancelled { r.failed += 1; task.say("Unreadable: \(slice[i].0)") }; continue }
-                if m[p.key] == nil { r.added += 1 } else { r.changed += 1 }
+                if detailsOnly.contains(p.key) { r.same += 1 } else if m[p.key] == nil { r.added += 1 } else { r.changed += 1 }
                 m[p.key] = p
             }
             start += slice.count

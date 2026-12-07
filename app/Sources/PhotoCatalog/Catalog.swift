@@ -61,6 +61,7 @@ struct Photo: Codable {
     var gray: Bool?
     var hash: String?           // perceptual hash, 256 bits (hex)
     var hash8: String?          // perceptual hash, 64 bits (hex), for near matches
+    var v: Int?                 // Media.detailsVersion of the file's details (folders, Lightroom); none: 1.x or older
 }
 
 struct Decision: Codable {
@@ -71,7 +72,7 @@ struct Decision: Codable {
     var by: String? = nil       // "rule" when a rule made it (running a flow again replaces those); nil: by hand
 }
 
-/// A saved flow: the list filters and the rules, in order. Deleting leaves a line marked deleted, so that a Sync
+/// A saved flow: the list filters and the rules, in order; or a sequence of saved flows (`presets`). Deleting leaves a line marked deleted, so that a Sync
 /// with a Mac that still has the preset does not bring it back.
 struct Preset: Codable {
     var name: String
@@ -82,6 +83,7 @@ struct Preset: Codable {
     var here: Bool? = nil
     var replace: Bool? = nil        // replace the decisions earlier rules made
     var finish: Bool? = nil         // end with "keep the last one"
+    var presets: [String]? = nil    // a sequence: these presets run in this order (its own steps are empty)
     var deleted: Bool? = nil
 }
 

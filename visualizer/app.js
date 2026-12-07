@@ -25,13 +25,17 @@ let FIELDS = [];
 let GROUPS = [], ACTIVE = null, DETAIL = null, FILT = new Set(), SHOW_SETTLED = false, ONLY_VIDEO = false, ONLY_HERE = false, HIDE_DISCARDED = false;
 // the flow: rules run in order on the groups that match the filters; kept between launches, saved as presets in the catalog
 let FLOW = { name: "", steps: [], replace: true, finish: true }, RESULT = null, PRESETS = [], DRAG = null;
+// a sequence: saved flows run in order (MODE switches the column between the two)
+let MODE = "flow", SEQ = { name: "", presets: [], replace: true }, SEQRESULT = null, SEQPICK = "";
+const FLOWS = () => PRESETS.filter(p => !p.presets), SEQS = () => PRESETS.filter(p => p.presets);
 let DRAFT = { action: "prefer_resolution", field: "taken", op: "earliest", value: "", negate: false };
-function saveFlow() { post("draft", { ...FLOW, signals: [...FILT], video: ONLY_VIDEO, here: ONLY_HERE }).catch(() => {}); }
+function saveFlow() { post("draft", { ...FLOW, signals: [...FILT], video: ONLY_VIDEO, here: ONLY_HERE, mode: MODE, seq: SEQ }).catch(() => {}); }
 async function loadFlow() {
   try {
     const d = await get("draft"); if (!d) return;
     FLOW = { name: d.name || "", steps: d.steps || [], replace: d.replace !== false, finish: d.finish !== false };
     FILT = new Set(d.signals || []); ONLY_VIDEO = !!d.video; ONLY_HERE = !!d.here;
+    MODE = d.mode === "seq" ? "seq" : "flow"; if (d.seq) SEQ = { name: d.seq.name || "", presets: d.seq.presets || [], replace: d.seq.replace !== false };
   } catch (e) { }
 }
 
@@ -178,7 +182,7 @@ function reviewPage() {
   const chip = (on, click, label, title) => `<span class="sf ${on ? "on" : ""}" title="${esc(title)}" onclick="${click}; render()">${label}</span>`;
   return `<div class="rv-tools"><span class="sub">${num(GROUPS.length)} groups · ${num(st.keep)} kept · ${num(st.discard)} discarded (${bytes(st.discard_bytes)})</span>
       ${st.discard_outside ? `<span class="warnt" title="Discards of photos that are in no group (decided before the last Find duplicates). Clean & export still handles them.">· ${num(st.discard_outside)} of them in no group</span>` : ""}</div>
-    <div class="rv">${flowPanel()}
+    <div class="rv">${MODE === "seq" ? seqPanel() : flowPanel()}
     <div class="rv-left">
       <div class="sigf vt">${chip(SHOW_SETTLED, "SHOW_SETTLED=!SHOW_SETTLED", "Show settled", "Also list the groups with one photo left")}${chip(HIDE_DISCARDED, "HIDE_DISCARDED=!HIDE_DISCARDED", "Hide discarded", "Hide the discarded photos of a group")}</div>
       <div class="sub" style="padding:6px 12px;border-bottom:1px solid var(--ln)">${num(list.length)} groups listed${SHOW_SETTLED ? "" : ` (${num(visible(true).length - list.length)} settled hidden)`}</div>
@@ -224,10 +228,10 @@ function flowPanel() {
   const changed = FLOW.name && canon(presetOf(FLOW.name)) !== canon(currentPreset(FLOW.name));
   const d = DRAFT, isField = d.action === "prefer_field";
   const r = RESULT;
-  return `<div class="rv-flow">
+  return `<div class="rv-flow">${modeTabs()}
     <div class="fl-sec"><div class="hd"><span class="lbl" style="margin:0">Preset</span>
         <span class="btns" style="margin:0"><button onclick="actions.savePreset(false)" ${FLOW.name ? "" : "disabled"} title="Save the changes to this preset">Save</button><button onclick="actions.savePreset(true)">Save as…</button>${FLOW.name ? `<button class="danger" onclick="actions.deletePreset()" title="Delete this preset">✕</button>` : ""}</span></div>
-      <select onchange="actions.loadPreset(this.value)"><option value="">${FLOW.name ? "— new flow —" : "— not saved —"}</option>${PRESETS.map(p => `<option ${p.name === FLOW.name ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
+      <select onchange="actions.loadPreset(this.value)"><option value="">${FLOW.name ? "— new flow —" : "— not saved —"}</option>${FLOWS().map(p => `<option ${p.name === FLOW.name ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
       ${changed ? `<div class="sub warnt">Changed since it was saved.</div>` : ""}</div>
     <div class="fl-sec"><div class="lbl">1 · Groups that share</div>
       <div class="sigf">${SIGNALS.map(k => `<span class="sf ${FILT.has(k) ? "on" : ""}" title="${SIG_HELP[k]}" onclick="actions.toggleSignal('${k}')">${SIG[k]}</span>`).join("")}</div>
@@ -254,6 +258,46 @@ function flowPanel() {
       ${r ? `<div class="sub" style="margin-top:6px">Last run: ${num(r.steps.reduce((a, b) => a + b, 0))} discarded${r.finish ? `, ${num(r.finish)} kept as the last one` : ""}${r.cleared ? `; ${num(r.cleared)} earlier rule decisions replaced` : ""}.</div>` : ""}</div>
   </div>`;
 }
+function modeTabs() {
+  const t = (m, l) => `<a class="${MODE === m ? "on" : ""}" onclick="MODE='${m}'; saveFlow(); render()">${l}</a>`;
+  return `<div class="fl-tabs">${t("flow", "Flow")}${t("seq", "Sequence of presets")}</div>`;
+}
+
+// The groups a saved flow works on (settled included), from its filters.
+function groupsFor(p) {
+  return GROUPS.filter(g => (p.signals || []).every(s => g.signals[s]) && (!p.video || g.video) && (!p.here || g.here));
+}
+
+function seqPanel() {
+  const saved = PRESETS.find(p => p.name === SEQ.name && p.presets);
+  const changed = saved && canon({ presets: saved.presets, replace: saved.replace !== false }) !== canon({ presets: SEQ.presets, replace: SEQ.replace });
+  const r = SEQRESULT, flows = FLOWS();
+  const scope = new Set(SEQ.presets.flatMap(n => { const p = flows.find(x => x.name === n); return p ? groupsFor(p).map(g => g.id) : []; })).size;
+  return `<div class="rv-flow">${modeTabs()}
+    <div class="fl-sec"><div class="hd"><span class="lbl" style="margin:0">Sequence</span>
+        <span class="btns" style="margin:0"><button onclick="actions.saveSeq(false)" ${SEQ.name ? "" : "disabled"}>Save</button><button onclick="actions.saveSeq(true)">Save as…</button>${SEQ.name ? `<button class="danger" onclick="actions.deleteSeq()" title="Delete this sequence">✕</button>` : ""}</span></div>
+      <select onchange="actions.loadSeq(this.value)"><option value="">${SEQ.name ? "— new sequence —" : "— not saved —"}</option>${SEQS().map(p => `<option ${p.name === SEQ.name ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
+      ${changed ? `<div class="sub warnt">Changed since it was saved.</div>` : ""}</div>
+    <div class="fl-sec" style="flex:1;overflow-y:auto"><div class="lbl">Presets, in order</div>
+      <div class="sub" style="margin-bottom:6px">Each preset works on its own groups with its own rules, and decides only the photos the presets above left undecided. Drag to reorder.</div>
+      ${SEQ.presets.map((n, i) => {
+        const p = flows.find(x => x.name === n), res = r && r.runs[i];
+        return `<div class="step" draggable="true" ondragstart="DRAG=${i}" ondragover="event.preventDefault()" ondrop="actions.moveSeq(DRAG, ${i})">
+          <span class="n">${i + 1}</span><span class="tx"><b>${esc(n)}</b>
+          ${p ? `<div class="sub">${p.signals?.length ? p.signals.map(s => SIG[s]).join(" + ") : "all"} groups (${num(groupsFor(p).length)}) · ${p.steps.length} rule${p.steps.length === 1 ? "" : "s"}${p.finish ? " · then keep the last one" : ""}</div>` : `<div class="sub badt">No longer saved: it will be skipped.</div>`}
+          ${res ? `<div class="sub okt">→ ${num(res.steps.reduce((a, b) => a + b, 0))} discarded${res.finish ? `, ${num(res.finish)} kept` : ""}</div>` : ""}</span>
+          <span class="ctl"><a onclick="actions.editPreset(${esc(JSON.stringify(n))})" title="Open in Flow">✎</a><a onclick="actions.moveSeq(${i}, ${i - 1})" title="Up">↑</a><a onclick="actions.moveSeq(${i}, ${i + 1})" title="Down">↓</a><a onclick="actions.removeSeq(${i})" title="Remove">✕</a></span></div>`;
+      }).join("") || `<div class="sub" style="padding:6px 0">No presets yet: add saved flows below.</div>`}
+      <div class="add">${flows.length ? `<select onchange="SEQPICK=this.value">${flows.map(p => `<option ${p.name === SEQPICK ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
+        <button onclick="actions.addSeq()">Add preset</button>` : `<div class="sub">Save a flow as a preset first (Flow tab).</div>`}</div></div>
+    <div class="fl-sec"><div class="lbl">Run</div>
+      <label class="ck" title="Decisions you made by hand, and discards already handled, always stay."><input type="checkbox" ${SEQ.replace ? "checked" : ""} onchange="SEQ.replace=this.checked; saveFlow(); render()"> Replace what rules decided before (yours stay)</label>
+      <div class="btns"><button class="primary" ${SEQ.presets.length ? "" : "disabled"} onclick="actions.runSeq()">Run on ${num(scope)} groups</button>
+        <button class="danger" onclick="actions.resetDecisions()">Clear decisions…</button></div>
+      ${r ? `<div class="sub" style="margin-top:6px">Last run: ${num(r.runs.reduce((a, x) => a + x.steps.reduce((b, c) => b + c, 0), 0))} discarded, ${num(r.runs.reduce((a, x) => a + x.finish, 0))} kept${r.cleared ? `; ${num(r.cleared)} earlier rule decisions replaced` : ""}.</div>` : ""}</div>
+  </div>`;
+}
+
 // JSON with sorted keys and no empty values, to compare a flow with its saved preset
 function canon(v) {
   const c = x => Array.isArray(x) ? x.map(c) : x && typeof x === "object"
@@ -279,8 +323,9 @@ function detailHtml() {
     if (HIDE_DISCARDED && p.decision === "discard") return "";
     const img = p.here ? `<img src="photo://preview/${encodeURIComponent(p.id)}" onerror="this.parentNode.textContent='No preview'">`
       : `${p.kind === "photos" || p.kind === "library" ? "Photos library" : "File"} on ${esc(p.place)}`;
-    const rows = FIELDS.filter(f => p.fields[f.value] != null && f.value !== "where").map(f => {
-      let v = p.fields[f.value]; if (f.value === "size") v = bytes(+v);
+    // a field any photo of the group has is shown for all, "—" where unknown, so differences are visible
+    const rows = FIELDS.filter(f => f.value !== "where" && ps.some(x => x.fields[f.value] != null)).map(f => {
+      let v = p.fields[f.value]; if (v == null) v = "—"; else if (f.value === "size") v = bytes(+v);
       return `<tr class="${differs[f.value] ? "diff" : ""}"><td>${esc(f.label)}</td><td>${esc(v)}</td></tr>`;
     }).join("");
     return `<div class="pc ${cls}"><div class="img">${img}</div>
@@ -400,6 +445,7 @@ window.actions = {
   savePreset: async asNew => {
     let name = FLOW.name;
     if (asNew || !name) { name = (prompt("Name of the preset", FLOW.name || "") || "").trim(); if (!name) return; }
+    if (PRESETS.some(p => p.name === name && p.presets)) { ERR = `“${name}” is already the name of a sequence.`; return render(); }
     if (asNew && name !== FLOW.name && PRESETS.some(p => p.name === name) && !confirm(`Replace the preset “${name}”?`)) return;
     try { ERR = ""; await post("presets", currentPreset(name)); FLOW.name = name; saveFlow(); MSG = `Preset “${name}” saved.`; PRESETS = await get("presets"); }
     catch (e) { ERR = e.message; }
@@ -408,6 +454,42 @@ window.actions = {
   deletePreset: async () => {
     if (!FLOW.name || !confirm(`Delete the preset “${FLOW.name}”? The flow stays here, not saved.`)) return;
     try { await post("presets", { name: FLOW.name, steps: [], deleted: true }); FLOW.name = ""; saveFlow(); PRESETS = await get("presets"); } catch (e) { ERR = e.message; }
+    render();
+  },
+  addSeq: () => { const n = SEQPICK || FLOWS()[0]?.name; if (!n) return; SEQ.presets = [...SEQ.presets, n]; SEQRESULT = null; saveFlow(); render(); },
+  removeSeq: i => { SEQ.presets = SEQ.presets.filter((_, j) => j !== i); SEQRESULT = null; saveFlow(); render(); },
+  moveSeq: (from, to) => {
+    if (from == null || to < 0 || to >= SEQ.presets.length || from === to) return;
+    const l = [...SEQ.presets], [x] = l.splice(from, 1); l.splice(to, 0, x);
+    SEQ.presets = l; DRAG = null; SEQRESULT = null; saveFlow(); render();
+  },
+  editPreset: name => { actions.loadPreset(name); MODE = "flow"; saveFlow(); render(); },
+  runSeq: async () => {
+    const flows = FLOWS(), runs = [];
+    for (const n of SEQ.presets) { const p = flows.find(x => x.name === n); runs.push(p ? { steps: p.steps, groups: groupsFor(p).map(g => g.id), finish: !!p.finish } : { steps: [], groups: [], finish: false }); }
+    try { ERR = ""; SEQRESULT = await post("flow", { runs, replace: SEQ.replace, name: SEQ.name }); } catch (e) { ERR = e.message; SEQRESULT = null; }
+    [GROUPS, S] = await Promise.all([get("groups"), get("state")]);
+    if (ACTIVE) DETAIL = await get("group/" + ACTIVE).catch(() => null);
+    render();
+  },
+  loadSeq: name => {
+    const p = SEQS().find(x => x.name === name);
+    SEQ = p ? { name, presets: [...p.presets], replace: p.replace !== false } : { name: "", presets: [], replace: true };
+    SEQRESULT = null; saveFlow(); render();
+  },
+  saveSeq: async asNew => {
+    let name = SEQ.name;
+    if (asNew || !name) { name = (prompt("Name of the sequence", SEQ.name || "") || "").trim(); if (!name) return; }
+    const other = PRESETS.find(p => p.name === name);
+    if (other && !other.presets) { ERR = `“${name}” is already the name of a preset.`; return render(); }
+    if (asNew && name !== SEQ.name && other && !confirm(`Replace the sequence “${name}”?`)) return;
+    try { ERR = ""; await post("presets", { name, steps: [], presets: SEQ.presets, replace: SEQ.replace }); SEQ.name = name; saveFlow(); MSG = `Sequence “${name}” saved.`; PRESETS = await get("presets"); }
+    catch (e) { ERR = e.message; }
+    render();
+  },
+  deleteSeq: async () => {
+    if (!SEQ.name || !confirm(`Delete the sequence “${SEQ.name}”? Its presets stay.`)) return;
+    try { await post("presets", { name: SEQ.name, steps: [], deleted: true }); SEQ.name = ""; saveFlow(); PRESETS = await get("presets"); } catch (e) { ERR = e.message; }
     render();
   },
   resetDecisions: () => {

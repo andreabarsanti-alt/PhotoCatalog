@@ -303,19 +303,30 @@ enum Duplicates {
     /// Runs the steps in order. `replace`: first forget the decisions earlier rules made in these groups (not those
     /// made by hand, nor discards already handled), so running a changed flow again gives what the new flow says.
     /// `finish`: end with "keep the last one". Returns (cleared, decided per step, kept by the finish).
-    static func runFlow(_ cat: Catalog, steps: [Step], only: Set<Int>?, replace: Bool, finish: Bool) throws -> (cleared: Int, steps: [Int], finish: Int) {
-        for st in steps { try check(st) }
+    struct Run { var steps: [Step]; var only: Set<Int>?; var finish: Bool }
+    struct RunResult { var steps: [Int]; var finish: Int }
+
+    /// Runs flows one after the other (a sequence of presets; one flow is a sequence of one). Each works on its own
+    /// groups and decides only what the flows before it left undecided. `replace` clears what rules decided before
+    /// in all their groups first, once.
+    static func runFlows(_ cat: Catalog, _ runs: [Run], replace: Bool) throws -> (cleared: Int, runs: [RunResult]) {
+        for r in runs { for st in r.steps { try check(st) } }
         cat.lock.lock(); defer { cat.lock.unlock() }
         var cleared = 0
         if replace {
-            let ids = Set(cat.groups.filter { only == nil || only!.contains($0.id) }.flatMap(\.photos))
+            let all = runs.contains { $0.only == nil }
+            let only = Set(runs.compactMap(\.only).flatMap { $0 })
+            let ids = Set(cat.groups.filter { all || only.contains($0.id) }.flatMap(\.photos))
             for id in ids where cat.decisions[id]?.by == "rule" && cat.decisions[id]?.done == nil { cat.decisions[id] = nil; cleared += 1 }
         }
-        var counts: [Int] = []
-        for st in steps { counts.append(try apply(cat, st, only: only)) }
-        let fin = finish ? try apply(cat, Step(action: "keep_unique"), only: only) : 0
+        var out: [RunResult] = []
+        for r in runs {
+            var counts: [Int] = []
+            for st in r.steps { counts.append(try apply(cat, st, only: r.only)) }
+            out.append(RunResult(steps: counts, finish: r.finish ? try apply(cat, Step(action: "keep_unique"), only: r.only) : 0))
+        }
         try cat.saveDecisions()
-        return (cleared, counts, fin)
+        return (cleared, out)
     }
 }
 

@@ -232,12 +232,18 @@ final class API: @unchecked Sendable {
             git.commit("Rule \(st.action): \(n) photos")
             return try json(["changed": n])
         case ("POST", "flow"):
-            let steps = try JSON.decoder.decode([Duplicates.Step].self, from: JSONSerialization.data(withJSONObject: body["steps"] ?? []))
+            // one flow {steps, groups, finish}, or a sequence {runs: [{steps, groups, finish}]}; replace: once, first
+            func run(_ b: [String: Any]) throws -> Duplicates.Run {
+                Duplicates.Run(steps: try JSON.decoder.decode([Duplicates.Step].self, from: JSONSerialization.data(withJSONObject: b["steps"] ?? [])),
+                               only: (b["groups"] as? [Int]).map(Set.init), finish: b["finish"] as? Bool ?? false)
+            }
+            let runs = try (body["runs"] as? [[String: Any]])?.map(run) ?? [run(body)]
             let name = (body["name"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            let r = try Duplicates.runFlow(cat, steps: steps, only: (body["groups"] as? [Int]).map(Set.init),
-                                           replace: body["replace"] as? Bool ?? true, finish: body["finish"] as? Bool ?? false)
-            git.commit("Flow\(name.map { " “\($0)”" } ?? ""): \(r.steps.reduce(0, +) + r.finish) decisions" + (r.cleared > 0 ? ", \(r.cleared) earlier rule decisions replaced" : ""))
-            return try json(["cleared": r.cleared, "steps": r.steps, "finish": r.finish])
+            let r = try Duplicates.runFlows(cat, runs, replace: body["replace"] as? Bool ?? true)
+            let n = r.runs.reduce(0) { $0 + $1.steps.reduce(0, +) + $1.finish }
+            git.commit((body["runs"] != nil ? "Sequence" : "Flow") + (name.map { " “\($0)”" } ?? "") + ": \(n) decisions" + (r.cleared > 0 ? ", \(r.cleared) earlier rule decisions replaced" : ""))
+            let views = r.runs.map { ["steps": $0.steps, "finish": $0.finish] as [String: Any] }
+            return try json(body["runs"] != nil ? ["cleared": r.cleared, "runs": views] : ["cleared": r.cleared, "steps": r.runs[0].steps, "finish": r.runs[0].finish])
         // the flow being edited on this Mac (not synced; presets are)
         case ("GET", "draft"): return UserDefaults.standard.string(forKey: "reviewFlow") ?? "null"
         case ("POST", "draft"):
@@ -248,10 +254,15 @@ final class API: @unchecked Sendable {
             var pr = try JSON.decoder.decode(Preset.self, from: JSONSerialization.data(withJSONObject: body))
             pr.name = pr.name.trimmingCharacters(in: .whitespaces)
             guard !pr.name.isEmpty else { throw AppError("Give the preset a name.") }
-            if pr.deleted != true { for st in pr.steps { try Duplicates.check(st) } }
+            if pr.deleted != true {
+                for st in pr.steps { try Duplicates.check(st) }
+                for n in pr.presets ?? [] where cat.presets[n].map({ $0.deleted == true || $0.presets != nil }) ?? true {
+                    throw AppError("A sequence can only run saved presets: “\(n)” is not one.")
+                }
+            }
             pr.at = isoNow()
             try cat.savePreset(pr)
-            git.commit((pr.deleted == true ? "Delete" : "Save") + " the preset \(pr.name)")
+            git.commit((pr.deleted == true ? "Delete" : "Save") + (pr.presets != nil ? " the sequence " : " the preset ") + pr.name)
             return #"{"ok":true}"#
         case ("GET", "pending"): return try JSON.string(Actions.pending(cat))
         case ("POST", "clean"): return try clean(body)

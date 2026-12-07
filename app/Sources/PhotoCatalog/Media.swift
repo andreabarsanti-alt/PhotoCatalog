@@ -172,6 +172,10 @@ enum Media {
         return parts.count > 1 ? d + "T" + parts[1].trimmingCharacters(in: .whitespaces) : d
     }
 
+    /// What `read` records, by version: 2 = date added is when the file arrived (its creation date), videos' capture
+    /// date from their QuickTime metadata. Files read by an older version get their details read again on import.
+    static let detailsVersion = 2
+
     /// Reads a file: its metadata and (for pictures) its hashes.
     static func read(path: String, key: String, hashing: Bool = true) -> Photo? {
         let url = URL(fileURLWithPath: path)
@@ -182,6 +186,8 @@ enum Media {
         p.type = type(ofExtension: ext)
         p.size = (a[.size] as? NSNumber)?.int64Value
         if let m = a[.modificationDate] as? Date { p.mtime = Int64(m.timeIntervalSince1970); p.modified = local(m) }
+        if let c = a[.creationDate] as? Date { p.added = local(c) }      // when the file arrived where it is
+        p.v = detailsVersion
         if videoExtensions.contains(ext) {
             p.video = true
             let asset = AVURLAsset(url: url)
@@ -190,6 +196,8 @@ enum Media {
                 p.w = Int(abs(s.width)); p.h = Int(abs(s.height))
             }
             if let d = asset.creationDate?.dateValue { p.taken = local(d) }
+            else if let i = AVMetadataItem.metadataItems(from: asset.metadata, filteredByIdentifier: .quickTimeMetadataCreationDate).first,
+                    let d = i.dateValue ?? (i.stringValue.flatMap { ISO8601DateFormatter().date(from: $0) }) { p.taken = local(d) }
             return p
         }
         guard let src = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else { return p }
@@ -201,7 +209,7 @@ enum Media {
             let gps = props[kCGImagePropertyGPSDictionary] as? [CFString: Any] ?? [:]
             let aux = props[kCGImagePropertyExifAuxDictionary] as? [CFString: Any] ?? [:]
             p.taken = exifDate(exif[kCGImagePropertyExifDateTimeOriginal] as? String) ?? exifDate(exif[kCGImagePropertyExifDateTimeDigitized] as? String)
-            p.added = exifDate(exif[kCGImagePropertyExifDateTimeDigitized] as? String) ?? exifDate(tiff[kCGImagePropertyTIFFDateTime] as? String)
+            if p.taken == nil { p.taken = exifDate(tiff[kCGImagePropertyTIFFDateTime] as? String) }
             p.make = (tiff[kCGImagePropertyTIFFMake] as? String)?.trimmingCharacters(in: .whitespaces)
             p.model = (tiff[kCGImagePropertyTIFFModel] as? String)?.trimmingCharacters(in: .whitespaces)
             p.lens = (exif[kCGImagePropertyExifLensModel] as? String) ?? (aux[kCGImagePropertyExifAuxLensModel] as? String)
