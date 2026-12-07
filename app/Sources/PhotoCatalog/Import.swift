@@ -29,7 +29,7 @@ enum Importer {
     static var workers: Int { max(2, min(ProcessInfo.processInfo.activeProcessorCount, 8)) }
 
     /// Reads files in parallel; `existing` photos whose size and date are unchanged are kept as they are (resume).
-    /// Saves every few thousand files so an interrupted import continues where it stopped.
+    /// Saves at most once a minute (Catalog.saveEvery) so an interrupted import continues where it stopped.
     static func readFiles(_ items: [(path: String, key: String)], into cat: Catalog, source: String, task: Job,
                           base: (String) -> Photo? = { _ in nil }) -> ImportResult {
         var r = ImportResult()
@@ -53,6 +53,7 @@ enum Importer {
         task.say("\(items.count) files: \(r.same) already in the catalog" + (adopted > 0 ? " (\(adopted) as 1.x read them)" : "") + ", \(todo.count) to read")
         let chunk = 2000
         var start = 0
+        var saved = Date()
         while start < todo.count, !task.isCancelled {
             let slice = Array(todo[start..<min(start + chunk, todo.count)])
             var out = [Photo?](repeating: nil, count: slice.count)
@@ -73,8 +74,9 @@ enum Importer {
             start += slice.count
             task.step(start, todo.count)
             cat.setPhotos(source, m)
-            try? cat.savePhotos(source)
+            if Date().timeIntervalSince(saved) >= Catalog.saveEvery { try? cat.savePhotos(source); saved = Date() }
         }
+        if !todo.isEmpty { try? cat.savePhotos(source) }
         return r
     }
 
@@ -208,6 +210,7 @@ enum Importer {
         var m = cat.photos[s.id] ?? [:]
         let seen = Set(list.map(\.localIdentifier))
         let manager = PHImageManager.default()
+        var saved = Date()
         let chunk = 1000
         var start = 0
         while start < list.count, !task.isCancelled {
@@ -245,8 +248,10 @@ enum Importer {
             for p in out.compactMap({ $0 }) { if m[p.key] == nil { r.added += 1 } else { r.changed += 1 }; m[p.key] = p }
             start += slice.count
             task.step(start, list.count, "Photos library")
-            cat.setPhotos(s.id, m); try? cat.savePhotos(s.id)
+            cat.setPhotos(s.id, m)
+            if Date().timeIntervalSince(saved) >= Catalog.saveEvery { try? cat.savePhotos(s.id); saved = Date() }
         }
+        try? cat.savePhotos(s.id)
         r.same = list.count - r.added - r.changed
         if !task.isCancelled {
             let gone = Set(m.keys.filter { !seen.contains($0) })

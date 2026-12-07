@@ -58,8 +58,11 @@ groups" leaves groups with exactly one kept photo as they are.
 
 ## Photos library at a path (`library`)
 
-Read without Photos, never written. `database/Photos.sqlite` is copied with its `-wal`/`-shm` to a temporary folder
-and read there (columns looked up, so older and newer databases both work). Listed as 1.x (osxphotos) listed them:
+Read without Photos, never written: SQLite rewrites a WAL database's `-shm` index even to read it, so
+`database/Photos.sqlite` and its `-wal` are copied to `~/Library/Caches/com.andreabarsanti.photocatalog/libraries/`
+and read there; the copy is used again while the library's database and journal keep their size and date (a big
+library is copied once). Columns are looked up, so older and newer databases both work. Long imports write the
+source's photos at most once a minute (`Catalog.saveEvery`). Listed as 1.x (osxphotos) listed them:
 not trashed (`ZTRASHEDSTATE = 0`), visible (`ZVISIBILITYSTATE = 0`: not the hidden frames of a burst), the library's
 own (`ZBUNDLESCOPE = 0`: not shared-album photos). Key = `ZUUID`; `file` = `originals/<ZDIRECTORY>/<ZFILENAME>` when
 the original is in the library, else (only in iCloud) Photos' largest rendering in `resources/derivatives/` is used

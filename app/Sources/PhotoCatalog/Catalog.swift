@@ -138,6 +138,10 @@ final class Catalog: @unchecked Sendable {
 
     // MARK: saving
 
+    /// During a long import the photos are written at most this often (seconds): a big source's file is tens of
+    /// megabytes, and an interrupted import loses at most this much work.
+    static let saveEvery: TimeInterval = 60
+
     func saveSources() throws {
         lock.lock(); defer { lock.unlock() }
         try writeLines(sources.values.sorted { $0.id < $1.id }, to: sourcesFile)

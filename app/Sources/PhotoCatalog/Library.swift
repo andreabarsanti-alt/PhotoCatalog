@@ -16,24 +16,48 @@ enum Library {
         return f.string(from: Date(timeIntervalSince1970: seconds + epoch2001 + Double(offset)))
     }
 
-    /// The library's database, copied so the library is not touched (and so its journal is read too).
-    static func openCopy(_ lib: String) throws -> (SQLite, URL) {
+    /// The library's database, read from a copy: SQLite rewrites a WAL database's index (-shm) even when it only
+    /// reads it, so the library's own files are never opened. The copy is kept in the app's cache and used again
+    /// while the library's database and journal are unchanged (same size and date), so a big library (gigabytes)
+    /// is copied once, not at every import.
+    static func openCopy(_ lib: String) throws -> SQLite {
         let db = (lib as NSString).appendingPathComponent("database/Photos.sqlite")
         let fm = FileManager.default
         guard fm.fileExists(atPath: db) else { throw AppError("\(lib) has no database/Photos.sqlite: is it a Photos library (macOS 10.15 or later)?") }
-        let tmp = fm.temporaryDirectory.appendingPathComponent("photocatalog-library-\(UUID().uuidString)")
-        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
-        for ext in ["", "-wal", "-shm"] where fm.fileExists(atPath: db + ext) {
-            try fm.copyItem(atPath: db + ext, toPath: tmp.appendingPathComponent("Photos.sqlite" + ext).path)
+        func stamp(_ p: String) -> String {
+            guard let a = try? fm.attributesOfItem(atPath: p) else { return "-" }
+            return "\((a[.size] as? NSNumber)?.int64Value ?? 0)@\((a[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)"
         }
-        do { return (try SQLite(tmp.appendingPathComponent("Photos.sqlite").path, readOnly: false), tmp) }
-        catch { try? fm.removeItem(at: tmp); throw error }
+        let want = [db, db + "-wal"].map(stamp).joined(separator: " ")
+        let base = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("com.andreabarsanti.photocatalog/libraries", isDirectory: true)
+        let dir = base.appendingPathComponent(String(format: "%08x", fnv(lib)) + "-" + (lib as NSString).lastPathComponent.replacingOccurrences(of: "/", with: "_"))
+        let stampFile = dir.appendingPathComponent("source-stamp")
+        if (try? String(contentsOf: stampFile, encoding: .utf8)) != want {
+            try? fm.removeItem(at: dir)
+            let tmp = base.appendingPathComponent("incoming-\(UUID().uuidString)")
+            try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+            do {
+                for ext in ["", "-wal"] where fm.fileExists(atPath: db + ext) {
+                    try fm.copyItem(atPath: db + ext, toPath: tmp.appendingPathComponent("Photos.sqlite" + ext).path)
+                }
+                try want.write(to: tmp.appendingPathComponent("source-stamp"), atomically: true, encoding: .utf8)
+                try fm.moveItem(at: tmp, to: dir)
+            } catch { try? fm.removeItem(at: tmp); throw error }
+        }
+        return try SQLite(dir.appendingPathComponent("Photos.sqlite").path, readOnly: false)
+    }
+
+    /// A stable number for a path (FNV-1a), to name its cache folder.
+    static func fnv(_ s: String) -> UInt32 {
+        var h: UInt32 = 2166136261
+        for b in s.utf8 { h = (h ^ UInt32(b)) &* 16777619 }
+        return h
     }
 
     /// The details of every photo in the library, from its database.
     static func list(_ lib: String) throws -> [Photo] {
-        let (db, tmp) = try openCopy(lib)
-        defer { try? FileManager.default.removeItem(at: tmp) }
+        let db = try openCopy(lib)
         var tables = Set<String>()
         try db.query("SELECT name FROM sqlite_master WHERE type = 'table'") { if let n = $0.text(0) { tables.insert(n) } }
         func columns(_ t: String) throws -> Set<String> {
@@ -156,6 +180,7 @@ enum Library {
         var nofile = 0
         let chunk = 1000
         var start = 0
+        var saved = Date()
         while start < todo.count, !task.isCancelled {
             let slice = Array(todo[start..<min(start + chunk, todo.count)])
             var out = [Photo?](repeating: nil, count: slice.count)
@@ -180,8 +205,10 @@ enum Library {
             }
             start += slice.count
             task.step(start, todo.count)
-            cat.setPhotos(s.id, m); try? cat.savePhotos(s.id)
+            cat.setPhotos(s.id, m)
+            if Date().timeIntervalSince(saved) >= Catalog.saveEvery { try? cat.savePhotos(s.id); saved = Date() }
         }
+        try cat.savePhotos(s.id)
         if nofile > 0 { task.say("\(nofile) pictures have neither their original nor a rendering in the library (in iCloud only): compared by their details only") }
         if !task.isCancelled {
             let seen = Set(list.map(\.key))
