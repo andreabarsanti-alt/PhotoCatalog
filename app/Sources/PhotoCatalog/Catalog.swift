@@ -1,0 +1,289 @@
+import Foundation
+
+// The catalog is the data folder (a checkout of the data repository's photocatalog branch), all text:
+//   sources.jsonl            where photos come from, and on which Mac, one per line
+//   photos/<source id>.jsonl one photo per line, sorted by key
+//   decisions.jsonl          one keep/discard decision per line, sorted by photo id
+//   groups.jsonl             duplicate groups found by the last search, one per line
+// A photo's id is "<source id>/<key>": the key is its path relative to the folder (folders), its absolute path
+// (Lightroom) or its Photos identifier (Photos library). Everything is held in memory while the app runs.
+// Every file has one record per line and .gitattributes merges them with `merge=union`: changes made on two Macs
+// at the same time keep both sides' lines, and reading keeps one record per id (for decisions the newest).
+
+enum SourceKind: String, Codable { case folder, lightroom, photos }
+
+struct Source: Codable {
+    var id: String
+    var kind: SourceKind
+    var path: String            // folder root, .lrcat file, or "" for the Photos library
+    var name: String
+    var machine: String?        // the Mac it is on; nil for a folder on an external drive (/Volumes/…)
+    var user: String            // account that added it (the Photos library is an account's)
+    var added: String
+    var imported: String?       // last import finished
+    var photos: Int = 0
+}
+
+struct Photo: Codable {
+    var key: String
+    var name: String?           // file name on disk
+    var orig: String?           // original file name (Photos)
+    var type: String?           // JPEG, HEIC, CR2, MOV …
+    var video: Bool?
+    var size: Int64?
+    var mtime: Int64?           // file modification (seconds), to notice changed files
+    var w: Int?
+    var h: Int?
+    var taken: String?          // capture date, local time "YYYY-MM-DDTHH:MM:SS"
+    var added: String?
+    var modified: String?
+    var make: String?
+    var model: String?
+    var lens: String?
+    var focal: Double?
+    var fnum: Double?
+    var iso: Int?
+    var exposure: Double?
+    var lat: Double?
+    var lon: Double?
+    var caption: String?
+    var keywords: [String]?
+    var edited: Bool?
+    var favorite: Bool?
+    var live: Bool?
+    var burst: Bool?
+    var rating: Int?            // Lightroom
+    var pick: Int?
+    var color: String?
+    var wb: String?
+    var gray: Bool?
+    var hash: String?           // perceptual hash, 256 bits (hex)
+    var hash8: String?          // perceptual hash, 64 bits (hex), for near matches
+}
+
+struct Decision: Codable {
+    var id: String
+    var action: String          // keep | discard
+    var at: String
+    var done: String?           // what was done with a discard (moved, added to an album …)
+}
+
+struct Group: Codable {
+    var id: Int
+    var score: Int
+    var signals: [String: Bool]
+    var photos: [String]
+}
+
+final class Catalog: @unchecked Sendable {
+    let root: URL
+    let lock = NSRecursiveLock()
+    private(set) var sources: [String: Source] = [:]
+    private(set) var photos: [String: [String: Photo]] = [:]     // source id → key → photo
+    var decisions: [String: Decision] = [:]
+    var groups: [Group] = []
+
+    init(root: URL) {
+        self.root = root
+        let attrs = root.appendingPathComponent(".gitattributes")
+        if !FileManager.default.fileExists(atPath: attrs.path) {
+            try? "# One record per line: keep both sides' lines; the app keeps one record per id.\n*.jsonl merge=union\n".write(to: attrs, atomically: true, encoding: .utf8)
+        }
+        reload()
+    }
+
+    var sourcesFile: URL { root.appendingPathComponent("sources.jsonl") }
+    var decisionsFile: URL { root.appendingPathComponent("decisions.jsonl") }
+    var groupsFile: URL { root.appendingPathComponent("groups.jsonl") }
+    func photosFile(_ id: String) -> URL { root.appendingPathComponent("photos/\(id).jsonl") }
+
+    /// Reads everything from the files (at start and after a Sync brought changes).
+    func reload() {
+        lock.lock(); defer { lock.unlock() }
+        sources = Dictionary(readLines(sourcesFile, Source.self).map { ($0.id, $0) }, uniquingKeysWith: { a, b in (a.imported ?? "") > (b.imported ?? "") ? a : b })
+        photos = [:]
+        for id in sources.keys {
+            var m: [String: Photo] = [:]
+            for p in readLines(photosFile(id), Photo.self) { m[p.key] = p }
+            photos[id] = m
+        }
+        decisions = Dictionary(readLines(decisionsFile, Decision.self).map { ($0.id, $0) }, uniquingKeysWith: { a, b in a.at >= b.at ? a : b })
+        groups = Array(Dictionary(readLines(groupsFile, Group.self).map { ($0.id, $0) }, uniquingKeysWith: { _, b in b }).values).sorted { $0.id < $1.id }
+    }
+
+    /// Rewrites every file from memory (after a merge left two lines for one record). True if anything changed.
+    func normalize() throws -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        let files = [sourcesFile, decisionsFile, groupsFile] + sources.keys.map(photosFile)
+        let before = files.map { try? Data(contentsOf: $0) }
+        try saveSources(); try saveDecisions(); try saveGroups()
+        for id in sources.keys { try savePhotos(id) }
+        return files.map { try? Data(contentsOf: $0) } != before
+    }
+
+    private func readLines<T: Decodable>(_ url: URL, _ t: T.Type) -> [T] {
+        guard let s = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+        let d = JSON.decoder
+        return s.split(separator: "\n").compactMap { try? d.decode(T.self, from: Data($0.utf8)) }
+    }
+
+    private func writeLines<T: Encodable>(_ items: [T], to url: URL) throws {
+        let e = JSON.encoder(pretty: false)
+        var out = ""
+        for i in items { out += String(decoding: try e.encode(i), as: UTF8.self) + "\n" }
+        try writeAtomically(out, to: url)
+    }
+
+    // MARK: saving
+
+    func saveSources() throws {
+        lock.lock(); defer { lock.unlock() }
+        try writeLines(sources.values.sorted { $0.id < $1.id }, to: sourcesFile)
+    }
+
+    func savePhotos(_ id: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        let list = (photos[id] ?? [:]).values.sorted { $0.key < $1.key }
+        try writeLines(list, to: photosFile(id))
+        sources[id]?.photos = list.count
+        try saveSources()
+    }
+
+    func saveDecisions() throws {
+        lock.lock(); defer { lock.unlock() }
+        try writeLines(decisions.values.sorted { $0.id < $1.id }, to: decisionsFile)
+    }
+
+    func saveGroups() throws {
+        lock.lock(); defer { lock.unlock() }
+        try writeLines(groups.sorted { $0.id < $1.id }, to: groupsFile)
+    }
+
+    // MARK: changes
+
+    func addSource(_ s: Source) throws {
+        lock.lock(); defer { lock.unlock() }
+        sources[s.id] = s
+        photos[s.id] = photos[s.id] ?? [:]
+        try savePhotos(s.id)
+    }
+
+    func updateSource(_ id: String, _ f: (inout Source) -> Void) throws {
+        lock.lock(); defer { lock.unlock() }
+        guard var s = sources[id] else { return }
+        f(&s); sources[id] = s
+        try saveSources()
+    }
+
+    /// Removes a source and everything about its photos (the photos themselves are never touched).
+    func removeSource(_ id: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        sources[id] = nil; photos[id] = nil
+        try? FileManager.default.removeItem(at: photosFile(id))
+        let prefix = id + "/"
+        decisions = decisions.filter { !$0.key.hasPrefix(prefix) }
+        groups = groups.compactMap { g in
+            var g = g; g.photos = g.photos.filter { !$0.hasPrefix(prefix) }
+            return g.photos.count >= 2 ? g : nil
+        }
+        try saveSources(); try saveDecisions(); try saveGroups()
+    }
+
+    func setPhotos(_ id: String, _ m: [String: Photo]) {
+        lock.lock(); defer { lock.unlock() }
+        photos[id] = m
+    }
+
+    /// Forgets photos (e.g. files moved away); their decisions and group places go too.
+    func forget(_ ids: Set<String>) throws {
+        guard !ids.isEmpty else { return }
+        lock.lock(); defer { lock.unlock() }
+        var touched = Set<String>()
+        for pid in ids {
+            let (s, k) = Self.split(pid)
+            if photos[s]?.removeValue(forKey: k) != nil { touched.insert(s) }
+            decisions[pid] = nil
+        }
+        groups = groups.compactMap { g in
+            var g = g; g.photos = g.photos.filter { !ids.contains($0) }
+            return g.photos.count >= 2 ? g : nil
+        }
+        for s in touched { try savePhotos(s) }
+        try saveDecisions(); try saveGroups()
+    }
+
+    static func id(_ source: String, _ key: String) -> String { source + "/" + key }
+    static func split(_ pid: String) -> (String, String) {
+        guard let i = pid.firstIndex(of: "/") else { return (pid, "") }
+        return (String(pid[..<i]), String(pid[pid.index(after: i)...]))
+    }
+
+    func photo(_ pid: String) -> (Source, Photo)? {
+        lock.lock(); defer { lock.unlock() }
+        let (s, k) = Self.split(pid)
+        guard let src = sources[s], let p = photos[s]?[k] else { return nil }
+        return (src, p)
+    }
+
+    /// Every photo, as (id, source, photo).
+    func all() -> [(String, Source, Photo)] {
+        lock.lock(); defer { lock.unlock() }
+        var out: [(String, Source, Photo)] = []
+        for (sid, m) in photos { guard let s = sources[sid] else { continue }
+            for (k, p) in m { out.append((Self.id(sid, k), s, p)) } }
+        return out
+    }
+}
+
+// MARK: - Where a photo is
+
+enum Place {
+    /// The file of a folder or Lightroom photo (nil for the Photos library).
+    static func file(_ s: Source, _ p: Photo) -> String? {
+        switch s.kind {
+        case .folder: return (s.path as NSString).appendingPathComponent(p.key)
+        case .lightroom: return p.key
+        case .photos: return nil
+        }
+    }
+
+    /// The external drive a path is on ("/Volumes/NAME/…" → NAME).
+    static func volume(_ path: String) -> String? {
+        let c = path.split(separator: "/", omittingEmptySubsequences: true)
+        return c.count >= 2 && c[0] == "Volumes" ? String(c[1]) : nil
+    }
+
+    /// The Mac a new source at this path belongs to: none for an external drive.
+    static func machine(for path: String) -> String? { volume(path) == nil ? Machine.name : nil }
+
+    /// Where it is, for people: "this Mac", "MacBook (another Mac)", "drive PHOTOS".
+    static func label(_ s: Source, _ p: Photo?) -> String {
+        if let f = p.flatMap({ file(s, $0) }) ?? (s.kind == .folder ? s.path : nil), let v = volume(f) { return "drive \(v)" }
+        guard let m = s.machine else { return "a drive" }
+        if m != Machine.name { return m }
+        if s.kind == .photos, s.user != Machine.user { return "this Mac (\(s.user))" }
+        return "this Mac"
+    }
+
+    /// Whether this Mac can reach it now (its Mac, or its drive connected), and the file exists.
+    static func here(_ s: Source, _ p: Photo) -> Bool {
+        if s.kind == .photos { return s.machine == Machine.name && s.user == Machine.user }
+        guard let f = file(s, p) else { return false }
+        if volume(f) == nil && s.machine != Machine.name { return false }
+        return FileManager.default.fileExists(atPath: f)
+    }
+
+    /// Whether the photo is supposed to be on this Mac (not another Mac, not a drive).
+    static func onThisMac(_ s: Source, _ p: Photo) -> Bool {
+        if s.kind == .photos { return s.machine == Machine.name && s.user == Machine.user }
+        guard let f = file(s, p) else { return false }
+        return volume(f) == nil && s.machine == Machine.name
+    }
+
+    /// Whether the source itself can be read from here now (to import it).
+    static func sourceHere(_ s: Source) -> Bool {
+        if s.kind == .photos { return s.machine == Machine.name && s.user == Machine.user }
+        if volume(s.path) == nil && s.machine != Machine.name { return false }
+        return FileManager.default.fileExists(atPath: s.path)
+    }
+}

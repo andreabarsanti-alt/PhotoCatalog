@@ -1,0 +1,309 @@
+import Foundation
+import Photos
+
+/// What the page asks for (`window.webkit.messageHandlers.api`, or `--api` from the command line).
+final class API: @unchecked Sendable {
+    let root: URL
+    let cat: Catalog
+    var git: Git { Git(root: root) }
+    var onChange: () -> Void = {}
+    /// Asks for a folder or file (main thread). (message, prompt, folders, file extensions, can create)
+    var choose: (String, String, Bool, [String], Bool) -> URL? = { _, _, _, _, _ in nil }
+
+    var reveal: (URL) -> Void = { _ in }
+
+    private let jobLock = NSLock()
+    private var job: Job?
+    private var commitTimer: DispatchWorkItem?
+
+    init(root: URL) {
+        self.root = root
+        cat = Catalog(root: root)
+    }
+
+    // MARK: jobs
+
+    /// Runs one long task at a time in the background; commits what it changed when it ends.
+    func start(_ title: String, commit message: @escaping (String) -> String, _ work: @escaping (Job) throws -> String) throws -> String {
+        jobLock.lock(); defer { jobLock.unlock() }
+        if let j = job, !j.finished { throw AppError("\(j.title) is still running.") }
+        let j = Job(title); job = j
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            let activity = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated], reason: title)
+            defer { ProcessInfo.processInfo.endActivity(activity) }
+            do {
+                let r = try work(j)
+                j.lock.lock(); j.result = j.cancelled ? "Stopped. " + r : r; j.lock.unlock()
+                git.commit(message(r))
+            } catch {
+                j.lock.lock(); j.error = error.localizedDescription; j.lock.unlock()
+                git.commit(title + " (stopped by an error)")
+            }
+            j.lock.lock(); j.finished = true; j.lock.unlock()
+            onChange()
+        }
+        onChange()
+        return #"{"ok":true}"#
+    }
+
+    struct JobView: Encodable { var title: String; var done: Int; var total: Int; var detail: String; var log: [String]
+        var finished: Bool; var error: String?; var result: String? }
+
+    func jobView() -> JobView? {
+        jobLock.lock(); let j = job; jobLock.unlock()
+        guard let j else { return nil }
+        j.lock.lock(); defer { j.lock.unlock() }
+        return JobView(title: j.title, done: j.done, total: j.total, detail: j.detail, log: Array(j.log.suffix(200)), finished: j.finished, error: j.error, result: j.result)
+    }
+
+    var busy: Bool { jobLock.lock(); defer { jobLock.unlock() }; return job.map { !$0.finished } ?? false }
+
+    /// Decisions are committed a few seconds after the last click.
+    func commitSoon(_ message: String) {
+        commitTimer?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.git.commit(message) }
+        commitTimer = w
+        DispatchQueue.global().asyncAfter(deadline: .now() + 5, execute: w)
+    }
+
+    /// Commits what is pending (on quit).
+    func flush() { commitTimer?.cancel(); git.commit("Decisions") }
+
+    // MARK: views
+
+    struct SourceView: Encodable {
+        var source: Source; var place: String; var here: Bool; var onThisMac: Bool
+        var photos: Int; var hashed: Int; var videos: Int
+    }
+
+    func sourcesView() -> [SourceView] {
+        cat.lock.lock(); defer { cat.lock.unlock() }
+        return cat.sources.values.map { s in
+            let m = cat.photos[s.id] ?? [:]
+            return SourceView(source: s, place: Place.label(s, nil), here: Place.sourceHere(s),
+                              onThisMac: s.machine == Machine.name && (s.kind != .photos || s.user == Machine.user),
+                              photos: m.count, hashed: m.values.filter { $0.hash != nil }.count, videos: m.values.filter { $0.video == true }.count)
+        }.sorted { ($0.onThisMac ? 0 : 1, $0.source.name) < ($1.onThisMac ? 0 : 1, $1.source.name) }
+    }
+
+    struct GroupRow: Encodable { var id: Int; var n: Int; var discards: Int; var label: String; var score: Int; var signals: [String: Bool]; var video: Bool; var here: Int }
+
+    func groupsView() -> [GroupRow] {
+        cat.lock.lock(); defer { cat.lock.unlock() }
+        return cat.groups.map { g in
+            let ps = g.photos.compactMap { cat.photo($0) }
+            var names: [String] = []
+            for (_, p) in ps { if let n = p.orig ?? p.name, !names.contains(n) { names.append(n) } }
+            return GroupRow(id: g.id, n: g.photos.count, discards: g.photos.filter { cat.decisions[$0]?.action == "discard" }.count,
+                            label: names.prefix(2).joined(separator: " / "), score: g.score, signals: g.signals,
+                            video: ps.contains { $0.1.video == true }, here: ps.filter { Place.here($0.0, $0.1) }.count)
+        }
+    }
+
+    struct PhotoView: Encodable { var id: String; var kind: String; var here: Bool; var place: String; var video: Bool
+        var fields: [String: String]; var decision: String?; var done: String? }
+
+    func groupView(_ gid: Int) throws -> [String: Any] {
+        cat.lock.lock(); defer { cat.lock.unlock() }
+        guard let g = cat.groups.first(where: { $0.id == gid }) else { throw AppError("Unknown group.") }
+        let photos = g.photos.compactMap { id -> [String: Any]? in
+            guard let (s, p) = cat.photo(id) else { return nil }
+            var f: [String: String] = [:]
+            for (k, _) in Fields.list { if let v = Fields.value(k, s, p) { f[k] = v } }
+            return ["id": id, "kind": s.kind.rawValue, "here": Place.here(s, p), "place": Place.label(s, p), "video": p.video == true,
+                    "fields": f, "decision": cat.decisions[id]?.action as Any, "done": cat.decisions[id]?.done as Any]
+        }
+        return ["id": g.id, "signals": g.signals, "photos": photos]
+    }
+
+    func stats() -> [String: Any] {
+        cat.lock.lock(); defer { cat.lock.unlock() }
+        var k = 0, d = 0, db: Int64 = 0
+        for x in cat.decisions.values {
+            if x.action == "keep" { k += 1 } else if x.action == "discard" { d += 1; db += cat.photo(x.id)?.1.size ?? 0 }
+        }
+        return ["keep": k, "discard": d, "discard_bytes": db, "groups": cat.groups.count,
+                "photos": cat.photos.values.reduce(0) { $0 + $1.count }, "sources": cat.sources.count]
+    }
+
+    // MARK: requests
+
+    func json(_ v: Any) throws -> String { String(decoding: try JSONSerialization.data(withJSONObject: v, options: [.sortedKeys]), as: UTF8.self) }
+
+    func handle(method: String, path: String, body: [String: Any]) throws -> String {
+        let r = path.split(separator: "/").map(String.init).dropFirst()   // drop "api"
+        let parts = Array(r)
+        switch (method, parts.first ?? "") {
+        case ("GET", "state"):
+            let st = git.status()
+            return try json(["machine": Machine.name, "machine_chosen": Machine.chosenName != nil, "user": Machine.user,
+                             "data_folder": root.path, "version": Update.currentVersion, "busy": busy,
+                             "sync": ["repo": st.repo, "changes": st.changes, "ahead": st.ahead, "behind": st.behind, "branch": st.branch as Any],
+                             "stats": stats()])
+        case ("GET", "sources"): return try JSON.string(sourcesView())
+        case ("GET", "job"): return try JSON.string(jobView())
+        case ("POST", "job"): // cancel
+            jobLock.lock(); job?.lock.lock(); job?.cancelled = true; job?.lock.unlock(); jobLock.unlock()
+            return #"{"ok":true}"#
+        case ("POST", "fetch"):
+            let st = git.status(fetch: true)
+            return try json(["changes": st.changes, "ahead": st.ahead, "behind": st.behind, "repo": st.repo])
+        case ("POST", "sync"):
+            guard !busy else { throw AppError("Wait until the running task ends.") }
+            flush()
+            let msg = try git.sync()
+            cat.reload()
+            if (try? cat.normalize()) == true, git.commit("Tidy after Sync") { _ = try? git.run("push", "-q") }
+            onChange()
+            return try json(["message": msg])
+        case ("POST", "add"): return try addSource(body["kind"] as? String ?? "")
+        case ("POST", "import"):
+            guard let sid = body["source"] as? String, let s = cat.sources[sid] else { throw AppError("Unknown source.") }
+            let download = body["download"] as? Bool ?? false
+            return try start("Importing \(s.name)", commit: { "Import \(s.name): \($0)" }) { [cat] job in
+                let r: ImportResult
+                switch s.kind {
+                case .folder: r = try Importer.importFolder(s, cat: cat, task: job)
+                case .lightroom: r = try Importer.importLightroom(s, cat: cat, task: job)
+                case .photos: r = try Importer.importPhotos(s, cat: cat, task: job, download: download)
+                }
+                if !job.isCancelled { try cat.updateSource(sid) { $0.imported = isoNow() } }
+                return r.text
+            }
+        case ("POST", "remove"):
+            guard !busy else { throw AppError("Wait until the running task ends.") }
+            guard let sid = body["source"] as? String, let s = cat.sources[sid] else { throw AppError("Unknown source.") }
+            try cat.removeSource(sid)
+            git.commit("Remove \(s.name) from the catalog")
+            onChange()
+            return #"{"ok":true}"#
+        case ("POST", "rename-source"):
+            guard let sid = body["source"] as? String, let name = (body["name"] as? String)?.trimmingCharacters(in: .whitespaces), !name.isEmpty else { throw AppError("No name.") }
+            try cat.updateSource(sid) { $0.name = name }
+            git.commit("Rename a source to \(name)")
+            return #"{"ok":true}"#
+        case ("POST", "find"):
+            let sigs = (body["signals"] as? [String] ?? ["phash"]).filter { Duplicates.signals.contains($0) }
+            guard !sigs.isEmpty else { throw AppError("Choose at least one signal.") }
+            let and = (body["logic"] as? String) == "AND", keep = body["keep_resolved"] as? Bool ?? true
+            return try start("Finding duplicates", commit: { "Find duplicates (\(sigs.joined(separator: and ? " AND " : " OR "))): \($0)" }) { [cat] job in
+                let (g, p) = try Duplicates.find(cat, signals: sigs, and: and, keepResolved: keep, job: job)
+                return "\(g) groups, \(p) photos"
+            }
+        case ("GET", "groups"): return try JSON.string(groupsView())
+        case ("GET", "group"):
+            guard parts.count > 1, let id = Int(parts[1]) else { throw AppError("Bad group.") }
+            return try json(groupView(id))
+        case ("GET", "stats"): return try json(stats())
+        case ("GET", "fields"): return try json(Fields.list.map { ["value": $0.0, "label": $0.1] })
+        case ("POST", "decide"):
+            let ids = body["ids"] as? [String] ?? []
+            let action = body["action"] as? String
+            cat.lock.lock()
+            for id in ids { Duplicates.decide(cat, id, action == "keep" || action == "discard" ? action : nil) }
+            try cat.saveDecisions()
+            cat.lock.unlock()
+            commitSoon("Decisions")
+            return try json(stats())
+        case ("POST", "reset-decisions"):
+            cat.lock.lock()
+            let only = (body["groups"] as? [Int]).map(Set.init)
+            let ids = Set(cat.groups.filter { only == nil || only!.contains($0.id) }.flatMap(\.photos))
+            cat.decisions = cat.decisions.filter { !ids.contains($0.key) || $0.value.done != nil }
+            try cat.saveDecisions()
+            cat.lock.unlock()
+            git.commit("Clear decisions")
+            return try json(stats())
+        case ("POST", "auto"):
+            let n = try Duplicates.auto(cat, action: body["action"] as? String ?? "", pattern: (body["pattern"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                                        field: body["field"] as? String, negate: body["negate"] as? Bool ?? false,
+                                        only: (body["groups"] as? [Int]).map(Set.init))
+            git.commit("Rule \(body["action"] as? String ?? ""): \(n) photos")
+            return try json(["changed": n])
+        case ("GET", "pending"): return try JSON.string(Actions.pending(cat))
+        case ("POST", "clean"): return try clean(body)
+        case ("POST", "export"):
+            let keptOnly = body["kept_only"] as? Bool ?? false
+            guard let dest = choose("Choose the folder to copy the photos into (by date: YYYY/MM/DD)", "Export Here", true, [], true) else { return #"{"cancelled":true}"# }
+            return try start("Exporting", commit: { _ in "Export" }) { [cat] job in try Actions.export(cat, keptOnly: keptOnly, to: dest, job: job) }
+        case ("POST", "reveal"):
+            guard let id = body["id"] as? String, let (s, p) = cat.photo(id), Place.here(s, p), let f = Place.file(s, p) else { throw AppError("The file is not on this Mac.") }
+            reveal(URL(fileURLWithPath: f))
+            return #"{"ok":true}"#
+        case ("GET", "update"): return try JSON.string(Update.check())
+        case ("POST", "update"):
+            flush()
+            let u = Update.check()
+            guard u.newer else { throw AppError("No newer version to install.") }
+            Update.relaunch(try Update.install(u))
+            return #"{"ok":true}"#
+        default: throw AppError("Unknown request \(method) \(path)")
+        }
+    }
+
+    func addSource(_ kind: String) throws -> String {
+        var s = Source(id: "S" + String(UUID().uuidString.prefix(8)).lowercased(), kind: .folder, path: "", name: "", machine: Machine.name,
+                       user: Machine.user, added: isoNow())
+        switch kind {
+        case "folder":
+            guard let u = choose("Choose a folder with photos", "Add", true, [], false) else { return #"{"cancelled":true}"# }
+            s.path = u.standardizedFileURL.path; s.name = u.lastPathComponent
+            if let v = Place.volume(s.path) { s.machine = nil; s.name += " (\(v))" }
+        case "lightroom":
+            guard let u = choose("Choose a Lightroom Classic catalog (.lrcat)", "Add", false, ["lrcat"], false) else { return #"{"cancelled":true}"# }
+            s.kind = .lightroom; s.path = u.standardizedFileURL.path; s.name = u.deletingPathExtension().lastPathComponent
+            if Place.volume(s.path) != nil { s.machine = nil }
+        case "photos":
+            s.kind = .photos; s.name = "Photos (\(Machine.name), \(Machine.user))"
+        default: throw AppError("Unknown kind of source.")
+        }
+        if let same = cat.sources.values.first(where: { $0.kind == s.kind && $0.path == s.path && $0.machine == s.machine && ($0.kind != .photos || $0.user == s.user) }) {
+            throw AppError("\(same.name) is already in the catalog: import it again to update it.")
+        }
+        try cat.addSource(s)
+        git.commit("Add \(s.name) (\(Place.label(s, nil)))")
+        onChange()
+        return try JSON.string(s)
+    }
+
+    func clean(_ body: [String: Any]) throws -> String {
+        guard let sid = body["source"] as? String, let s = cat.sources[sid] else { throw AppError("Unknown source.") }
+        let name = (body["name"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+        switch s.kind {
+        case .folder:
+            guard let dest = choose("Choose where to move the discarded photos of \(s.name) (by date: YYYY/MM/DD)", "Move Here", true, [], true) else { return #"{"cancelled":true}"# }
+            if dest.standardizedFileURL.path.hasPrefix(s.path + "/") || dest.standardizedFileURL.path == s.path { throw AppError("Choose a folder outside \(s.path).") }
+            return try start("Moving discards of \(s.name)", commit: { "Clean \(s.name): \($0)" }) { [cat] job in try Actions.moveFolderDiscards(cat, source: sid, to: dest, job: job) }
+        case .photos:
+            let album = name.isEmpty ? "PhotoCatalog Discards" : name
+            return try start("Adding discards to “\(album)”", commit: { "Clean \(s.name): \($0)" }) { [cat] job in try Actions.addToAlbum(cat, source: sid, album: album, job: job) }
+        case .lightroom:
+            let keyword = (body["mode"] as? String) == "keyword"
+            let n = name.isEmpty ? "PhotoCatalog Discards" : name
+            return try start("Marking discards in \(s.name)", commit: { "Clean \(s.name): \($0)" }) { [cat] job in try Actions.markInLightroom(cat, source: sid, name: n, keyword: keyword, job: job) }
+        }
+    }
+
+    // MARK: previews
+
+    private var previews: [String: Data] = [:]
+    private var previewOrder: [String] = []
+    private let previewLock = NSLock()
+
+    /// A JPEG of the photo (≤ 480 px), when this Mac can reach it.
+    func preview(_ id: String) -> Data? {
+        previewLock.lock(); if let d = previews[id] { previewLock.unlock(); return d }; previewLock.unlock()
+        guard let (s, p) = cat.photo(id), Place.here(s, p) else { return nil }
+        var d: Data?
+        if s.kind == .photos {
+            if (try? Importer.photosAccess()) != nil, let a = PHAsset.fetchAssets(withLocalIdentifiers: [p.key], options: nil).firstObject,
+               let img = Importer.image(a, .default(), size: 480, network: false) { d = Media.jpeg(img) }
+        } else if let f = Place.file(s, p) { d = Media.preview(path: f) }
+        if let d {
+            previewLock.lock(); previews[id] = d; previewOrder.append(id)
+            if previewOrder.count > 400 { previews[previewOrder.removeFirst()] = nil }
+            previewLock.unlock()
+        }
+        return d
+    }
+}
