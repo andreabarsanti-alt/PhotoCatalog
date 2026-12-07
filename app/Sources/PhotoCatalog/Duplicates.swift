@@ -200,7 +200,24 @@ enum Duplicates {
             var discard: [String] = []
             switch action {
             case "prefer_filename", "prefer_path", "prefer_type", "prefer_field":
+                // "earliest", "latest", "smallest", "largest": compared with the other photos of the group
+                let f = field ?? "", relative = Fields.relative.contains(op)
+                var best: String?, bestN: Double?
+                if relative {
+                    if Fields.kind(f) == "date" {
+                        let vs = undecided.compactMap { Fields.date(f, $0.2) }
+                        best = op == "earliest" ? vs.min() : vs.max()
+                    } else {
+                        let vs = undecided.compactMap { Fields.number(f, $0.2) }
+                        bestN = op == "smallest" ? vs.min() : vs.max()
+                    }
+                }
                 let (m, n) = undecided.reduce(into: ([String](), [String]())) { acc, x in
+                    if relative {   // photos without the value are left undecided: they cannot be compared
+                        if best != nil, let d = Fields.date(f, x.2) { if d == best { acc.0.append(x.0) } else { acc.1.append(x.0) } }
+                        if bestN != nil, let v = Fields.number(f, x.2) { if v == bestN { acc.0.append(x.0) } else { acc.1.append(x.0) } }
+                        return
+                    }
                     if action == "prefer_field", op != "matches" {
                         if Fields.test(field ?? "", op, pattern, x.1, x.2) { acc.0.append(x.0) } else { acc.1.append(x.0) }
                         return
@@ -280,6 +297,12 @@ enum Fields {
         }
     }
 
+    static let relative: Set<String> = ["earliest", "latest", "smallest", "largest"]
+
+    static func date(_ f: String, _ p: Photo) -> String? {
+        f == "taken" ? p.taken : f == "added" ? p.added : f == "modified" ? p.modified : nil
+    }
+
     static func flag(_ f: String, _ p: Photo) -> Bool? {
         switch f {
         case "edited": return p.edited
@@ -309,6 +332,8 @@ enum Fields {
     /// Throws if the condition cannot be applied to the field.
     static func check(_ f: String, _ op: String, _ value: String?) throws {
         switch (kind(f), op) {
+        case ("date", "earliest"), ("date", "latest"), ("number", "smallest"), ("number", "largest"):
+            break
         case ("date", "before"), ("date", "after"), ("date", "on"):
             if date(value) == nil { throw AppError("Type the date as YYYY, YYYY-MM or YYYY-MM-DD") }
         case ("number", "less"), ("number", "more"), ("number", "equal"):
@@ -325,7 +350,7 @@ enum Fields {
         if op == "set" { return value(f, s, p).map { !$0.isEmpty } ?? false }
         switch kind(f) {
         case "date":
-            guard let d = date(typed), let v = f == "taken" ? p.taken : f == "added" ? p.added : p.modified else { return false }
+            guard let d = date(typed), let v = date(f, p) else { return false }
             let cut = String(v.prefix(d.count))
             return op == "before" ? cut < d : op == "after" ? cut > d : cut == d
         case "number":
