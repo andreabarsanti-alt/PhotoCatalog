@@ -68,6 +68,28 @@ enum Coverage {
                       multiGroups: combos.values.reduce(0, +), stale: stale)
     }
 
+    /// A photo as Photos would show it: original file name, pixel size (either way round) and capture time to the
+    /// minute when known. nil without a name or size: such photos are always added.
+    static func key(_ p: Photo) -> String? {
+        guard let n = p.name, let w = p.w, let h = p.h else { return nil }
+        let d = [w, h].sorted(), base = "\(n.lowercased())|\(d[0])x\(d[1])"
+        return p.taken.map { base + "|" + String($0.prefix(16)) } ?? base
+    }
+
+    /// The keys of the photos in an album: with and without the capture time (Photos' creation date, local time),
+    /// so a photo with no capture date of its own still matches.
+    static func albumKeys(_ c: PHAssetCollection) -> Set<String> {
+        let df = DateFormatter(); df.locale = Locale(identifier: "en_US_POSIX"); df.timeZone = .current; df.dateFormat = "yyyy-MM-dd'T'HH:mm"
+        var out = Set<String>()
+        PHAsset.fetchAssets(in: c, options: nil).enumerateObjects { a, _, _ in
+            guard let r = PHAssetResource.assetResources(for: a).first(where: { [.photo, .video].contains($0.type) }) else { return }
+            let d = [a.pixelWidth, a.pixelHeight].sorted(), base = "\(r.originalFilename.lowercased())|\(d[0])x\(d[1])"
+            out.insert(base)
+            if let t = a.creationDate { out.insert(base + "|" + df.string(from: t)) }
+        }
+        return out
+    }
+
     static func isoString(_ d: Date) -> String {
         let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime]; return f.string(from: d)
     }
@@ -98,11 +120,21 @@ enum Coverage {
         cat.lock.unlock()
         guard !list.isEmpty else { return "Nothing to add" + (skipped > 0 ? " (\(skipped) already added, discarded, or not reachable here)" : "") }
         let collection = try Actions.album(named: album)
-        var n = 0, failed = 0, saved = Date(), unsaved: [String] = []
+        // What the album already has (an earlier run stopped before marking them): not added again.
+        job.detail = "Checking what the album “\(album)” already has…"
+        let have = albumKeys(collection)
+        var n = 0, failed = 0, already = 0, saved = Date(), unsaved: [String] = []
         let when = isoNow()
         for (i, (id, _, p, f)) in list.enumerated() {
             if job.isCancelled { break }
             job.step(i + 1, list.count, p.name ?? "")
+            if let k = key(p), have.contains(k) {
+                already += 1
+                let ids = [id] + (copies[id] ?? [])
+                unsaved += ids
+                try cat.markSent(ids, when, save: false)
+                continue
+            }
             do {
                 try PHPhotoLibrary.shared().performChangesAndWait {
                     let r = PHAssetCreationRequest.forAsset()
@@ -120,7 +152,9 @@ enum Coverage {
             } catch { failed += 1; job.say("Could not add \(f): \(error.localizedDescription)") }
         }
         if !unsaved.isEmpty { try cat.markSent(unsaved, when, save: true) }
+        if already > 0 { job.say("\(already) were already in the album (an earlier run was stopped): not added again") }
         return "Added \(n) photos to Photos (album “\(album)”)" + (extra > 0 ? ", once for \(extra) copies of them" : "")
+            + (already > 0 ? "; \(already) were already in the album" : "")
             + (failed > 0 ? "; \(failed) failed (see Details)" : "") + (skipped > 0 ? "; \(skipped) skipped" : "") + ". Import the System Photos library again and Find duplicates to link them."
     }
 }
