@@ -22,19 +22,19 @@ const KIND = { folder: "Folder", lightroom: "Lightroom", library: "Photos librar
 let S = null, SOURCES = [], JOB = null, ERR = "", MSG = "", UPDATE = null, POLL = null;
 let FIELDS = [];
 // review state
-let GROUPS = [], ACTIVE = null, DETAIL = null, FILT = new Set(), SHOW_SETTLED = false, ONLY_VIDEO = false, ONLY_HERE = false, HIDE_DISCARDED = false;
+let GROUPS = [], ACTIVE = null, DETAIL = null, FILT = new Set(), SHOW_SETTLED = false, ONLY_VIDEO = false, ONLY_HERE = false, ACROSS = false, HIDE_DISCARDED = false;
 // the flow: rules run in order on the groups that match the filters; kept between launches, saved as presets in the catalog
 let FLOW = { name: "", steps: [], replace: true, finish: true }, RESULT = null, PRESETS = [], DRAG = null;
 // a sequence: saved flows run in order (MODE switches the column between the two)
 let BAND = true, MODE = "flow", SEQ = { name: "", presets: [], replace: true }, SEQRESULT = null, SEQPICK = "";
 const FLOWS = () => PRESETS.filter(p => !p.presets), SEQS = () => PRESETS.filter(p => p.presets);
 let DRAFT = { action: "prefer_resolution", field: "taken", op: "earliest", value: "", negate: false };
-function saveFlow() { post("draft", { ...FLOW, signals: [...FILT], video: ONLY_VIDEO, here: ONLY_HERE, mode: MODE, seq: SEQ }).catch(() => {}); }
+function saveFlow() { post("draft", { ...FLOW, signals: [...FILT], video: ONLY_VIDEO, here: ONLY_HERE, drives: ACROSS, mode: MODE, seq: SEQ }).catch(() => {}); }
 async function loadFlow() {
   try {
     const d = await get("draft"); if (!d) return;
     FLOW = { name: d.name || "", steps: d.steps || [], replace: d.replace !== false, finish: d.finish !== false };
-    FILT = new Set(d.signals || []); ONLY_VIDEO = !!d.video; ONLY_HERE = !!d.here;
+    FILT = new Set(d.signals || []); ONLY_VIDEO = !!d.video; ONLY_HERE = !!d.here; ACROSS = !!d.drives;
     MODE = d.mode === "seq" ? "seq" : "flow"; if (d.seq) SEQ = { name: d.seq.name || "", presets: d.seq.presets || [], replace: d.seq.replace !== false };
   } catch (e) { }
 }
@@ -170,6 +170,7 @@ function visible(withSettled) {
     if (![...FILT].every(s => g.signals[s])) return false;
     if (ONLY_VIDEO && !g.video) return false;
     if (ONLY_HERE && !g.here) return false;
+    if (ACROSS && g.disks < 2) return false;
     const left = g.n - g.discards;
     if (!SHOW_SETTLED && !withSettled && left <= 1) return false;
     return true;
@@ -259,7 +260,7 @@ function flowPanel() {
   return `<div class="band">${bandStart("flow")}${ARROW}
     <div class="b-sec" style="width:250px"><div class="lbl">1 · Groups that share</div>
       <div class="sigf">${SIGNALS.map(k => `<span class="sf ${FILT.has(k) ? "on" : ""}" title="${SIG_HELP[k]}" onclick="actions.toggleSignal('${k}')">${SIG[k]}</span>`).join("")}</div>
-      <div class="sigf" style="grid-template-columns:1fr 1fr"><span class="sf ${ONLY_VIDEO ? "on" : ""}" onclick="ONLY_VIDEO=!ONLY_VIDEO; saveFlow(); render()" title="Only groups with a video">With video</span><span class="sf ${ONLY_HERE ? "on" : ""}" onclick="ONLY_HERE=!ONLY_HERE; saveFlow(); render()" title="Only groups with photos this Mac can reach">On this Mac</span></div>
+      <div class="sigf" style="grid-template-columns:1fr 1fr"><span class="sf ${ONLY_VIDEO ? "on" : ""}" onclick="ONLY_VIDEO=!ONLY_VIDEO; saveFlow(); render()" title="Only groups with a video">With video</span><span class="sf ${ONLY_HERE ? "on" : ""}" onclick="ONLY_HERE=!ONLY_HERE; saveFlow(); render()" title="Only groups with photos this Mac can reach">On this Mac</span><span class="sf ${ACROSS ? "on" : ""}" style="grid-column:1 / -1" onclick="ACROSS=!ACROSS; saveFlow(); render()" title="Only groups with copies on more than one disk (external drives, or Macs): hides the groups whose copies are all on the same disk. Shows every photo of the groups it keeps.">Across drives</span></div>
       <div class="sub">${scope === GROUPS.length ? `All ${num(scope)} groups` : `${num(scope)} of ${num(GROUPS.length)} groups`}, settled included. None chosen: all.</div></div>${ARROW}
     <div class="b-sec b-grow"><div class="lbl">2 · Rules, from left to right <span class="sub" style="text-transform:none;letter-spacing:0">— each decides only what the ones before left undecided; drag to reorder</span></div>
       <div class="b-steps">${FLOW.steps.map((st, i) => `<div class="step" draggable="true" ondragstart="DRAG=${i}" ondragover="event.preventDefault()" ondrop="actions.moveStep(DRAG, ${i})">
@@ -283,7 +284,7 @@ function flowPanel() {
 
 // The groups a saved flow works on (settled included), from its filters.
 function groupsFor(p) {
-  return GROUPS.filter(g => (p.signals || []).every(s => g.signals[s]) && (!p.video || g.video) && (!p.here || g.here));
+  return GROUPS.filter(g => (p.signals || []).every(s => g.signals[s]) && (!p.video || g.video) && (!p.here || g.here) && (!p.drives || g.disks >= 2));
 }
 
 function seqPanel() {
@@ -317,11 +318,11 @@ function canon(v) {
   return JSON.stringify(c(v));
 }
 function currentPreset(name) {
-  return { name, steps: FLOW.steps, signals: [...FILT].sort(), video: ONLY_VIDEO, here: ONLY_HERE, replace: FLOW.replace, finish: FLOW.finish };
+  return { name, steps: FLOW.steps, signals: [...FILT].sort(), video: ONLY_VIDEO, here: ONLY_HERE, drives: ACROSS, replace: FLOW.replace, finish: FLOW.finish };
 }
 function presetOf(name) {
   const p = PRESETS.find(x => x.name === name); if (!p) return null;
-  return { name, steps: p.steps.map(st => Object.fromEntries(Object.entries(st).filter(([, v]) => v != null))), signals: [...(p.signals || [])].sort(), video: !!p.video, here: !!p.here, replace: p.replace !== false, finish: !!p.finish };
+  return { name, steps: p.steps.map(st => Object.fromEntries(Object.entries(st).filter(([, v]) => v != null))), signals: [...(p.signals || [])].sort(), video: !!p.video, here: !!p.here, drives: !!p.drives, replace: p.replace !== false, finish: !!p.finish };
 }
 
 function detailHtml() {
@@ -453,7 +454,7 @@ window.actions = {
   loadPreset: name => {
     const p = presetOf(name);
     if (!p) { FLOW = { name: "", steps: [], replace: true, finish: true }; }
-    else { FLOW = { name, steps: p.steps, replace: p.replace, finish: p.finish }; FILT = new Set(p.signals); ONLY_VIDEO = p.video; ONLY_HERE = p.here; }
+    else { FLOW = { name, steps: p.steps, replace: p.replace, finish: p.finish }; FILT = new Set(p.signals); ONLY_VIDEO = p.video; ONLY_HERE = p.here; ACROSS = p.drives; }
     RESULT = null; saveFlow(); render();
   },
   savePreset: async asNew => {

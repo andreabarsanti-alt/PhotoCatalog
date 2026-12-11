@@ -81,6 +81,7 @@ struct Preset: Codable {
     var signals: [String]? = nil    // the groups it is for: those that share these signals
     var video: Bool? = nil
     var here: Bool? = nil
+    var drives: Bool? = nil         // only groups with copies on more than one disk
     var replace: Bool? = nil        // replace the decisions earlier rules made
     var finish: Bool? = nil         // end with "keep the last one"
     var presets: [String]? = nil    // a sequence: these presets run in this order (its own steps are empty)
@@ -297,6 +298,13 @@ enum Place {
         if m != Machine.name { return m }
         if s.kind == .photos, s.user != Machine.user { return "this Mac (\(s.user))" }
         return "this Mac"
+    }
+
+    /// The disk a photo is stored on, to tell copies on different disks apart: "drive NAME" for an external
+    /// drive, else the Mac it is on (its own disk). Does not need the disk to be connected.
+    static func disk(_ s: Source, _ p: Photo) -> String {
+        if let f = file(s, p) ?? (s.kind == .folder || s.kind == .library ? s.path : nil), let v = volume(f) { return "drive \(v)" }
+        return "mac \(s.machine ?? "?")"
     }
 
     /// Whether this Mac can reach it now (its Mac, or its drive connected), and the file exists.

@@ -86,7 +86,7 @@ final class API: @unchecked Sendable {
         }.sorted { ($0.onThisMac ? 0 : 1, $0.source.name) < ($1.onThisMac ? 0 : 1, $1.source.name) }
     }
 
-    struct GroupRow: Encodable { var id: Int; var n: Int; var discards: Int; var label: String; var score: Int; var signals: [String: Bool]; var video: Bool; var here: Int }
+    struct GroupRow: Encodable { var id: Int; var n: Int; var discards: Int; var label: String; var score: Int; var signals: [String: Bool]; var video: Bool; var here: Int; var disks: Int }
 
     func groupsView() -> [GroupRow] {
         cat.lock.lock(); defer { cat.lock.unlock() }
@@ -96,7 +96,8 @@ final class API: @unchecked Sendable {
             for (_, p) in ps { if let n = p.orig ?? p.name, !names.contains(n) { names.append(n) } }
             return GroupRow(id: g.id, n: g.photos.count, discards: g.photos.filter { cat.decisions[$0]?.action == "discard" }.count,
                             label: names.prefix(2).joined(separator: " / "), score: g.score, signals: g.signals,
-                            video: ps.contains { $0.1.video == true }, here: ps.filter { Place.here($0.0, $0.1) }.count)
+                            video: ps.contains { $0.1.video == true }, here: ps.filter { Place.here($0.0, $0.1) }.count,
+                            disks: Set(ps.map { Place.disk($0.0, $0.1) }).count)
         }
     }
 
