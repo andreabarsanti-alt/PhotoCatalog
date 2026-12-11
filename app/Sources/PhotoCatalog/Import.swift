@@ -295,7 +295,19 @@ enum Importer {
 final class SQLite {
     var db: OpaquePointer?
     init(_ path: String, readOnly: Bool) throws {
-        let uri = "file:" + (path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path) + (readOnly ? "?mode=ro" : "")
+        // A WAL database (Lightroom catalogs are) needs a -shm file beside it even to read, so in a folder this user
+        // can't write (another user's catalog) SQLite fails with "unable to open database file". With no -wal file
+        // the database is complete on disk and can be read as immutable; with one, its owner's app has it open.
+        var query = readOnly ? "?mode=ro" : ""
+        let dir = (path as NSString).deletingLastPathComponent
+        if readOnly && !FileManager.default.isWritableFile(atPath: dir) {
+            let wal = (try? FileManager.default.attributesOfItem(atPath: path + "-wal")[.size] as? Int) ?? nil
+            if let wal, wal > 0 {
+                throw AppError("Can't read \(path) now: it is open in another app (close Lightroom in the account that owns it), and this user can't write to its folder.")
+            }
+            query = "?immutable=1"
+        }
+        let uri = "file:" + (path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path) + query
         let flags = (readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE) | SQLITE_OPEN_URI
         guard sqlite3_open_v2(uri, &db, flags, nil) == SQLITE_OK else {
             defer { sqlite3_close(db) }
