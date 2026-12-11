@@ -86,18 +86,28 @@ final class API: @unchecked Sendable {
         }.sorted { ($0.onThisMac ? 0 : 1, $0.source.name) < ($1.onThisMac ? 0 : 1, $1.source.name) }
     }
 
-    struct GroupRow: Encodable { var id: Int; var n: Int; var discards: Int; var label: String; var score: Int; var signals: [String: Bool]; var video: Bool; var here: Int; var disks: Int }
+    struct GroupRow: Encodable { var id: Int; var n: Int; var discards: Int; var label: String; var score: Int; var signals: [String: Bool]; var video: Bool; var here: Int; var disks: Int
+        var left: Int           // different files not discarded (the same file in several sources counts once)
+        var catalogs: Int       // Lightroom catalogs and Photos libraries with a photo of it not discarded
+    }
+
+    /// The Lightroom catalogs and Photos libraries these photos are in.
+    func catalogCount(_ ids: [String]) -> Int {
+        Set(ids.compactMap { id in cat.sources[Catalog.split(id).0].flatMap { $0.kind == .folder ? nil : $0.id } }).count
+    }
 
     func groupsView() -> [GroupRow] {
         cat.lock.lock(); defer { cat.lock.unlock() }
+        let twins = cat.twins
         return cat.groups.map { g in
             let ps = g.photos.compactMap { cat.photo($0) }
+            let alive = g.photos.filter { cat.decisions[$0]?.action != "discard" }
             var names: [String] = []
             for (_, p) in ps { if let n = p.orig ?? p.name, !names.contains(n) { names.append(n) } }
             return GroupRow(id: g.id, n: g.photos.count, discards: g.photos.filter { cat.decisions[$0]?.action == "discard" }.count,
                             label: names.prefix(2).joined(separator: " / "), score: g.score, signals: g.signals,
                             video: ps.contains { $0.1.video == true }, here: ps.filter { Place.here($0.0, $0.1) }.count,
-                            disks: Set(ps.map { Place.disk($0.0, $0.1) }).count)
+                            disks: Set(ps.map { Place.disk($0.0, $0.1) }).count, left: Duplicates.files(alive, twins), catalogs: catalogCount(alive))
         }
     }
 
@@ -107,14 +117,20 @@ final class API: @unchecked Sendable {
     func groupView(_ gid: Int) throws -> [String: Any] {
         cat.lock.lock(); defer { cat.lock.unlock() }
         guard let g = cat.groups.first(where: { $0.id == gid }) else { throw AppError("Unknown group.") }
+        let twins = cat.twins
         let photos = g.photos.compactMap { id -> [String: Any]? in
             guard let (s, p) = cat.photo(id) else { return nil }
             var f: [String: String] = [:]
             for (k, _) in Fields.list { if let v = Fields.value(k, s, p) { f[k] = v } }
             return ["id": id, "kind": s.kind.rawValue, "here": Place.here(s, p), "place": Place.label(s, p), "video": p.video == true,
-                    "fields": f, "decision": cat.decisions[id]?.action as Any, "done": cat.decisions[id]?.done as Any]
+                    "fields": f, "decision": cat.decisions[id]?.action as Any, "done": cat.decisions[id]?.done as Any, "sent": p.sent as Any,
+                    // a folder discard Clean leaves in place: the source that keeps the same file
+                    "held": (s.kind == .folder && cat.decisions[id]?.action == "discard" ? Actions.keptElsewhere(cat, id, twins) : nil) as Any,
+                    // the other sources that hold this very file
+                    "same": (twins[id] ?? []).compactMap { cat.photo($0).map { "\(KindName.of($0.0.kind)) “\($0.0.name)”" } }]
         }
-        return ["id": g.id, "signals": g.signals, "photos": photos]
+        let alive = g.photos.filter { cat.decisions[$0]?.action != "discard" }
+        return ["id": g.id, "signals": g.signals, "photos": photos, "left": Duplicates.files(alive, twins), "catalogs": catalogCount(alive)]
     }
 
     func stats() -> [String: Any] {
@@ -127,6 +143,14 @@ final class API: @unchecked Sendable {
         }
         return ["keep": k, "discard": d, "discard_bytes": db, "discard_outside": outside, "groups": cat.groups.count,
                 "photos": cat.photos.values.reduce(0) { $0 + $1.count }, "sources": cat.sources.count]
+    }
+
+    func coverage() -> Coverage.Report {
+        // when Find duplicates last ran, on any Mac (Sync rewrites the file, so its date says little)
+        let found = (try? git.run("log", "-1", "--format=%ct", "--grep=^Find duplicates", "--", "groups.jsonl"))
+            .flatMap { Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }.map { Date(timeIntervalSince1970: $0) }
+        let saved = found ?? (cat.groups.isEmpty ? nil : (try? FileManager.default.attributesOfItem(atPath: cat.groupsFile.path))?[.modificationDate] as? Date)
+        return Coverage.report(cat, groupsSaved: saved)
     }
 
     // MARK: requests
@@ -267,6 +291,24 @@ final class API: @unchecked Sendable {
             pr.at = isoNow()
             try cat.savePreset(pr)
             git.commit((pr.deleted == true ? "Delete" : "Save") + (pr.presets != nil ? " the sequence " : " the preset ") + pr.name)
+            return #"{"ok":true}"#
+        case ("GET", "coverage"): return try JSON.string(coverage())
+        case ("POST", "add-to-photos"):
+            guard let sid = body["source"] as? String, let s = cat.sources[sid], s.kind == .folder else { throw AppError("Unknown folder source.") }
+            guard Place.sourceHere(s) else { throw AppError("\(s.name) is on \(Place.label(s, nil)): do this there.") }
+            let dirs = (body["dirs"] as? [String]).map(Set.init)
+            let ids = (coverage().loose.first { $0.source == sid }?.folders ?? []).filter { dirs == nil || dirs!.contains($0.dir) }.flatMap(\.ids)
+            let album = ((body["album"] as? String) ?? "").trimmingCharacters(in: .whitespaces)
+            let a = album.isEmpty ? "Added by PhotoCatalog" : album
+            return try start("Adding photos of \(s.name) to Photos", commit: { "Add photos of \(s.name) to Photos: \($0)" }) { [cat] job in
+                try Coverage.addToPhotos(cat, ids: ids, album: a, job: job)
+            }
+        case ("POST", "reveal-folder"):
+            guard let sid = body["source"] as? String, let s = cat.sources[sid], s.kind == .folder, Place.sourceHere(s) else { throw AppError("The folder is not on this Mac.") }
+            let u = URL(fileURLWithPath: s.path).appendingPathComponent(body["dir"] as? String ?? "").standardizedFileURL
+            guard u.path == s.path || u.path.hasPrefix(s.path + "/") else { throw AppError("Not a folder of \(s.name).") }
+            guard FileManager.default.fileExists(atPath: u.path) else { throw AppError("\(u.path) is no longer there.") }
+            reveal(u)
             return #"{"ok":true}"#
         case ("GET", "pending"): return try JSON.string(Actions.pending(cat))
         case ("POST", "clean"): return try clean(body)

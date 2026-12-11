@@ -145,11 +145,17 @@ enum Duplicates {
         return (phash ? 10 + others : others, ["phash": phash, "fuzzy": fz, "dims": dims, "date": date, "type": type, "size": size, "name": name, "blank": blank])
     }
 
-    /// Photos in groups already settled (exactly one kept).
+    /// Photos in groups already settled (exactly one file kept; records of the same file in several sources count once).
     static func resolved(_ cat: Catalog) -> Set<String> {
         var out = Set<String>()
-        for g in cat.groups where g.photos.filter({ cat.decisions[$0]?.action == "keep" }).count == 1 { out.formUnion(g.photos) }
+        let twins = cat.twins
+        for g in cat.groups where files(g.photos.filter({ cat.decisions[$0]?.action == "keep" }), twins) == 1 { out.formUnion(g.photos) }
         return out
+    }
+
+    /// How many different files these photos are (the records of one file in several sources count once).
+    static func files(_ ids: [String], _ twins: [String: [String]]) -> Int {
+        Set(ids.map { id in ([id] + (twins[id] ?? [])).min()! }).count
     }
 
     /// Replaces the groups. `keepResolved`: settled groups stay as they are and their photos are left out.
@@ -244,10 +250,12 @@ enum Duplicates {
         func matches(_ s: String) -> Bool { rx?.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil }
         let formula = action == "prefer_formula" ? try Formula(st.value ?? "") : nil
         var changed = 0
+        let twins = cat.twins
         for g in cat.groups where only == nil || only!.contains(g.id) {
             if action == "keep_unique" {
+                // one file left (records of the same file in several sources count once): keep it, in all of them
                 let survivors = g.photos.filter { cat.decisions[$0]?.action != "discard" }
-                if survivors.count == 1, cat.decisions[survivors[0]] == nil { decide(cat, survivors[0], "keep", by: "rule"); changed += 1 }
+                if files(survivors, twins) == 1 { for id in survivors where cat.decisions[id] == nil { decide(cat, id, "keep", by: "rule"); changed += 1 } }
                 continue
             }
             let undecided = g.photos.compactMap { id in cat.decisions[id] == nil ? cat.photo(id).map { (id: id, s: $0.0, p: $0.1) } : nil }
@@ -296,6 +304,14 @@ enum Duplicates {
                 }
                 if !m.isEmpty && !n.isEmpty { discard = negate ? m : n }
             default: throw AppError("Unknown rule \(action)")
+            }
+            // A folder photo whose file another source keeps (a Lightroom catalog that imported it in place) is not
+            // discarded: cleaning it up would move the file away from that source. Discarding a catalog's record of
+            // it is fine (that takes it out of the catalog, the file stays).
+            let going = Set(discard)
+            discard = discard.filter { id in
+                cat.sources[Catalog.split(id).0]?.kind != .folder
+                    || !(twins[id] ?? []).contains { !going.contains($0) && cat.decisions[$0]?.action != "discard" }
             }
             for id in discard { decide(cat, id, "discard", by: "rule"); changed += 1 }
         }

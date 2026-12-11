@@ -13,6 +13,12 @@ import Foundation
 
 enum SourceKind: String, Codable { case folder, lightroom, library, photos }
 
+enum KindName {
+    static func of(_ k: SourceKind) -> String {
+        switch k { case .folder: "folder"; case .lightroom: "Lightroom catalog"; case .library: "Photos library"; case .photos: "Photos" }
+    }
+}
+
 struct Source: Codable {
     var id: String
     var kind: SourceKind
@@ -61,6 +67,7 @@ struct Photo: Codable {
     var gray: Bool?
     var hash: String?           // perceptual hash, 256 bits (hex)
     var hash8: String?          // perceptual hash, 64 bits (hex), for near matches
+    var sent: String?           // folder photo added to this account's Photos library by PhotoCatalog: when (it counts as catalogued)
     var v: Int?                 // Media.detailsVersion of the file's details (folders, Lightroom); none: 1.x or older
 }
 
@@ -82,6 +89,7 @@ struct Preset: Codable {
     var video: Bool? = nil
     var here: Bool? = nil
     var drives: Bool? = nil         // only groups with copies on more than one disk
+    var catalogs: Bool? = nil       // only groups in more than one Lightroom catalog or Photos library
     var replace: Bool? = nil        // replace the decisions earlier rules made
     var finish: Bool? = nil         // end with "keep the last one"
     var presets: [String]? = nil    // a sequence: these presets run in this order (its own steps are empty)
@@ -103,6 +111,20 @@ final class Catalog: @unchecked Sendable {
     var decisions: [String: Decision] = [:]
     var groups: [Group] = []
     private(set) var presets: [String: Preset] = [:]
+    private var twinCache: [String: [String]]?
+
+    /// Photo id → the ids of the other photos that are the same file (in other sources). Kept until photos change.
+    var twins: [String: [String]] {
+        lock.lock(); defer { lock.unlock() }
+        if let t = twinCache { return t }
+        var byFile: [String: [String]] = [:]
+        for (sid, m) in photos { guard let s = sources[sid] else { continue }
+            for (k, p) in m { if let f = Place.fileKey(s, p) { byFile[f, default: []].append(Self.id(sid, k)) } } }
+        var t: [String: [String]] = [:]
+        for ids in byFile.values where ids.count > 1 { for id in ids { t[id] = ids.filter { $0 != id } } }
+        twinCache = t
+        return t
+    }
 
     init(root: URL) {
         self.root = root
@@ -122,6 +144,7 @@ final class Catalog: @unchecked Sendable {
     /// Reads everything from the files (at start and after a Sync brought changes).
     func reload() {
         lock.lock(); defer { lock.unlock() }
+        twinCache = nil
         sources = Dictionary(readLines(sourcesFile, Source.self).map { ($0.id, $0) }, uniquingKeysWith: { a, b in (a.imported ?? "") > (b.imported ?? "") ? a : b })
         photos = [:]
         for id in sources.keys {
@@ -199,6 +222,7 @@ final class Catalog: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         sources[s.id] = s
         photos[s.id] = photos[s.id] ?? [:]
+        twinCache = nil
         try savePhotos(s.id)
     }
 
@@ -212,7 +236,7 @@ final class Catalog: @unchecked Sendable {
     /// Removes a source and everything about its photos (the photos themselves are never touched).
     func removeSource(_ id: String) throws {
         lock.lock(); defer { lock.unlock() }
-        sources[id] = nil; photos[id] = nil
+        sources[id] = nil; photos[id] = nil; twinCache = nil
         try? FileManager.default.removeItem(at: photosFile(id))
         let prefix = id + "/"
         decisions = decisions.filter { !$0.key.hasPrefix(prefix) }
@@ -226,6 +250,7 @@ final class Catalog: @unchecked Sendable {
     func setPhotos(_ id: String, _ m: [String: Photo]) {
         lock.lock(); defer { lock.unlock() }
         photos[id] = m
+        twinCache = nil
     }
 
     /// Forgets photos (e.g. files moved away); their decisions and group places go too.
@@ -233,6 +258,7 @@ final class Catalog: @unchecked Sendable {
         guard !ids.isEmpty else { return }
         lock.lock(); defer { lock.unlock() }
         var touched = Set<String>()
+        twinCache = nil
         for pid in ids {
             let (s, k) = Self.split(pid)
             if photos[s]?.removeValue(forKey: k) != nil { touched.insert(s) }
@@ -257,6 +283,13 @@ final class Catalog: @unchecked Sendable {
         let (s, k) = Self.split(pid)
         guard let src = sources[s], let p = photos[s]?[k] else { return nil }
         return (src, p)
+    }
+
+    /// Marks folder photos as added to Photos, in memory; `save` writes their sources' files.
+    func markSent(_ ids: [String], _ when: String, save: Bool) throws {
+        lock.lock(); defer { lock.unlock() }
+        for pid in ids { let (s, k) = Self.split(pid); if photos[s]?[k] != nil { photos[s]![k]!.sent = when } }
+        if save { for s in Set(ids.map { Self.split($0).0 }) { try savePhotos(s) } }
     }
 
     /// Every photo, as (id, source, photo).
@@ -298,6 +331,17 @@ enum Place {
         if m != Machine.name { return m }
         if s.kind == .photos, s.user != Machine.user { return "this Mac (\(s.user))" }
         return "this Mac"
+    }
+
+    /// The file a photo is, to see when two sources hold the same file: a folder and a Lightroom catalog that
+    /// imported it in place, two Lightroom catalogs, or folders inside one another. nil for Photos libraries (they
+    /// keep their own copies). Paths are compared as macOS does (any case, any Unicode form); a path not on a drive
+    /// belongs to its Mac.
+    static func fileKey(_ s: Source, _ p: Photo) -> String? {
+        guard s.kind == .folder || s.kind == .lightroom, let f = file(s, p) else { return nil }
+        let std = (f as NSString).standardizingPath
+        let path = std.precomposedStringWithCanonicalMapping.lowercased()
+        return volume(std) != nil ? path : "\(s.machine ?? "?"):\(path)"
     }
 
     /// The disk a photo is stored on, to tell copies on different disks apart: "drive NAME" for an external

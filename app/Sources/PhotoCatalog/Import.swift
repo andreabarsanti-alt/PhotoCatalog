@@ -73,6 +73,7 @@ enum Importer {
                 var p = autoreleasepool { Media.read(path: slice[i].0, key: slice[i].1, hashing: !again) }
                 if again, var q = p, let old = before[slice[i].1] { q.hash = old.hash; q.hash8 = old.hash8; q.mtime = q.mtime ?? old.mtime; p = q }
                 if var q = p, let b = base(slice[i].1) { merge(&q, from: b); p = q }
+                if var q = p, let old = before[slice[i].1], old.sent != nil { q.sent = old.sent; p = q }     // still added to Photos
                 outLock.lock(); out[i] = p; counter += 1; let c = counter; outLock.unlock()
                 if c % 20 == 0 { task.step(start + c, todo.count, (slice[i].0 as NSString).lastPathComponent) }
             }

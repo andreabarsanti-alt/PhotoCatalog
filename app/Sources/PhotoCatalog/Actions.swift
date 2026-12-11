@@ -10,16 +10,28 @@ enum Actions {
         var elsewhere: Int                  // on another Mac or a drive not connected
         var missing: Int                    // supposed to be here but the file is gone
         var done: Int                       // already handled
+        var shared: Int                     // folder discards left in place: another source keeps the same file
+    }
+
+    /// A folder discard whose file another source still keeps (a Lightroom catalog that imported it in place, a
+    /// folder around it): moving it would take it away from that source. The source's name, or nil.
+    static func keptElsewhere(_ cat: Catalog, _ id: String, _ twins: [String: [String]]) -> String? {
+        for t in twins[id] ?? [] where cat.decisions[t]?.action != "discard" {
+            if let (s, _) = cat.photo(t) { return s.name }
+        }
+        return nil
     }
 
     /// Discards not handled yet, per source.
     static func pending(_ cat: Catalog) -> [Pending] {
         cat.lock.lock(); defer { cat.lock.unlock() }
         var out: [String: Pending] = [:]
+        let twins = cat.twins
         for d in cat.decisions.values where d.action == "discard" {
             guard let (s, p) = cat.photo(d.id) else { continue }
-            var x = out[s.id] ?? Pending(source: s.id, name: s.name, kind: s.kind.rawValue, place: Place.label(s, nil), here: 0, hereBytes: 0, elsewhere: 0, missing: 0, done: 0)
+            var x = out[s.id] ?? Pending(source: s.id, name: s.name, kind: s.kind.rawValue, place: Place.label(s, nil), here: 0, hereBytes: 0, elsewhere: 0, missing: 0, done: 0, shared: 0)
             if d.done != nil { x.done += 1 }
+            else if s.kind == .folder, keptElsewhere(cat, d.id, twins) != nil { x.shared += 1 }
             else if Place.here(s, p) { x.here += 1; x.hereBytes += p.size ?? 0 }
             else if Place.onThisMac(s, p) { x.missing += 1 }
             else { x.elsewhere += 1 }
@@ -54,7 +66,14 @@ enum Actions {
 
     /// Folder discards: moved into `dest` (YYYY/MM/DD), then forgotten by the catalog (they are no longer in the folder).
     static func moveFolderDiscards(_ cat: Catalog, source sid: String, to dest: URL, job: Job) throws -> String {
-        let list = discardsHere(cat, sid)
+        let twins = cat.twins
+        var list = discardsHere(cat, sid), shared = 0
+        list = list.filter { x in
+            guard let other = keptElsewhere(cat, x.0, twins) else { return true }
+            shared += 1
+            if shared <= 200 { job.say("Left in place: \(x.2.key) (\(other) keeps the same file)") }
+            return false
+        }
         let fm = FileManager.default
         var moved = Set<String>(), failed = 0
         for (i, (id, s, p)) in list.enumerated() {
@@ -72,6 +91,7 @@ enum Actions {
         }
         try cat.forget(moved)
         return "Moved \(list.count - failed) photos to \(dest.path)" + (failed > 0 ? "; \(failed) could not be moved" : "")
+            + (shared > 0 ? "; \(shared) left in place because a Lightroom catalog or another folder keeps the same file: keep them here, or discard them there too" : "")
     }
 
     static func markDone(_ cat: Catalog, _ ids: [String], _ what: String) throws {
@@ -96,16 +116,7 @@ enum Actions {
                 + "Open it in Photos (hold ⌥ while opening Photos), make it the System Photo Library (Photos → Settings → General → "
                 + "Use as System Photo Library), then do this again. You can switch back afterwards.")
         }
-        let opts = PHFetchOptions(); opts.predicate = NSPredicate(format: "title == %@", album)
-        var collection = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: opts).firstObject
-        if collection == nil {
-            var placeholder: PHObjectPlaceholder?
-            try PHPhotoLibrary.shared().performChangesAndWait {
-                placeholder = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: album).placeholderForCreatedAssetCollection
-            }
-            if let id = placeholder?.localIdentifier { collection = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil).firstObject }
-        }
-        guard let collection else { throw AppError("Could not create the album “\(album)”.") }
+        let collection = try Actions.album(named: album)
         let batch = 500
         var done: [String] = []
         for start in stride(from: 0, to: found.count, by: batch) {
@@ -121,6 +132,21 @@ enum Actions {
         let missing = list.count - found.count
         return "Added \(done.count) photos to the album “\(album)” in Photos" + (missing > 0 ? "; \(missing) are no longer in the library" : "")
             + ". Review the album in Photos and delete them there."
+    }
+
+    /// The album of that name in the System Photo Library, created if needed.
+    static func album(named album: String) throws -> PHAssetCollection {
+        let opts = PHFetchOptions(); opts.predicate = NSPredicate(format: "title == %@", album)
+        var collection = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: opts).firstObject
+        if collection == nil {
+            var placeholder: PHObjectPlaceholder?
+            try PHPhotoLibrary.shared().performChangesAndWait {
+                placeholder = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: album).placeholderForCreatedAssetCollection
+            }
+            if let id = placeholder?.localIdentifier { collection = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil).firstObject }
+        }
+        guard let collection else { throw AppError("Could not create the album “\(album)”.") }
+        return collection
     }
 
     /// Lightroom discards: a collection or a keyword in the catalog (Lightroom must be closed).
@@ -187,11 +213,12 @@ enum Actions {
             return keptOnly ? d == "keep" : d != "discard"
         }.sorted { ($0.2.taken ?? "") < ($1.2.taken ?? "") }
         let fm = FileManager.default
-        var copied = 0, skipped = 0, failed = 0
+        var copied = 0, skipped = 0, failed = 0, seen = Set<String>()
         for (i, (_, s, p)) in all.enumerated() {
             if job.isCancelled { break }
             job.step(i + 1, all.count, p.name ?? p.orig ?? "")
             guard Place.here(s, p) else { skipped += 1; continue }
+            if let k = Place.fileKey(s, p) { guard seen.insert(k).inserted else { continue } }   // one copy of a file in several sources
             let dir = datedFolder(dest, p)
             do {
                 try fm.createDirectory(at: dir, withIntermediateDirectories: true)

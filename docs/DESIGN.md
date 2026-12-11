@@ -15,7 +15,8 @@
 | `Media.swift` | metadata, perceptual hashes, previews |
 | `Duplicates.swift` | grouping, scores, keep/discard rules, flows and sequences; `Fields`: the details shown and tested by rules |
 | `Formula.swift` | formula rules: a JavaScript expression (JavaScriptCore) per photo; fields read through a proxy, so a photo lacking a field the formula uses stays undecided |
-| `Actions.swift` | moving discards, Photos album, Lightroom collection/keyword, export |
+| `Actions.swift` | moving discards (never a file another source keeps), Photos album, Lightroom collection/keyword, export |
+| `Coverage.swift` | catalog hygiene: folder photos in no catalog or library, pictures in several; Add to Photos |
 | `Git.swift`, `Update.swift`, `System.swift` | as in RunLog (sync, releases, helpers); `Machine` = this Mac's name |
 
 `visualizer/` is the page (plain HTML/JS, no build step).
@@ -28,7 +29,7 @@ repository (a setting: **Data Repository…**). All text, one record per line, s
 | File | Record |
 |---|---|
 | `sources.jsonl` | `id`, `kind` (folder / lightroom / library / photos), `path`, `name`, `machine` (none for an external drive), `user`, `added`, `imported`, `photos` |
-| `photos/<source>.jsonl` | one photo: `key` (path relative to the folder, absolute path for Lightroom, UUID in a library, Photos identifier) and its details (`file`: the original inside a library); `hash` (256-bit pHash), `hash8` (64-bit); `size` + `mtime` to notice changes |
+| `photos/<source>.jsonl` | one photo: `key` (path relative to the folder, absolute path for Lightroom, UUID in a library, Photos identifier) and its details (`file`: the original inside a library); `hash` (256-bit pHash), `hash8` (64-bit); `size` + `mtime` to notice changes; `sent`: added to Photos by PhotoCatalog (counts as catalogued). Records of one file in several sources (a folder and a Lightroom catalog) are found by `Place.fileKey` (`Catalog.twins`) |
 | `photos/*.jsonl` `v` | details version (`Media.detailsVersion`): files read by an older version (or 1.x) get their details read again on import, hashes kept; folder `added` is the file's creation date (when it arrived) |
 | `decisions.jsonl` | `id` (`<source>/<key>`), `action` (keep / discard), `at`, `done` (what was done with a discard), `by` ("rule" when a rule made it; none: by hand) |
 | `presets.jsonl` | Review flows: `name`, `at`, `steps` (`action`, `field`, `op`, `value`, `negate`), `signals`, `video`, `here`, `replace`, `finish`; a sequence has `presets` (names, run in order) instead of steps; `deleted` marks a deleted one, so a Sync does not bring it back |
