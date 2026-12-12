@@ -9,7 +9,7 @@
 | `main.swift` | window, menus, data folder, this Mac's name, `photo://preview/<id>` previews, command line (`--api`, `--hash`) |
 | `API.swift` | requests from the page (`window.webkit.messageHandlers.api`); one background job at a time, committed when it ends |
 | `Catalog.swift` | the catalog in memory and its files; `Place`: where a photo is and whether this Mac can reach it |
-| `Import.swift` | folders (ImageIO), Lightroom catalogs (SQLite, read-only), the system Photos library (PhotoKit) |
+| `Import.swift` | folders (ImageIO), Lightroom catalogs (SQLite, read from a cached copy, never opened in place), the system Photos library (PhotoKit) |
 | `Library.swift` | a Photos library at a path (`.photoslibrary`, on a drive too): its database (a copy) and originals, without Photos |
 | `Legacy.swift` | importing a 1.x catalog (`PhotoCatalog.db`): sources, photos with their 1.x hashes, decisions |
 | `Media.swift` | metadata, perceptual hashes, previews |

@@ -29,6 +29,7 @@ let FLOW = { name: "", steps: [], replace: true, finish: true }, RESULT = null, 
 let BAND = true, MODE = "flow", SEQ = { name: "", presets: [], replace: true }, SEQRESULT = null, SEQPICK = "";
 const FLOWS = () => PRESETS.filter(p => !p.presets), SEQS = () => PRESETS.filter(p => p.presets);
 let DRAFT = { action: "prefer_resolution", field: "taken", op: "earliest", value: "", negate: false };
+let EDIT = null;   // the rule being changed in the editor (its index), or null: the editor adds a new one
 function saveFlow() { post("draft", { ...FLOW, signals: [...FILT], video: ONLY_VIDEO, here: ONLY_HERE, drives: ACROSS, catalogs: ONLY_CATS, mode: MODE, seq: SEQ }).catch(() => {}); }
 async function loadFlow() {
   try {
@@ -204,6 +205,7 @@ const STEP_TYPES = [
   ["prefer_this_mac", "Keep the copies on this Mac or a connected drive"], ["prefer_has_original_filename", "Keep those with an original file name"],
   ["prefer_shorter_filename", "Keep the shortest file name"], ["prefer_longer_filename", "Keep the longest file name"],
   ["prefer_field", "Keep by a field…"], ["prefer_formula", "Keep where a formula is true…"],
+  ["keep_one", "Keep any one (they are the same)"],
 ];
 const FORMULA_HELP = `<details class="fhelp"><summary>Fields and examples</summary>
   <div>A JavaScript expression, true for the photos to keep, tried on each photo still undecided in a group.
@@ -233,6 +235,8 @@ function valueHint(f) {
   if (k === "number") return { size: "MB", dims: "pixels, longer side", exposure: "seconds, or 1/250", focal: "mm", fnum: "f-number, e.g. 2.8" }[f] || "number";
   return "regular expression, any case";
 }
+// Rules the editor can show (older saved rules with retired actions can only be removed or moved).
+function editable(st) { return STEP_TYPES.some(t => t[0] === st.action); }
 function stepText(st) {
   if (st.action === "prefer_formula") return `${st.negate ? "<b>Discard</b>" : "Keep"} where <code>${esc(st.value)}</code>`;
   if (st.action !== "prefer_field") return esc((STEP_TYPES.find(t => t[0] === st.action) || [, st.action])[1]);
@@ -267,17 +271,17 @@ function flowPanel() {
       <div class="sigf" style="grid-template-columns:1fr 1fr"><span class="sf ${ONLY_VIDEO ? "on" : ""}" onclick="ONLY_VIDEO=!ONLY_VIDEO; saveFlow(); render()" title="Only groups with a video">With video</span><span class="sf ${ONLY_HERE ? "on" : ""}" onclick="ONLY_HERE=!ONLY_HERE; saveFlow(); render()" title="Only groups with photos this Mac can reach">On this Mac</span><span class="sf ${ACROSS ? "on" : ""}" onclick="ACROSS=!ACROSS; saveFlow(); render()" title="Only groups with copies on more than one disk (external drives, or Macs): hides the groups whose copies are all on the same disk. Shows every photo of the groups it keeps.">Across drives</span><span class="sf ${ONLY_CATS ? "on" : ""}" onclick="ONLY_CATS=!ONLY_CATS; saveFlow(); render()" title="Only groups whose picture is in more than one Lightroom catalog or Photos library (photos not discarded), even when it is one file">In 2+ catalogs</span></div>
       <div class="sub">${scope === GROUPS.length ? `All ${num(scope)} groups` : `${num(scope)} of ${num(GROUPS.length)} groups`}, settled included. None chosen: all.</div></div>${ARROW}
     <div class="b-sec b-grow"><div class="lbl">2 · Rules, from left to right <span class="sub" style="text-transform:none;letter-spacing:0">— each decides only what the ones before left undecided; drag to reorder</span></div>
-      <div class="b-steps">${FLOW.steps.map((st, i) => `<div class="step" draggable="true" ondragstart="DRAG=${i}" ondragover="event.preventDefault()" ondrop="actions.moveStep(DRAG, ${i})">
-          <div class="hd"><span class="n">${i + 1}</span><span class="ctl"><a onclick="actions.moveStep(${i}, ${i - 1})" title="Earlier">←</a><a onclick="actions.moveStep(${i}, ${i + 1})" title="Later">→</a><a onclick="actions.removeStep(${i})" title="Remove">✕</a></span></div>
-          <div class="tx">${stepText(st)}</div>${r && r.steps[i] != null ? `<div class="sub okt">→ ${num(r.steps[i])} discarded</div>` : ""}</div>`).join("")}
-        <div class="step add">
+      <div class="b-steps">${FLOW.steps.map((st, i) => `<div class="step${EDIT === i ? " editing" : ""}" draggable="true" ondragstart="DRAG=${i}" ondragover="event.preventDefault()" ondrop="actions.moveStep(DRAG, ${i})">
+          <div class="hd"><span class="n">${i + 1}</span><span class="ctl">${editable(st) ? `<a onclick="actions.editStep(${i})" title="Change">✎</a>` : ""}<a onclick="actions.moveStep(${i}, ${i - 1})" title="Earlier">←</a><a onclick="actions.moveStep(${i}, ${i + 1})" title="Later">→</a><a onclick="actions.removeStep(${i})" title="Remove">✕</a></span></div>
+          <div class="tx"${editable(st) ? ` ondblclick="actions.editStep(${i})" title="Double-click to change"` : ""}>${stepText(st)}</div>${r && r.steps[i] != null ? `<div class="sub okt">→ ${num(r.steps[i])} discarded</div>` : ""}</div>`).join("")}
+        <div class="step add${EDIT != null ? " editing" : ""}">${EDIT != null ? `<div class="n">Changing rule ${EDIT + 1}</div>` : ""}
           <select onchange="DRAFT.action=this.value; render()">${STEP_TYPES.map(([v, l]) => `<option value="${v}" ${d.action === v ? "selected" : ""}>${l}</option>`).join("")}</select>
           ${isField ? `<select onchange="DRAFT.field=this.value; DRAFT.op=fieldOps(this.value)[0][0]; render()">${RULE_FIELDS().map(([v, l]) => `<option value="${v}" ${d.field === v ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
             <select onchange="DRAFT.op=this.value; render()">${fieldOps(d.field).map(([v, l]) => `<option value="${v}" ${d.op === v ? "selected" : ""}>${l}</option>`).join("")}</select>
             ${NO_VALUE.includes(d.op) ? "" : `<input id="draftval" type="text" value="${esc(d.value)}" placeholder="${esc(valueHint(d.field))}" oninput="DRAFT.value=this.value" onkeydown="if(event.key==='Enter')actions.addStep()">`}` : ""}
           ${d.action === "prefer_formula" ? `<textarea id="draftformula" rows="2" spellcheck="false" class="mono" placeholder='added == min("added")' oninput="DRAFT.formula=this.value">${esc(d.formula || "")}</textarea>` : ""}
           ${isField || d.action === "prefer_formula" ? `<label class="ck"><input type="checkbox" ${d.negate ? "checked" : ""} onchange="DRAFT.negate=this.checked"> the opposite: discard those</label>` : ""}
-          <button onclick="actions.addStep()">+ Add rule</button>${d.action === "prefer_formula" ? FORMULA_HELP : ""}</div></div></div>${ARROW}
+          ${EDIT != null ? `<div class="btns"><button class="primary" onclick="actions.addStep()">Save rule ${EDIT + 1}</button><button onclick="actions.cancelEdit()">Cancel</button></div>` : `<button onclick="actions.addStep()">+ Add rule</button>`}${d.action === "prefer_formula" ? FORMULA_HELP : ""}</div></div></div>${ARROW}
     <div class="b-sec" style="width:250px"><div class="lbl">3 · Run</div>
       <label class="ck"><input type="checkbox" ${FLOW.finish ? "checked" : ""} onchange="FLOW.finish=this.checked; saveFlow(); render()"> Then keep the last photo left in each group</label>
       <label class="ck" title="Decisions you made by hand, and discards already handled, always stay."><input type="checkbox" ${FLOW.replace ? "checked" : ""} onchange="FLOW.replace=this.checked; saveFlow(); render()"> Replace what rules decided before (yours stay)</label>
@@ -498,12 +502,25 @@ window.actions = {
     }
     if (d.action === "prefer_formula") Object.assign(st, { value: ($("draftformula")?.value || "").trim(), negate: d.negate });
     try { await post("check-step", st); } catch (e) { ERR = e.message; return render(); }
-    ERR = ""; FLOW.steps = [...FLOW.steps, st]; RESULT = null; if (d.action === "prefer_formula") DRAFT.formula = ""; saveFlow(); render();
+    ERR = "";
+    if (EDIT != null && EDIT < FLOW.steps.length) FLOW.steps = FLOW.steps.map((x, j) => j === EDIT ? st : x);
+    else FLOW.steps = [...FLOW.steps, st];
+    EDIT = null; RESULT = null; if (d.action === "prefer_formula") DRAFT.formula = ""; saveFlow(); render();
   },
-  removeStep: i => { FLOW.steps = FLOW.steps.filter((_, j) => j !== i); RESULT = null; saveFlow(); render(); },
+  // Puts a rule in the editor below the rules; saving it replaces the rule in its place.
+  editStep: i => {
+    const st = FLOW.steps[i]; if (!st || !editable(st)) return;
+    DRAFT = { ...DRAFT, action: st.action, negate: !!st.negate };
+    if (st.action === "prefer_field") Object.assign(DRAFT, { field: st.field, op: st.op, value: st.value || "" });
+    if (st.action === "prefer_formula") DRAFT.formula = st.value || "";
+    EDIT = i; ERR = ""; render();
+  },
+  cancelEdit: () => { EDIT = null; ERR = ""; render(); },
+  removeStep: i => { FLOW.steps = FLOW.steps.filter((_, j) => j !== i); EDIT = EDIT === i ? null : EDIT != null && EDIT > i ? EDIT - 1 : EDIT; RESULT = null; saveFlow(); render(); },
   moveStep: (from, to) => {
     if (from == null || to < 0 || to >= FLOW.steps.length || from === to) return;
     const st = [...FLOW.steps], [x] = st.splice(from, 1); st.splice(to, 0, x);
+    if (EDIT != null) { const ix = [...FLOW.steps.keys()], [e] = ix.splice(from, 1); ix.splice(to, 0, e); EDIT = ix.indexOf(EDIT); }
     FLOW.steps = st; DRAG = null; RESULT = null; saveFlow(); render();
   },
   runFlow: async () => {
@@ -518,7 +535,7 @@ window.actions = {
     const p = presetOf(name);
     if (!p) { FLOW = { name: "", steps: [], replace: true, finish: true }; }
     else { FLOW = { name, steps: p.steps, replace: p.replace, finish: p.finish }; FILT = new Set(p.signals); ONLY_VIDEO = p.video; ONLY_HERE = p.here; ACROSS = p.drives; ONLY_CATS = p.catalogs; }
-    RESULT = null; saveFlow(); render();
+    EDIT = null; RESULT = null; saveFlow(); render();
   },
   savePreset: async asNew => {
     let name = FLOW.name;

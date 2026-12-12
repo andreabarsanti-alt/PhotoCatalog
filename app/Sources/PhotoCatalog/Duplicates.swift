@@ -193,6 +193,8 @@ enum Duplicates {
     ///   prefer_resolution, prefer_bigger, prefer_this_mac, prefer_has_original_filename,
     ///   prefer_shorter_filename, prefer_longer_filename
     ///   prefer_field                keep the photos whose `field` meets `op` (`value`); `negate` discards them instead
+    ///   keep_one                    keep one and discard the others, whatever they are (they are the same): this Mac
+    ///                               first, then with an original name, the biggest, by source and id
     /// Photos whose value is unknown are left undecided: a step never discards a photo for lack of information.
     struct Step: Codable {
         var action: String
@@ -203,7 +205,7 @@ enum Duplicates {
     }
 
     static let stepActions: Set<String> = ["keep_unique", "prefer_resolution", "prefer_bigger", "prefer_this_mac", "prefer_has_original_filename",
-                                           "prefer_shorter_filename", "prefer_longer_filename", "prefer_field", "prefer_formula",
+                                           "prefer_shorter_filename", "prefer_longer_filename", "prefer_field", "prefer_formula", "keep_one",
                                            // older names, kept for saved presets: field rules with a regular expression
                                            "prefer_filename", "prefer_path", "prefer_type",
                                            "prefer_oldest_taken", "prefer_newest_taken", "prefer_oldest_added", "prefer_newest_added"]
@@ -282,6 +284,13 @@ enum Duplicates {
             case "prefer_this_mac":
                 let here = undecided.filter { Place.here($0.s, $0.p) }
                 if !here.isEmpty && here.count < undecided.count { discard = undecided.filter { !Place.here($0.s, $0.p) }.map(\.id) }
+            case "keep_one":    // they are the same: keep one, the same one every time
+                let pick = undecided.min { a, b in
+                    let ka = (Place.here(a.s, a.p) ? 0 : 1, a.p.orig == nil ? 1 : 0, -(a.p.size ?? 0), a.s.name, a.id)
+                    let kb = (Place.here(b.s, b.p) ? 0 : 1, b.p.orig == nil ? 1 : 0, -(b.p.size ?? 0), b.s.name, b.id)
+                    return ka < kb
+                }!
+                discard = undecided.filter { $0.id != pick.id }.map(\.id)
             case "prefer_formula":
                 let r = formula!.evaluate(undecided.map { Formula.object($0.s, $0.p) })
                 let m = zip(undecided, r).filter { $0.1 == true }.map(\.0.id), n = zip(undecided, r).filter { $0.1 == false }.map(\.0.id)

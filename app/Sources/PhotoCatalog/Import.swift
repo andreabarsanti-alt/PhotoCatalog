@@ -151,7 +151,9 @@ enum Importer {
     static func importLightroom(_ s: Source, cat: Catalog, task: Job) throws -> ImportResult {
         guard Place.sourceHere(s) else { throw AppError("\(s.path) can't be read from here (it is on \(Place.label(s, nil))).") }
         task.detail = "Reading the Lightroom catalog…"
-        let db = try SQLite(s.path, readOnly: true)
+        // A copy: Lightroom catalogs are WAL databases, which SQLite can't open read-only without writing their index
+        // (-shm) next to them, and Lightroom may hold them open.
+        let db = try SQLite.cachedCopy(s.path, folder: "lightroom", key: s.path)
         var known: [String: Photo] = [:]
         try db.query(lightroomQuery) { r in
             guard let path = r.text(0) else { return }
@@ -316,6 +318,48 @@ final class SQLite {
         sqlite3_busy_timeout(db, 3000)
     }
     deinit { sqlite3_close(db) }
+
+    /// A database read from a copy: SQLite rewrites a WAL database's index (-shm) even when it only reads it, and
+    /// can't open one read-only without it, so the original's files are never opened. The copy (with its journal) is
+    /// kept in the app's cache under `folder` and used again while the original and its journal are unchanged (same
+    /// size and date), so a big database (gigabytes) is copied once, not at every import.
+    static func cachedCopy(_ path: String, folder: String, key: String) throws -> SQLite {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: path) else { throw AppError("\(path) doesn't exist (moved or renamed?).") }
+        func stamp(_ p: String) -> String {
+            guard let a = try? fm.attributesOfItem(atPath: p) else { return "-" }
+            return "\((a[.size] as? NSNumber)?.int64Value ?? 0)@\((a[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)"
+        }
+        let want = [path, path + "-wal"].map(stamp).joined(separator: " ")
+        let base = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("com.andreabarsanti.photocatalog/\(folder)", isDirectory: true)
+        let dir = base.appendingPathComponent(String(format: "%08x", fnv(key)) + "-" + (key as NSString).lastPathComponent.replacingOccurrences(of: "/", with: "_"))
+        let name = (path as NSString).lastPathComponent
+        let stampFile = dir.appendingPathComponent("source-stamp")
+        if (try? String(contentsOf: stampFile, encoding: .utf8)) != want || !fm.fileExists(atPath: dir.appendingPathComponent(name).path) {
+            try? fm.removeItem(at: dir)
+            let tmp = base.appendingPathComponent("incoming-\(UUID().uuidString)")
+            try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+            do {
+                for ext in ["", "-wal"] where fm.fileExists(atPath: path + ext) {
+                    try fm.copyItem(atPath: path + ext, toPath: tmp.appendingPathComponent(name + ext).path)
+                }
+                try want.write(to: tmp.appendingPathComponent("source-stamp"), atomically: true, encoding: .utf8)
+                try fm.moveItem(at: tmp, to: dir)
+            } catch {
+                try? fm.removeItem(at: tmp)
+                throw AppError("Can't copy \(path) to read it: \(error.localizedDescription)")
+            }
+        }
+        return try SQLite(dir.appendingPathComponent(name).path, readOnly: false)
+    }
+
+    /// A stable number for a path (FNV-1a), to name its cache folder.
+    static func fnv(_ s: String) -> UInt32 {
+        var h: UInt32 = 2166136261
+        for b in s.utf8 { h = (h ^ UInt32(b)) &* 16777619 }
+        return h
+    }
 
     struct Row {
         let st: OpaquePointer?
