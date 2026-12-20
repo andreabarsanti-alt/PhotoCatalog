@@ -70,6 +70,7 @@ async function load() {
     [S, SOURCES, JOB] = await Promise.all([get("state"), get("sources"), get("job")]);
     if (route() === "review") [GROUPS, PRESETS] = await Promise.all([get("groups"), get("presets")]);
     if (route() === "clean") PENDING = null;
+    if (route() === "find") READY = await get("readiness");
     if (route() === "lightroom") { COVER = null; LRV = null; }
     ERR = "";
   } catch (e) { ERR = e.message; }
@@ -79,7 +80,8 @@ async function load() {
 window.onDataChanged = () => load();
 window.addEventListener("hashchange", () => { ACTIVE = null; DETAIL = null; load(); });
 
-function route() { const r = (location.hash.replace(/^#\/?/, "").split("/")[0]) || "sources"; return r === "catalogs" ? "lightroom" : r; }
+function route() { const r = (location.hash.replace(/^#\/?/, "").split("/")[0]) || "sources"; return r === "catalogs" ? "lightroom" : r === "photos" ? "sources" : r; }
+const DUP = ["find", "review", "clean"];
 
 function watchJob() {
   const running = JOB && !JOB.finished;
@@ -97,16 +99,22 @@ async function act(fn, ok) {
 
 // ---------- frame ----------
 
+// Duplicates: one job in three steps.
+function stepsBar(r) {
+  const st = (k, n, t) => `<a href="#/${k}" class="${r === k ? "on" : ""}"><b>${n}</b> ${t}</a>`;
+  return `<nav class="steps">${st("find", 1, "Prepare & find")}<span>›</span>${st("review", 2, "Review")}<span>›</span>${st("clean", 3, "Clean & export")}</nav>`;
+}
+
 function header() {
   const g = S?.sync || {};
   const syncTxt = !g.repo ? "not a git checkout" : [g.changes ? `${g.changes} unsaved` : "", g.ahead ? `${g.ahead} to push` : "", g.behind ? `${g.behind} to pull` : ""].filter(Boolean).join(" · ") || "up to date";
-  const tab = (r, t) => `<a href="#/${r === "sources" ? "" : r}" class="${route() === r ? "on" : ""}">${t}</a>`;
+  const tab = (r, t) => `<a href="#/${r === "sources" ? "" : r}" class="${route() === r || (r === "find" && DUP.includes(route())) ? "on" : ""}">${t}</a>`;
   return `<div class="head"><div class="top">
       <div><h1>PhotoCatalog</h1><div class="sub">This Mac: <b>${esc(S?.machine)}</b> · ${esc(S?.user)} · ${headCounts()}</div></div>
       <div class="sync"><span>${esc(syncTxt)}</span><button onclick="actions.sync()" ${S?.busy ? "disabled" : ""}>⇅ Sync</button></div>
     </div>
     ${UPDATE?.newer ? `<div class="job">PhotoCatalog ${esc(UPDATE.latest)} is available (you have ${esc(UPDATE.current)}). <button class="primary" onclick="actions.installUpdate()">Download & Install</button></div>` : ""}
-    <nav class="tabs">${tab("sources", "Sources")}${tab("lightroom", "Lightroom catalogs")}${tab("photos", "Mac Photos")}${tab("find", "Find duplicates")}${tab("review", "Review")}${tab("clean", "Clean & export")}${tab("help", "Help")}</nav>
+    <nav class="tabs">${tab("sources", "Photos")}${tab("lightroom", "Lightroom")}${tab("find", "Duplicates")}${tab("help", "Help")}</nav>
     ${ERR ? `<div class="msg">${esc(ERR)}</div>` : ""}${MSG ? `<div class="job">${esc(MSG)} <a href="javascript:void(0)" onclick="MSG='';render()">✕</a></div>` : ""}
     <div id="jobbox">${jobBlock()}</div></div>`;
 }
@@ -136,7 +144,8 @@ function renderJob() { const b = $("jobbox"); if (b) b.innerHTML = jobBlock(); }
 function render() {
   const r = route();
   document.body.classList.toggle("review", r === "review");
-  const body = !S ? "" : r === "find" ? findPage() : r === "review" ? reviewPage() : r === "clean" ? cleanPage() : r === "lightroom" ? lightroomPage() : r === "photos" ? sourcesPage("photos") : r === "help" ? helpPage() : sourcesPage("folders");
+  const page = !S ? "" : r === "find" ? findPage() : r === "review" ? reviewPage() : r === "clean" ? cleanPage() : r === "lightroom" ? lightroomPage() : r === "help" ? helpPage() : photosPage();
+  const body = S && DUP.includes(r) ? stepsBar(r) + page : page;
   $("app").innerHTML = header() + body;
   if (r === "review") afterReview();
 }
@@ -153,54 +162,68 @@ function lrNote(v) {
 }
 const LRCOUNT = () => SOURCES.filter(x => x.source.kind === "lightroom").length;
 
-// Sources: folders. Mac Photos: Photos libraries and this account's System Photos library. (Lightroom: lightroomPage.)
+// Photos: everything you have, in folders and Photos libraries. Adding one lists its photos at once (no picture is
+// opened); Duplicates → Prepare reads them for comparing.
+function photosPage() {
+  return `<h2>Folders</h2>${sourcesPage("folders")}<h2>Photos libraries</h2>${sourcesPage("photos")}
+    <p class="sub">Adding a folder or library lists its photos at once: names, sizes, dates, and the Lightroom catalogs that have them. No picture is opened:
+    <b>Duplicates → Prepare</b> reads them (details and fingerprints) when you look for duplicates. <b>Refresh</b> lists new, changed and removed files again.
+    Every folder belongs to the Mac it was added on, or to an external drive (/Volumes/…), which any Mac it is connected to can read. Folders of other Macs come with Sync:
+    they are shown and decided on everywhere, but only their own Mac lists or prepares them, or does something with their files.
+    <b>Moved…</b> follows a folder or library that was moved, keeping everything; the Lightroom catalogs that list the folder can be changed to point there too.
+    <b>Photos library</b> reads a .photoslibrary anywhere (on a drive too) without Photos, never changing it; <b>System Photos library</b> goes through Photos (this account's library, iCloud included).</p>`;
+}
+
 function sourcesPage(tab) {
   const list = SOURCES.filter(v => tab === "photos" ? v.source.kind === "library" || v.source.kind === "photos" : v.source.kind === "folder");
   const rows = list.map(v => {
     const s = v.source;
     const where = v.on_this_mac ? `<span class="where">this Mac</span>` : `<span class="where away">${esc(v.place)}</span>`;
-    const status = v.here ? "" : s.machine && s.machine !== S.machine ? `<div class="sub">On another Mac: import it there.</div>`
+    const status = v.here ? "" : s.machine && s.machine !== S.machine ? `<div class="sub">On another Mac: refresh it there.</div>`
       : `<div class="sub">${s.machine ? "Not found on this Mac." : "Drive not connected."}</div>`;
     return `<tr><td><b>${esc(s.name)}</b> <span class="sub">${KIND[s.kind]}</span><div class="sub mono">${esc(s.path || "System Photo Library of " + s.user)}</div>${status}</td>
       <td>${where}</td>
-      <td class="r num">${num(v.photos)}<div class="sub">${num(v.hashed)} compared by content${v.videos ? `, ${num(v.videos)} videos` : ""}</div>
+      <td class="r num">${num(v.photos)}<div class="sub">${v.videos ? `${num(v.videos)} videos · ` : ""}${v.prepared >= v.photos ? (v.photos ? "prepared" : "") : `${num(v.photos - v.prepared)} to prepare`}</div>
         ${s.kind === "folder" ? lrNote(v) : ""}</td>
       <td class="sub">${when(s.imported)}</td>
       <td class="r"><div class="btns" style="justify-content:flex-end">
-        ${v.here ? `<button class="${s.imported ? "" : "primary"}" ${S.busy ? "disabled" : ""} onclick="actions.importSource('${s.id}', '${s.kind}')">${s.imported ? "Import again" : "Import"}</button>` : ""}
+        ${v.here ? `<button class="${s.imported ? "" : "primary"}" ${S.busy ? "disabled" : ""} onclick="actions.importSource('${s.id}', '${s.kind}')">${s.imported ? "Refresh" : "List"}</button>` : ""}
         ${s.kind === "folder" || s.kind === "library" ? `<button ${S.busy ? "disabled" : ""} title="The ${s.kind === "folder" ? "folder" : "library"} was moved or copied elsewhere: point the source there, keeping its photos, decisions and groups, without importing it again" onclick="actions.relocate('${s.id}')">Moved…</button>` : ""}
         <button onclick="actions.rename('${s.id}', ${esc(JSON.stringify(s.name))})">Rename</button>
         <button class="danger" onclick="actions.remove('${s.id}', ${esc(JSON.stringify(s.name))})">Remove</button></div></td></tr>`;
   }).join("");
-  const table = `<div class="tw">${list.length ? `<table><tr><th>${tab === "photos" ? "Library" : "Folder"}</th><th>Where</th><th class="r">Photos</th><th>Last import</th><th></th></tr>${rows}</table>`
-      : `<div class="empty">${tab === "photos" ? "No Photos library yet." : "No folders yet. Add the folders with your photos: Lightroom catalogs list photos these folders hold."}</div>`}</div>`;
-  if (tab === "photos") return `<div class="btns" style="margin:14px 0">
-      <button class="primary" onclick="actions.add('library')">Add Photos library…</button>
-      <button onclick="actions.add('photos')">Add this account's System Photos library</button></div>${table}
-    <p class="sub">Photos libraries keep their own copies of the photos, so they are imported like folders: every photo is read and compared.
-    <b>Photos library</b> reads a .photoslibrary anywhere (on a drive too) without Photos: its database and originals, never changed. <b>Moved…</b> follows a library that was moved.
-    <b>System Photos library</b> goes through Photos (this account's library, photos in iCloud included).</p>`;
-  return `<div class="btns" style="margin:14px 0"><button class="primary" onclick="actions.add('folder')">Add folder…</button></div>${table}
-    <p class="sub">Every folder belongs to the Mac it was added on, or to an external drive when it is on one (/Volumes/…); a drive can be read from any Mac it is connected to.
-    Folders of other Macs come with Sync and are shown, compared and decided on everywhere, but only their own Mac imports them or does something with their files.
-    Importing again reads only new and changed files, and is safe to stop and continue.
-    <b>Moved…</b> points a folder that was moved (to another folder, drive or Mac) at its new place, keeping its photos, hashes, decisions and groups, without importing it again;
-    the Lightroom catalogs that list it can be changed to point there too.</p>`;
+  const table = `<div class="tw">${list.length ? `<table><tr><th>${tab === "photos" ? "Library" : "Folder"}</th><th>Where</th><th class="r">Photos</th><th>Last listed</th><th></th></tr>${rows}</table>`
+      : `<div class="empty">${tab === "photos" ? "No Photos library yet." : "No folders yet. Add the folders with your photos."}</div>`}</div>`;
+  if (tab === "photos") return `<div class="btns" style="margin:10px 0">
+      <button onclick="actions.add('library')">Add Photos library…</button>
+      <button onclick="actions.add('photos')">Add this account's System Photos library</button></div>${table}`;
+  return `<div class="btns" style="margin:10px 0"><button class="primary" onclick="actions.add('folder')">Add folder…</button></div>${table}`;
 }
 
 // ---------- find ----------
 
-let FIND = { signals: ["phash"], logic: "OR", keep: true };
+let FIND = { signals: ["phash"], logic: "OR", keep: true }, READY = null;
+// what each signal needs: the fingerprints (Prepare), the details (Prepare), or only the list
+const NEEDS = { phash: "prep", fuzzy: "prep", date: "prep", dims: "prep", blank: "prep", name: "prep" };
 function findPage() {
-  const st = S.stats;
-  return `<div class="cols" style="margin-top:14px"><div class="card">
+  const st = S.stats, rd = READY || { photos: 0, prepared: 0, here: 0, elsewhere: 0 };
+  const needPrep = FIND.signals.some(k => NEEDS[k]) && rd.here > 0;
+  const pct = rd.photos ? Math.floor(100 * rd.prepared / rd.photos) : 100;
+  const prep = `<div class="card" style="margin-top:14px"><div class="hd" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+      <div><div class="lbl">Prepare</div><b>${pct}%</b> of ${num(rd.photos)} photos prepared
+        ${rd.here ? ` · <b>${num(rd.here)}</b> to prepare on this Mac` : ""}${rd.elsewhere ? ` · <span class="sub">${num(rd.elsewhere)} on another Mac or a drive not connected</span>` : ""}</div>
+      ${rd.here ? `<button ${S.busy ? "disabled" : ""} onclick="actions.prepare()">Prepare ${num(rd.here)} photos</button>` : `<span class="pill ok">ready</span>`}</div>
+      <p class="sub" style="margin:6px 0 0">Preparing opens each photo once: it reads its details (capture date, camera, dimensions) and makes its fingerprints, to compare pictures by their content.
+      It takes a while on a big drive; stop it any time, it goes on where it stopped. Photos not prepared are compared by name, size and type only.</p></div>`;
+  return `${prep}<div class="cols" style="margin-top:14px"><div class="card">
       <div class="lbl">Photos are grouped when they share</div>
-      ${SIGNALS.map(k => `<div><label class="ck"><input type="checkbox" ${FIND.signals.includes(k) ? "checked" : ""} onchange="FIND.signals = this.checked ? [...FIND.signals, '${k}'] : FIND.signals.filter(x => x !== '${k}')"> <b>${SIG[k]}</b></label><span class="sub">${SIG_HELP[k]}</span></div>`).join("")}
+      ${SIGNALS.map(k => `<div><label class="ck"><input type="checkbox" ${FIND.signals.includes(k) ? "checked" : ""} onchange="FIND.signals = this.checked ? [...FIND.signals, '${k}'] : FIND.signals.filter(x => x !== '${k}'); render()"> <b>${SIG[k]}</b></label><span class="sub">${SIG_HELP[k]}${NEEDS[k] && rd.prepared < rd.photos ? " · needs Prepare" : ""}</span></div>`).join("")}
       <div class="lbl" style="margin-top:12px">Logic</div>
       <label class="ck"><input type="radio" name="lg" ${FIND.logic === "OR" ? "checked" : ""} onchange="FIND.logic='OR'"> any of them (OR)</label>
       <label class="ck"><input type="radio" name="lg" ${FIND.logic === "AND" ? "checked" : ""} onchange="FIND.logic='AND'"> all of them (AND)</label>
       <div style="margin-top:12px"><label class="ck"><input type="checkbox" ${FIND.keep ? "checked" : ""} onchange="FIND.keep=this.checked"> Keep the groups already decided (one photo kept) as they are</label></div>
-      <div class="btns"><button class="primary" ${S.busy ? "disabled" : ""} onclick="actions.find()">Find duplicates</button></div>
+      <div class="btns"><button class="primary" ${S.busy ? "disabled" : ""} onclick="actions.find(${needPrep})">${needPrep ? `Prepare ${num(rd.here)} photos and find` : "Find duplicates"}</button>
+        ${needPrep ? `<button ${S.busy ? "disabled" : ""} onclick="actions.find(false)" title="Only the photos already prepared are compared by these signals">Find now</button>` : ""}</div>
     </div><div class="card"><div class="lbl">Catalog</div><dl>
       <dt>Photos</dt><dd>${num(st.photos)}</dd><dt>Groups</dt><dd>${num(st.groups)} <a href="#/review">review →</a></dd>
       <dt>Kept</dt><dd>${num(st.keep)}</dd><dt>Discarded</dt><dd>${num(st.discard)} (${bytes(st.discard_bytes)})</dd></dl>
@@ -445,7 +468,7 @@ function lightroomPage() {
     const s = v.source, missing = v.missing.reduce((a, m) => a + m.photos, 0), open = OPEN_CAT[s.id];
     const status = v.here ? "" : `<div class="sub">${s.machine && s.machine !== S.machine ? "On another Mac: read it there." : "Drive not connected."}</div>`;
     const miss = v.missing.map(m => `<tr><td class="mono">${esc(m.root)}</td><td class="r num">${num(m.photos)}</td>
-        <td class="r">${m.source ? `<span class="sub" title="That folder is a source already: its files are no longer there, or it was not imported since they arrived">in ${esc(m.source)}: import it again</span>`
+        <td class="r">${m.source ? `<span class="sub" title="That folder is a source already: its files are no longer there, or it was not refreshed since they arrived">in ${esc(m.source)}: refresh it</span>`
           : m.exists ? `<button ${S.busy ? "disabled" : ""} onclick="actions.addPath(${esc(JSON.stringify(m.root))})">Add this folder</button>` : `<span class="sub">not on this Mac now</span>`}</td></tr>`).join("");
     return `<tr><td><b>${esc(s.name)}</b><div class="sub mono">${esc(s.path)}</div>${status}</td><td><span class="where ${v.here ? "" : "away"}">${esc(v.place)}</span></td>
       <td class="r num">${num(v.photos)}<div class="sub">${num(v.in_folders)} in folders${v.marked ? ` · ${num(v.marked)} discard${v.marked === 1 ? "" : "s"} marked` : ""}</div>
@@ -462,7 +485,7 @@ function lightroomPage() {
     <div class="tw">${LRV.length ? `<table><tr><th>Catalog</th><th>Where</th><th class="r">Photos</th><th>Last read</th><th></th></tr>${rows}</table>`
       : `<div class="empty">No Lightroom catalog yet.</div>`}</div>
     <p class="sub">A catalog is read, not imported: PhotoCatalog takes the list of its photos and what Lightroom knows of them (rating, pick, label, keywords, edits),
-    and finds each photo in the folders (Sources) by its path. Only the .lrcat is needed, not the drives its photos are on. Photos it lists in folders that are no source show under
+    and finds each photo in your folders (Photos tab) by its path. Only the .lrcat is needed, not the drives its photos are on. Photos it lists in folders that are no source show under
     <b>in no folder</b>: add those folders to compare them. PhotoCatalog changes a catalog only when you ask (marking discards, a folder moved), with Lightroom closed and a backup first.</p>`;
   return cats + coverage();
 }
@@ -470,7 +493,7 @@ function lightroomPage() {
 function coverage() {
   const c = COVER, looseN = c.loose.reduce((a, l) => a + l.photos, 0), looseB = c.loose.reduce((a, l) => a + l.bytes, 0);
   const dirsN = c.loose.reduce((a, l) => a + l.folders.length, 0), pct = c.folder_photos ? Math.floor(100 * c.catalogued / c.folder_photos) : 100;
-  const stale = c.stale ? `<div class="msg">Sources were imported after the last search for duplicates, so photos already in a catalog or library may show here as missing from one.
+  const stale = c.stale ? `<div class="msg">Photos were listed after the last search for duplicates, so photos already in a catalog or library may show here as missing from one.
       <a href="#/find">Find duplicates</a> again for an up-to-date answer.</div>` : "";
   if (!c.catalogs) return "";
   const tile = (big, label, sub) => `<div class="card" style="flex:1;min-width:200px;margin:0"><div style="font-size:26px;font-weight:600">${big}</div><div><b>${label}</b></div><div class="sub">${sub}</div></div>`;
@@ -532,7 +555,7 @@ function cleanPage() {
     <div class="tw">${PENDING.length ? `<table><tr><th>Source</th><th class="r">Here, to do</th><th class="r">Elsewhere</th><th class="r">Missing</th><th class="r">Done</th><th></th></tr>${rows}</table>`
       : `<div class="empty">Nothing discarded yet.</div>`}</div>
     <p class="sub"><b>Here</b>: on this Mac or a connected drive. <b>Elsewhere</b>: on another Mac (do it there after Sync) or on a drive that is not connected.
-    <b>Missing</b>: should be here but the file is gone; importing the source again tidies the catalog.
+    <b>Missing</b>: should be here but the file is gone; refreshing the folder tidies the catalog.
     Nothing is deleted: folder photos are moved to a folder you choose (by date), Photos and Lightroom photos are put in an album, collection or keyword for you to delete there.</p>
     <h2>Export</h2><div class="card">Copy the photos into one folder, arranged by date (YYYY/MM/DD). Only photos this Mac can reach are copied; Photos library originals are downloaded from iCloud when needed.
       <div class="btns"><button onclick="actions.exportPhotos(false)">Export all not discarded…</button><button onclick="actions.exportPhotos(true)">Export only kept…</button></div></div>`;
@@ -542,15 +565,14 @@ function cleanPage() {
 
 function helpPage() {
   return `<div class="card" style="margin-top:14px;max-width:860px">
-    <p><b>1. Sources.</b> Add the folders with your photos, then import them. Importing reads each photo's details and a small
-    picture of it to compare content. It can be stopped and continued: files already read are skipped. <b>Mac Photos</b>: Photos libraries, imported the same way.
-    <b>Lightroom catalogs</b> are read, not imported: they list photos the folders hold, and give them Lightroom's rating, pick, label, keywords and edits.</p>
-    <p><b>2. Find duplicates</b> groups photos by the signals you choose. <b>3. Review</b> shows each group side by side (differences in red): keep or discard,
-    one by one, or with a flow: rules applied in order, saved as presets. <b>4. Clean</b> does something with the discards, never deleting them.</p>
+    <p><b>Photos.</b> Add the folders and Photos libraries with your photos: they are listed at once (names, sizes, dates), no picture is opened.
+    <b>Lightroom.</b> Add your Lightroom Classic catalogs: they are read (only the .lrcat, not the drives) and matched to the folders' photos, both ways, as soon as either is added.</p>
+    <p><b>Duplicates.</b> <b>1. Prepare & find</b>: Prepare opens each photo once to read its details and make its fingerprints (stop and continue any time), then Find groups photos by the signals you choose. <b>2. Review</b> shows each group side by side (differences in red): keep or discard,
+    one by one, or with a flow: rules applied in order, saved as presets. <b>3. Clean</b> does something with the discards, never deleting them.</p>
     <p><b>Several Macs.</b> The catalog is a branch of your private data repository (folder ${esc(S?.data_folder)}); <b>Sync</b> commits, pulls and pushes.
     Every Mac has a name you choose (<b>PhotoCatalog → This Mac's Name…</b>; kept in <code>/Users/Shared/.machine-name</code>, shared with your other apps, never synced).
     Each source belongs to the Mac it was added on, or to an external drive. Photos on another Mac show where they are and can be decided on anywhere;
-    only their own Mac imports them, shows them and moves them. A Mac that replaces an old one can take its name, and with it its sources.</p>
+    only their own Mac lists them, prepares them, shows them and moves them. A Mac that replaces an old one can take its name, and with it its sources.</p>
     <p><b>Lightroom catalogs</b> also shows whether every folder photo is in a catalog: in none (Add to Photos, or add its folder in Lightroom), in one, or in more than one
     (copies to tidy in Review, or one file that several catalogs list). A folder photo that a catalog lists is one photo: discarding it moves the file away and
     marks it in the catalog (a collection or keyword), so you remove it in Lightroom. PhotoCatalog changes a catalog only with Lightroom closed, and asks you to back it up first.</p>
@@ -563,13 +585,13 @@ function helpPage() {
 window.actions = {
   sync: () => act(() => post("sync"), r => r.message),
   stop: () => post("job").then(load),
-  add: kind => act(() => post("add", { kind }), r => r.cancelled ? "" : `Added ${r.name}. Import it to read its photos.`),
+  add: kind => act(() => post("add", { kind }), r => r.cancelled ? "" : `Added ${r.name}.`),
   importSource: (id, kind) => act(() => post("import", { source: id })),
   remove: (id, name) => { if (confirm(`Remove ${name} from the catalog?\n\nIts photos, decisions and group places are forgotten by the catalog. The photos themselves are not touched.`)) act(() => post("remove", { source: id })); },
   relocate: id => act(async () => {
     const r = await post("relocate", { source: id });
     if (r.cancelled) return r;
-    if (r.missing) alert(`${num(r.missing)} of the ${num(r.checked)} photos checked are not in the new place. Import ${r.name} again to update the catalog.`);
+    if (r.missing) alert(`${num(r.missing)} of the ${num(r.checked)} photos checked are not in the new place. Refresh ${r.name} to update the catalog.`);
     const ls = (r.lightroom || []).filter(l => l.here);
     if (ls.length) {
       const backup = await askBackup(ls.map(l => l.name), `${ls.map(l => `${num(l.photos)} of its photos`).join(", ")} ${ls.length > 1 ? "are" : "are"} in <span class="mono">${esc(r.old)}</span>.
@@ -578,11 +600,12 @@ window.actions = {
       else r.skipped = ls.map(l => l.name);
     }
     return r;
-  }, r => r?.cancelled ? "" : `${r.name} now points to its new place; nothing was imported again.`
+  }, r => r?.cancelled ? "" : `${r.name} now points to its new place; nothing was listed again.`
     + (r.skipped ? ` ${r.skipped.join(", ")} still point${r.skipped.length > 1 ? "" : "s"} to the old place: its photos there are in no folder until Lightroom finds them.` : "")),
-  addPath: path => act(() => post("add", { kind: "folder", path }), r => `Added ${r.name}: import it to compare its photos.`),
+  addPath: path => act(() => post("add", { kind: "folder", path }), r => `Added ${r.name}: its photos are listed.`),
   rename: (id, name) => { const n = prompt("Name of the source", name); if (n) act(() => post("rename-source", { source: id, name: n })); },
-  find: () => act(() => post("find", { signals: FIND.signals, logic: FIND.logic, keep_resolved: FIND.keep })),
+  find: prepare => act(() => post("find", { signals: FIND.signals, logic: FIND.logic, keep_resolved: FIND.keep, prepare: !!prepare })),
+  prepare: () => act(() => post("prepare")),
   open: async id => {
     ACTIVE = id;
     try { DETAIL = await get("group/" + id); } catch (e) { ERR = e.message; }

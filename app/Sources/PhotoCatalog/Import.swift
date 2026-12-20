@@ -40,7 +40,7 @@ enum Importer {
         var adopted = 0, refreshed = 0
         for (path, key) in items {
             if let old = m[key], let a = try? fm.attributesOfItem(atPath: path),
-               (a[.size] as? NSNumber)?.int64Value == old.size, old.hash != nil || old.video == true {
+               (a[.size] as? NSNumber)?.int64Value == old.size, old.hash != nil || old.video == true || (old.v ?? 0) >= Media.detailsVersion {
                 let mtime = (a[.modificationDate] as? Date).map { Int64($0.timeIntervalSince1970) }
                 if mtime == old.mtime || old.mtime == nil {     // unchanged; no mtime: from a 1.x catalog, same size
                     var p = old
@@ -78,7 +78,10 @@ enum Importer {
                 if c % 20 == 0 { task.step(start + c, todo.count, (slice[i].0 as NSString).lastPathComponent) }
             }
             for (i, p) in out.enumerated() {
-                guard let p else { if !task.isCancelled { r.failed += 1; task.say("Unreadable: \(slice[i].0)") }; continue }
+                guard let p else {
+                    if !task.isCancelled { r.failed += 1; task.say("Unreadable: \(slice[i].0)"); m[slice[i].1]?.v = Media.detailsVersion }   // tried: not again
+                    continue
+                }
                 if detailsOnly.contains(p.key) { r.same += 1 } else if m[p.key] == nil { r.added += 1 } else { r.changed += 1 }
                 m[p.key] = p
             }
@@ -102,29 +105,70 @@ enum Importer {
 
     // MARK: folder
 
-    static func importFolder(_ s: Source, cat: Catalog, task: Job) throws -> ImportResult {
+    /// Whether a photo is ready for Find duplicates: its details read and, for a picture, its fingerprints made
+    /// (or tried: a file that can't be decoded is compared by its details only).
+    static func prepared(_ s: Source, _ p: Photo) -> Bool {
+        switch s.kind {
+        case .folder: return (p.v ?? 0) >= Media.detailsVersion
+        case .library, .photos: return p.video == true || p.hash != nil || p.v != nil
+        case .lightroom: return true
+        }
+    }
+
+    /// Lists a folder's files from the file system only (name, type, size, dates): fast, no file is opened. A file
+    /// unchanged since it was listed keeps what Prepare read; a changed one is listed again (to be prepared again).
+    static func listFolder(_ s: Source, cat: Catalog, task: Job) throws -> ImportResult {
         guard Place.sourceHere(s) else { throw AppError("\(s.path) can't be read from here (it is on \(Place.label(s, nil))).") }
         task.detail = "Listing files…"
-        var items: [(String, String)] = []
         let root = URL(fileURLWithPath: s.path)
-        let en = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles, .skipsPackageDescendants])
+        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey]
+        let en = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants])
         let prefix = root.standardizedFileURL.path + "/"
+        var r = ImportResult()
+        var m = cat.photos[s.id] ?? [:]
+        var seen = Set<String>()
         while let u = en?.nextObject() as? URL {
             if task.isCancelled { break }
             let e = u.pathExtension.lowercased()
             guard Media.imageExtensions.contains(e) || Media.videoExtensions.contains(e) else { continue }
-            let p = u.standardizedFileURL.path
-            items.append((p, p.hasPrefix(prefix) ? String(p.dropFirst(prefix.count)) : u.lastPathComponent))
-            if items.count % 500 == 0 { task.detail = "Listing files… \(items.count)" }
+            let v = try? u.resourceValues(forKeys: Set(keys))
+            guard v?.isRegularFile != false else { continue }
+            let path = u.standardizedFileURL.path
+            let key = path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : u.lastPathComponent
+            seen.insert(key)
+            let size = v?.fileSize.map(Int64.init), mtime = v?.contentModificationDate.map { Int64($0.timeIntervalSince1970) }
+            if let old = m[key], old.size == size, old.mtime == mtime || old.mtime == nil {
+                if old.mtime == nil { m[key]?.mtime = mtime }
+                r.same += 1
+            } else {
+                var p = Photo(key: key)
+                p.name = u.lastPathComponent
+                p.type = Media.type(ofExtension: e)
+                p.video = Media.videoExtensions.contains(e) ? true : nil
+                p.size = size; p.mtime = mtime
+                p.added = v?.creationDate.map(Media.local); p.modified = v?.contentModificationDate.map(Media.local)
+                p.sent = m[key]?.sent       // still added to Photos
+                if m[key] == nil { r.added += 1 } else { r.changed += 1 }
+                m[key] = p
+            }
+            if seen.count % 1000 == 0 { task.detail = "Listing files… \(seen.count)" }
         }
-        var r = readFiles(items, into: cat, source: s.id, task: task)
+        cat.setPhotos(s.id, m)
+        try cat.savePhotos(s.id)
         if !task.isCancelled {
-            let keys = Set(items.map(\.1))
-            let gone = Set((cat.photos[s.id] ?? [:]).keys.filter { !keys.contains($0) })
+            let gone = Set(m.keys.filter { !seen.contains($0) })
             r.gone = gone.count
             try cat.forget(Set(gone.map { Catalog.id(s.id, $0) }))
         }
         return r
+    }
+
+    /// Reads the details and makes the fingerprints of a folder's photos not prepared yet.
+    static func prepareFolder(_ s: Source, cat: Catalog, task: Job) -> ImportResult {
+        let items = (cat.photos[s.id] ?? [:]).values.filter { !prepared(s, $0) }
+            .map { ((s.path as NSString).appendingPathComponent($0.key), $0.key) }.sorted { $0.1 < $1.1 }
+        guard !items.isEmpty else { return ImportResult() }
+        return readFiles(items, into: cat, source: s.id, task: task)
     }
 
     // MARK: Photos library
@@ -142,6 +186,7 @@ enum Importer {
         }
     }
 
+    /// Lists this account's Photos library (PhotoKit): every asset's details, no picture (Prepare makes the fingerprints).
     static func importPhotos(_ s: Source, cat: Catalog, task: Job, download: Bool = false) throws -> ImportResult {
         guard Place.sourceHere(s) else { throw AppError("This Photos library is on \(Place.label(s, nil)); import it there.") }
         try photosAccess()
@@ -167,7 +212,7 @@ enum Importer {
                 let a = slice[i]
                 let mod = a.modificationDate.map { Int64($0.timeIntervalSince1970) }
                 outLock.lock(); let old = m[a.localIdentifier]; outLock.unlock()
-                if let old, old.mtime == mod, old.hash != nil || old.video == true { return }
+                if let old, old.mtime == mod { _ = old; return }     // unchanged: keeps what Prepare made
                 let p: Photo = autoreleasepool {
                     var p = Photo(key: a.localIdentifier)
                     let res = PHAssetResource.assetResources(for: a)
@@ -185,7 +230,6 @@ enum Importer {
                     p.favorite = a.isFavorite ? true : nil
                     p.burst = a.representsBurst ? true : nil
                     p.live = a.mediaSubtypes.contains(.photoLive) ? true : nil
-                    if a.mediaType == .image, let img = image(a, manager, size: 256, network: download) { Media.addHashes(&p, img) }
                     return p
                 }
                 outLock.lock(); out[i] = p; outLock.unlock()
@@ -203,8 +247,42 @@ enum Importer {
             r.gone = gone.count
             try cat.forget(Set(gone.map { Catalog.id(s.id, $0) }))
         }
-        let nohash = (cat.photos[s.id] ?? [:]).values.filter { $0.hash == nil && $0.video != true }.count
-        if nohash > 0 { task.say("\(nohash) pictures have no preview on this Mac (in iCloud only) and could not be compared by their content") }
+        return r
+    }
+
+    /// Makes the fingerprints of the Photos library's pictures not prepared yet, from Photos' previews (original
+    /// version); `download`: from iCloud when the Mac has none.
+    static func preparePhotos(_ s: Source, cat: Catalog, task: Job, download: Bool = false) throws -> ImportResult {
+        guard Place.sourceHere(s) else { return ImportResult() }
+        let todo = (cat.photos[s.id] ?? [:]).values.filter { !prepared(s, $0) }.map(\.key)
+        guard !todo.isEmpty else { return ImportResult() }
+        try photosAccess()
+        var r = ImportResult()
+        var m = cat.photos[s.id] ?? [:]
+        let manager = PHImageManager.default()
+        var saved = Date(), start = 0
+        while start < todo.count, !task.isCancelled {
+            let ids = Array(todo[start..<min(start + 500, todo.count)])
+            var assets: [PHAsset] = []
+            PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil).enumerateObjects { a, _, _ in assets.append(a) }
+            var out = [(String, String?, String?)](repeating: ("", nil, nil), count: assets.count)
+            DispatchQueue.concurrentPerform(iterations: assets.count) { i in
+                if task.isCancelled { return }
+                var p = Photo(key: assets[i].localIdentifier)
+                autoreleasepool { if let img = image(assets[i], manager, size: 256, network: download) { Media.addHashes(&p, img) } }
+                out[i] = (p.key, p.hash, p.hash8)
+            }
+            for (k, h, h8) in out where !k.isEmpty {
+                m[k]?.hash = h; m[k]?.hash8 = h8; m[k]?.v = Media.detailsVersion
+                if h == nil { r.failed += 1 } else { r.changed += 1 }
+            }
+            start += ids.count
+            task.step(start, todo.count, "Photos library")
+            cat.setPhotos(s.id, m)
+            if Date().timeIntervalSince(saved) >= Catalog.saveEvery { try? cat.savePhotos(s.id); saved = Date() }
+        }
+        try? cat.savePhotos(s.id)
+        if r.failed > 0 { task.say("\(r.failed) pictures have no preview on this Mac (in iCloud only): compared by their details only") }
         return r
     }
 

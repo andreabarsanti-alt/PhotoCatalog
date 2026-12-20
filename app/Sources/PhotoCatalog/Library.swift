@@ -120,6 +120,7 @@ enum Library {
     /// Reads the library: details from its database, hashes from the originals (Photos' rendering when an original
     /// is only in iCloud). A photo already in the catalog with the same original (name and size) keeps its hashes,
     /// so only new photos are read; photos from a 1.x catalog keep the hashes 1.x computed.
+    /// Lists the library from its database (a copy): every photo's details, no picture is opened.
     static func importLibrary(_ s: Source, cat: Catalog, task: Job) throws -> ImportResult {
         guard Place.sourceHere(s) else { throw AppError("\(s.path) can't be read from here (it is on \(Place.label(s, nil))).") }
         task.detail = "Reading the library's database…"
@@ -127,28 +128,41 @@ enum Library {
         task.say("\(list.count) photos and videos in \((s.path as NSString).lastPathComponent)")
         var r = ImportResult()
         var m = cat.photos[s.id] ?? [:]
-        var todo: [Photo] = []
         let fm = FileManager.default
-        // where the original would be (also where Photos keeps its renderings), before dropping those only in iCloud
-        let originals = Dictionary(list.map { ($0.key, $0.file) }, uniquingKeysWith: { a, _ in a })
         for var p in list {
             if let f = p.file, !fm.fileExists(atPath: (s.path as NSString).appendingPathComponent(f)) { p.file = nil }
-            if let old = m[p.key], old.name == p.name, old.size == p.size || p.size == nil, old.hash != nil || p.video == true {
-                p.hash = old.hash; p.hash8 = old.hash8
+            if let old = m[p.key], old.name == p.name, old.size == p.size || p.size == nil {
+                // the same original: keeps what Prepare made
+                p.hash = old.hash; p.hash8 = old.hash8; p.v = old.v
                 if p.make == nil { p.make = old.make; p.model = p.model ?? old.model; p.lens = p.lens ?? old.lens }
-                if m[p.key].map({ Self.same($0, p) }) != true { m[p.key] = p }
+                p.focal = p.focal ?? old.focal; p.fnum = p.fnum ?? old.fnum; p.iso = p.iso ?? old.iso; p.exposure = p.exposure ?? old.exposure
+                if !Self.same(old, p) { m[p.key] = p }
                 r.same += 1
-            } else if p.video == true {
+            } else {
                 if m[p.key] == nil { r.added += 1 } else { r.changed += 1 }
                 m[p.key] = p
-            } else { todo.append(p) }
+            }
         }
         cat.setPhotos(s.id, m); try cat.savePhotos(s.id)
-        task.say("\(r.same) already in the catalog, \(todo.count) to read")
-        var nofile = 0
+        let seen = Set(list.map(\.key))
+        let gone = Set(m.keys.filter { !seen.contains($0) })
+        r.gone = gone.count
+        try cat.forget(Set(gone.map { Catalog.id(s.id, $0) }))
+        return r
+    }
+
+    /// Makes the fingerprints (and reads the camera details) of the library's pictures not prepared yet, from the
+    /// original, or Photos' largest rendering when the original is only in iCloud.
+    static func prepareLibrary(_ s: Source, cat: Catalog, task: Job) throws -> ImportResult {
+        guard Place.sourceHere(s) else { return ImportResult() }
+        let todo = (cat.photos[s.id] ?? [:]).values.filter { !Importer.prepared(s, $0) }.sorted { $0.key < $1.key }
+        guard !todo.isEmpty else { return ImportResult() }
+        var r = ImportResult()
+        var m = cat.photos[s.id] ?? [:]
+        var originals: [String: String?] = [:]
+        if todo.contains(where: { $0.file == nil }) { for p in try list(s.path) { originals[p.key] = p.file } }
         let chunk = 1000
-        var start = 0
-        var saved = Date()
+        var start = 0, saved = Date()
         while start < todo.count, !task.isCancelled {
             let slice = Array(todo[start..<min(start + chunk, todo.count)])
             var out = [Photo?](repeating: nil, count: slice.count)
@@ -163,27 +177,18 @@ enum Library {
                     p.make = p.make ?? read.make; p.model = p.model ?? read.model; p.lens = p.lens ?? read.lens
                     p.focal = p.focal ?? read.focal; p.fnum = p.fnum ?? read.fnum; p.iso = p.iso ?? read.iso; p.exposure = p.exposure ?? read.exposure
                 }
+                p.v = Media.detailsVersion
                 lock.lock(); out[i] = p; counter += 1; let c = counter; lock.unlock()
                 if c % 20 == 0 { task.step(start + c, todo.count, p.orig ?? p.name ?? "") }
             }
-            for p in out.compactMap({ $0 }) {
-                if p.hash == nil { nofile += 1 }
-                if m[p.key] == nil { r.added += 1 } else { r.changed += 1 }
-                m[p.key] = p
-            }
+            for p in out.compactMap({ $0 }) { if p.hash == nil { r.failed += 1 } else { r.changed += 1 }; m[p.key] = p }
             start += slice.count
             task.step(start, todo.count)
             cat.setPhotos(s.id, m)
             if Date().timeIntervalSince(saved) >= Catalog.saveEvery { try? cat.savePhotos(s.id); saved = Date() }
         }
         try cat.savePhotos(s.id)
-        if nofile > 0 { task.say("\(nofile) pictures have neither their original nor a rendering in the library (in iCloud only): compared by their details only") }
-        if !task.isCancelled {
-            let seen = Set(list.map(\.key))
-            let gone = Set(m.keys.filter { !seen.contains($0) })
-            r.gone = gone.count
-            try cat.forget(Set(gone.map { Catalog.id(s.id, $0) }))
-        }
+        if r.failed > 0 { task.say("\(r.failed) pictures have neither their original nor a rendering in the library (in iCloud only): compared by their details only") }
         return r
     }
 

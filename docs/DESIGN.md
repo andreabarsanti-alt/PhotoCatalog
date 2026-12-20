@@ -9,7 +9,7 @@
 | `main.swift` | window, menus, data folder, this Mac's name, `photo://preview/<id>` previews, command line (`--api`, `--hash`) |
 | `API.swift` | requests from the page (`window.webkit.messageHandlers.api`); one background job at a time, committed when it ends |
 | `Catalog.swift` | the catalog in memory and its files; `Place`: where a photo is and whether this Mac can reach it |
-| `Import.swift` | folders (ImageIO), the system Photos library (PhotoKit) |
+| `Import.swift` | folders (listed from the file system; prepared with ImageIO), the system Photos library (PhotoKit); `Importer.prepared` |
 | `Lightroom.swift` | Lightroom catalogs as an index of the folders (SQLite, read from a cached copy, never opened in place); writing: backup, marking discards, folders moved |
 | `Library.swift` | a Photos library at a path (`.photoslibrary`, on a drive too): its database (a copy) and originals, without Photos |
 | `Media.swift` | metadata, perceptual hashes, previews |
@@ -39,6 +39,17 @@ repository (a setting: **Data Repository…**). All text, one record per line, s
 `.gitattributes` merges `*.jsonl` with `merge=union`: two Macs changing the catalog at the same time keep both
 sides' lines, and the app keeps one record per id (decisions: the newest `at`), then rewrites the files
 (commit "Tidy after Sync"). A deleted line can come back if the other Mac changed the same place.
+
+## Listing and preparing
+
+Adding a folder or Photos library lists it at once (`Importer.listFolder`, `Library.importLibrary`,
+`Importer.importPhotos`): folders from the file system only (name, type, size, dates), libraries from their database
+or PhotoKit; no picture is opened, so Lightroom matching and the catalog overview are there in seconds. **Prepare**
+(`API.prepare`, Duplicates tab, also before Find when asked) opens each photo not prepared yet once: details and
+fingerprints (folders: `Media.read`; libraries: hashes from the original or a rendering). `Importer.prepared`: a folder
+photo whose `v` is the current details version (set also when the file can't be decoded: not tried again), a library
+photo with a hash or `v`. A file changed since it was listed is listed again (to prepare again). Data of 2.x counts as
+prepared. Name, size and type signals work on listed photos; the others need Prepare.
 
 ## Machines
 

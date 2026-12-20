@@ -56,6 +56,9 @@ form dl { align-items: center; }
 .tabs { display: flex; gap: 4px; margin-top: 14px; border-bottom: 1px solid var(--ln); }
 .tabs a { padding: 6px 14px; color: var(--mu); border-bottom: 2px solid transparent; margin-bottom: -1px; }
 .tabs a.on { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; } .tabs a:hover { text-decoration: none; color: var(--ink); }
+.steps { display: flex; gap: 10px; align-items: center; margin: 14px 0 4px; } .steps span { color: var(--mu); }
+.steps a { padding: 5px 12px; border-radius: 99px; border: 1px solid var(--ln); color: var(--mu); } .steps a b { color: inherit; margin-right: 4px; }
+.steps a.on { background: var(--accent); border-color: var(--accent); color: #fff; } .steps a:hover { text-decoration: none; color: var(--ink); } .steps a.on:hover { color: #fff; }
 .prog { height: 8px; border-radius: 4px; background: var(--ln); overflow: hidden; margin: 6px 0; } .prog i { display: block; height: 100%; background: var(--accent); }
 .prog.ind i { width: 30% !important; animation: slide 1.6s ease-in-out infinite; }
 @keyframes slide { 0% { margin-left: -30%; } 100% { margin-left: 100%; } }

@@ -83,6 +83,7 @@ final class API: @unchecked Sendable {
     struct SourceView: Encodable {
         var source: Source; var place: String; var here: Bool; var onThisMac: Bool
         var photos: Int; var hashed: Int; var videos: Int
+        var prepared: Int               // ready for Find duplicates (details read, fingerprints made)
         var lightroom: [String: Int]    // folder: catalog name → photos it lists inside the folder (known before importing)
         var inLightroom: Int            // folder: its photos a catalog lists
     }
@@ -96,7 +97,7 @@ final class API: @unchecked Sendable {
             return SourceView(source: s, place: Place.label(s, nil), here: Place.sourceHere(s),
                               onThisMac: s.machine == Machine.name && (s.kind != .photos || s.user == Machine.user),
                               photos: m.count, hashed: m.values.filter { $0.hash != nil }.count, videos: m.values.filter { $0.video == true }.count,
-                              lightroom: inside, inLightroom: s.kind == .folder ? m.keys.filter { lr[Catalog.id(s.id, $0)] != nil }.count : 0)
+                              prepared: m.values.filter { Importer.prepared(s, $0) }.count, lightroom: inside, inLightroom: s.kind == .folder ? m.keys.filter { lr[Catalog.id(s.id, $0)] != nil }.count : 0)
         }.sorted { ($0.onThisMac ? 0 : 1, $0.source.name) < ($1.onThisMac ? 0 : 1, $1.source.name) }
     }
 
@@ -215,23 +216,13 @@ final class API: @unchecked Sendable {
         case ("GET", "lightroom"): return try JSON.string(lightroomView())
         case ("POST", "lightroom-move"): return try lightroomMove(body)
         case ("POST", "import"):
-            guard let sid = body["source"] as? String, let s = cat.sources[sid] else { throw AppError("Unknown source.") }
-            let download = body["download"] as? Bool ?? false
-            return try start(s.kind == .lightroom ? "Reading \(s.name)" : "Importing \(s.name)", commit: { "\(s.kind == .lightroom ? "Read" : "Import") \(s.name): \($0)" }) { [cat] job in
-                var text: String
-                switch s.kind {
-                case .folder: text = try Importer.importFolder(s, cat: cat, task: job).text
-                case .lightroom: text = try Lightroom.read(s, cat: cat, task: job)
-                case .library: text = try Library.importLibrary(s, cat: cat, task: job).text
-                case .photos: text = try Importer.importPhotos(s, cat: cat, task: job, download: download).text
-                }
-                if s.kind == .folder, !job.isCancelled {
-                    let n = cat.adoptLightroomDecisions()
-                    if n > 0 { try cat.saveDecisions(); text += "; \(n) earlier Lightroom decisions moved to its photos" }
-                }
-                if !job.isCancelled { try cat.updateSource(sid) { $0.imported = isoNow() } }
-                return text
+            guard let sid = body["source"] as? String, cat.sources[sid] != nil else { throw AppError("Unknown source.") }
+            return try startImport(sid)
+        case ("POST", "prepare"):
+            return try start("Preparing for duplicates", commit: { "Prepare for duplicates: \($0)" }) { [self] job in
+                try prepare(job, only: body["source"] as? String, download: body["download"] as? Bool ?? false)
             }
+        case ("GET", "readiness"): return try json(readiness())
         case ("POST", "remove"):
             guard !busy else { throw AppError("Wait until the running task ends.") }
             guard let sid = body["source"] as? String, let s = cat.sources[sid] else { throw AppError("Unknown source.") }
@@ -250,10 +241,13 @@ final class API: @unchecked Sendable {
         case ("POST", "find"):
             let sigs = (body["signals"] as? [String] ?? ["phash"]).filter { Duplicates.signals.contains($0) }
             guard !sigs.isEmpty else { throw AppError("Choose at least one signal.") }
-            let and = (body["logic"] as? String) == "AND", keep = body["keep_resolved"] as? Bool ?? true
-            return try start("Finding duplicates", commit: { "Find duplicates (\(sigs.joined(separator: and ? " AND " : " OR "))): \($0)" }) { [cat] job in
+            let and = (body["logic"] as? String) == "AND", keep = body["keep_resolved"] as? Bool ?? true, first = body["prepare"] as? Bool ?? false
+            return try start(first ? "Preparing and finding duplicates" : "Finding duplicates", commit: { "Find duplicates (\(sigs.joined(separator: and ? " AND " : " OR "))): \($0)" }) { [self] job in
+                var pre = ""
+                if first { pre = try prepare(job, only: nil, download: false) + "; "; if job.isCancelled { return pre + "find not run" } }
+                job.detail = "Comparing…"
                 let (g, p) = try Duplicates.find(cat, signals: sigs, and: and, keepResolved: keep, job: job)
-                return "\(g) groups, \(p) photos"
+                return pre + "\(g) groups, \(p) photos"
             }
         case ("GET", "groups"): return try JSON.string(groupsView())
         case ("GET", "group"):
@@ -390,6 +384,66 @@ final class API: @unchecked Sendable {
     }
 
     /// `path`: a folder given by the page (a Lightroom catalog's folder that is in no source), else chosen.
+    /// Lists a folder or Photos library (fast: no picture is opened), or reads a Lightroom catalog.
+    func startImport(_ sid: String) throws -> String {
+        guard let s = cat.sources[sid] else { throw AppError("Unknown source.") }
+        let verb = s.kind == .lightroom ? "Read" : "List"
+        return try start("\(verb == "Read" ? "Reading" : "Listing") \(s.name)", commit: { "\(verb) \(s.name): \($0)" }) { [cat] job in
+            var text: String
+            switch s.kind {
+            case .folder: text = try Importer.listFolder(s, cat: cat, task: job).text
+            case .lightroom: text = try Lightroom.read(s, cat: cat, task: job)
+            case .library: text = try Library.importLibrary(s, cat: cat, task: job).text
+            case .photos: text = try Importer.importPhotos(s, cat: cat, task: job).text
+            }
+            if s.kind != .lightroom, !job.isCancelled {
+                let n = cat.adoptLightroomDecisions()
+                if n > 0 { try cat.saveDecisions(); text += "; \(n) earlier Lightroom decisions moved to its photos" }
+            }
+            if !job.isCancelled { try cat.updateSource(sid) { $0.imported = isoNow() } }
+            return text
+        }
+    }
+
+    /// Prepares for Find duplicates the photos not prepared yet that this Mac can reach (all sources, or one):
+    /// details read and fingerprints made. Stops and continues where it stopped.
+    @discardableResult
+    func prepare(_ job: Job, only: String?, download: Bool) throws -> String {
+        let list = cat.sources.values.filter { $0.kind != .lightroom && (only == nil || $0.id == only) && Place.sourceHere($0) }.sorted { $0.name < $1.name }
+        var done = 0, failed = 0, names: [String] = []
+        for s in list where !job.isCancelled {
+            let n = (cat.photos[s.id] ?? [:]).values.filter { !Importer.prepared(s, $0) }.count
+            guard n > 0 else { continue }
+            job.say("\(s.name): \(n) photos to prepare")
+            job.detail = s.name
+            let r: ImportResult
+            switch s.kind {
+            case .folder: r = Importer.prepareFolder(s, cat: cat, task: job)
+            case .library: r = try Library.prepareLibrary(s, cat: cat, task: job)
+            case .photos: r = try Importer.preparePhotos(s, cat: cat, task: job, download: download)
+            case .lightroom: continue
+            }
+            done += n - (job.isCancelled ? (cat.photos[s.id] ?? [:]).values.filter { !Importer.prepared(s, $0) }.count : 0)
+            failed += r.failed; names.append(s.name)
+        }
+        return done == 0 ? "nothing to prepare" : "\(done) photos prepared (\(names.joined(separator: ", ")))" + (failed > 0 ? ", \(failed) compared by their details only" : "")
+    }
+
+    /// How many photos are ready for Find duplicates, and how many can be prepared here.
+    func readiness() -> [String: Any] {
+        cat.lock.lock(); defer { cat.lock.unlock() }
+        var total = 0, ready = 0, here = 0, away = 0
+        for (sid, m) in cat.photos {
+            guard let s = cat.sources[sid], s.kind != .lightroom else { continue }
+            let canHere = Place.sourceHere(s)
+            for p in m.values {
+                total += 1
+                if Importer.prepared(s, p) { ready += 1 } else if canHere { here += 1 } else { away += 1 }
+            }
+        }
+        return ["photos": total, "prepared": ready, "here": here, "elsewhere": away]
+    }
+
     func addSource(_ kind: String, path: String? = nil) throws -> String {
         var s = Source(id: "S" + String(UUID().uuidString.prefix(8)).lowercased(), kind: .folder, path: "", name: "", machine: Machine.name,
                        user: Machine.user, added: isoNow())
@@ -420,6 +474,7 @@ final class API: @unchecked Sendable {
         }
         try cat.addSource(s)
         git.commit("Add \(s.name) (\(Place.label(s, nil)))")
+        if Place.sourceHere(s) { _ = try? startImport(s.id) }     // listed (or read) at once: fast
         onChange()
         return try JSON.string(s)
     }
