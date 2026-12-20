@@ -215,6 +215,9 @@ final class API: @unchecked Sendable {
             git.commit("Remove \(s.name) from the catalog")
             onChange()
             return #"{"ok":true}"#
+        case ("POST", "relocate"):
+            guard let sid = body["source"] as? String else { throw AppError("Unknown source.") }
+            return try relocate(sid)
         case ("POST", "rename-source"):
             guard let sid = body["source"] as? String, let name = (body["name"] as? String)?.trimmingCharacters(in: .whitespaces), !name.isEmpty else { throw AppError("No name.") }
             try cat.updateSource(sid) { $0.name = name }
@@ -377,6 +380,39 @@ final class API: @unchecked Sendable {
         git.commit("Add \(s.name) (\(Place.label(s, nil)))")
         onChange()
         return try JSON.string(s)
+    }
+
+    /// A folder or Photos library that was moved: point its source at the new place, without importing it again.
+    /// Refused unless the photos are found there (a sample of them).
+    func relocate(_ sid: String) throws -> String {
+        guard !busy else { throw AppError("Wait until the running task ends.") }
+        guard let s = cat.sources[sid], s.kind == .folder || s.kind == .library else { throw AppError("Only a folder or a Photos library can be moved.") }
+        let lib = s.kind == .library
+        guard let u = choose(lib ? "Choose where the Photos library \(s.name) is now" : "Choose the folder where the photos of \(s.name) are now", "Choose", !lib, lib ? ["photoslibrary"] : [], false)
+        else { return #"{"cancelled":true}"# }
+        let path = u.standardizedFileURL.path
+        guard path != s.path else { throw AppError("\(s.name) is already there.") }
+        if let other = cat.sources.values.first(where: { $0.id != sid && $0.kind == s.kind && $0.path == path && $0.machine == Place.machine(for: path) }) {
+            throw AppError("\(path) is already the source \(other.name).")
+        }
+        // the photos must be there: check a sample (library photos only in iCloud have no file and are skipped)
+        var moved = s; moved.path = path; moved.machine = Place.machine(for: path)
+        let ps = Array((cat.photos[sid] ?? [:]).values)
+        let sample = ps.count <= 300 ? ps : (0..<300).map { ps[$0 * ps.count / 300] }
+        let files = sample.compactMap { Place.file(moved, $0) }
+        let found = files.filter { FileManager.default.fileExists(atPath: $0) }.count
+        if !files.isEmpty && found == 0 { throw AppError("None of the photos of \(s.name) are in \(path). Choose the folder that took its place.") }
+        // a name made from the old place follows it
+        func auto(_ p: String) -> String {
+            let n = lib ? ((p as NSString).lastPathComponent as NSString).deletingPathExtension : (p as NSString).lastPathComponent
+            return Place.volume(p).map { "\(n) (\($0))" } ?? n
+        }
+        let name = s.name == auto(s.path) ? auto(path) : s.name
+        try cat.relocateSource(sid, to: path, machine: moved.machine, name: name)
+        git.commit("Move \(s.name) to \(path) (\(Place.label(moved, nil)))")
+        onChange()
+        let missing = files.count - found
+        return try json(["name": name, "checked": files.count, "missing": missing])
     }
 
     func clean(_ body: [String: Any]) throws -> String {

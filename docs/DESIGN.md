@@ -47,6 +47,9 @@ same file. A source's `machine` is the name of the Mac it was added on, or none 
 drive (`/Volumes/NAME/…`). `Place.here`: a photo can be shown and acted on when it is on this Mac (and, for a
 Photos library, this account) or on a connected drive, and its file exists. Discards elsewhere are listed, never
 forgotten. Renaming this Mac renames its sources' `machine`; a Mac that takes another Mac's name takes its sources.
+**Moved…** (`API.relocate`) points a folder or Photos library source at its new place (another folder, drive or Mac):
+only `path`, `machine` and a name made from the old place change; photo keys are relative to the source, so ids,
+hashes, decisions and groups stay. Refused when none of a sample of up to 300 of its photos is found there.
 
 ## Duplicates
 

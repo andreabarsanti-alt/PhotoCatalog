@@ -123,6 +123,7 @@ function sourcesPage() {
       <td class="sub">${when(s.imported)}</td>
       <td class="r"><div class="btns" style="justify-content:flex-end">
         ${v.here ? `<button class="${s.imported ? "" : "primary"}" ${S.busy ? "disabled" : ""} onclick="actions.importSource('${s.id}', '${s.kind}')">${s.imported ? "Import again" : "Import"}</button>` : ""}
+        ${s.kind === "folder" || s.kind === "library" ? `<button ${S.busy ? "disabled" : ""} title="The ${s.kind === "folder" ? "folder" : "library"} was moved or copied elsewhere: point the source there, keeping its photos, decisions and groups, without importing it again" onclick="actions.relocate('${s.id}')">Moved…</button>` : ""}
         <button onclick="actions.rename('${s.id}', ${esc(JSON.stringify(s.name))})">Rename</button>
         <button class="danger" onclick="actions.remove('${s.id}', ${esc(JSON.stringify(s.name))})">Remove</button></div></td></tr>`;
   }).join("");
@@ -138,6 +139,7 @@ function sourcesPage() {
     <p class="sub">Every source belongs to the Mac it was added on, or to an external drive when it is on one (/Volumes/…); a drive can be read from any Mac it is connected to.
     Sources of other Macs come with Sync and are shown, compared and decided on everywhere, but only their own Mac imports them or does something with their files.
     Importing again reads only new and changed files, and is safe to stop and continue.
+    <b>Moved…</b> points a folder or library that was moved (to another folder, drive or Mac) at its new place, keeping its photos, hashes, decisions and groups, without importing it again.
     <b>Photos library</b> reads a .photoslibrary anywhere (on a drive too) without Photos: its database and originals, never changed.
     <b>System Photos library</b> goes through Photos (this account's library, photos in iCloud included).
     Photos from a 1.x catalog keep the hashes 1.x computed: importing their source again only checks them.</p>`;
@@ -486,6 +488,12 @@ window.actions = {
   importSource: (id, kind) => act(() => post("import", { source: id })),
   import1x: () => act(() => post("import-1x")),
   remove: (id, name) => { if (confirm(`Remove ${name} from the catalog?\n\nIts photos, decisions and group places are forgotten by the catalog. The photos themselves are not touched.`)) act(() => post("remove", { source: id })); },
+  relocate: id => act(async () => {
+    const r = await post("relocate", { source: id });
+    if (r.cancelled) return r;
+    if (r.missing) alert(`${num(r.missing)} of the ${num(r.checked)} photos checked are not in the new place. Import ${r.name} again to update the catalog.`);
+    return r;
+  }, r => r?.cancelled ? "" : `${r.name} now points to its new place; nothing was imported again.`),
   rename: (id, name) => { const n = prompt("Name of the source", name); if (n) act(() => post("rename-source", { source: id, name: n })); },
   find: () => act(() => post("find", { signals: FIND.signals, logic: FIND.logic, keep_resolved: FIND.keep })),
   open: async id => {

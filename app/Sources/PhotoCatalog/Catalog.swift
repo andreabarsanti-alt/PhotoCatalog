@@ -271,6 +271,16 @@ final class Catalog: @unchecked Sendable {
         try saveSources()
     }
 
+    /// The source's folder or library is now at `path` (moved or copied elsewhere): its photos, decisions and groups
+    /// stay as they are (a photo's key is relative to the source), only where they are changes.
+    func relocateSource(_ id: String, to path: String, machine: String?, name: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        guard sources[id] != nil else { return }
+        sources[id]!.path = path; sources[id]!.machine = machine; sources[id]!.name = name
+        twinCache = nil
+        try saveSources()
+    }
+
     /// Removes a source and everything about its photos (the photos themselves are never touched).
     func removeSource(_ id: String) throws {
         lock.lock(); defer { lock.unlock() }
