@@ -422,7 +422,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
 }
 
 /// Headless use (data folder from the app's settings, or `--data <folder>`):
-///   --api /api/...     what the page receives (add --post '<json>' to send a POST); long tasks run to the end
+///   --api /api/...     what the page receives, on the catalog in --data <folder> (required) (add --post '<json>' to send a POST); long tasks run to the end
 ///   --hash <file>      the perceptual hashes of a picture (test aid)
 func runCLI() -> Never {
     let args = CommandLine.arguments
@@ -431,7 +431,8 @@ func runCLI() -> Never {
         guard let p = Media.read(path: f, key: f) else { print("unreadable"); exit(1) }
         print(try! JSON.string(p, pretty: true)); exit(0)
     }
-    let root = opt("--data") ?? UserDefaults.standard.string(forKey: AppDelegate.dataRootKey) ?? AppDelegate.defaultData.path
+    // a test aid: never on the catalog in use by accident (a --data that did not arrive whole once cleared real decisions)
+    guard let root = opt("--data") else { FileHandle.standardError.write(Data("--api needs --data <folder>\n".utf8)); exit(2) }
     let api = API(root: URL(fileURLWithPath: (root as NSString).expandingTildeInPath))
     // --choose <path>: what a folder/file picker would return (test aid)
     if let c = opt("--choose") { api.choose = { _, _, _, _, _ in URL(fileURLWithPath: c) } }

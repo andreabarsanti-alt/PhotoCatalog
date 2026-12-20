@@ -9,13 +9,13 @@
 | `main.swift` | window, menus, data folder, this Mac's name, `photo://preview/<id>` previews, command line (`--api`, `--hash`) |
 | `API.swift` | requests from the page (`window.webkit.messageHandlers.api`); one background job at a time, committed when it ends |
 | `Catalog.swift` | the catalog in memory and its files; `Place`: where a photo is and whether this Mac can reach it |
-| `Import.swift` | folders (ImageIO), Lightroom catalogs (SQLite, read from a cached copy, never opened in place), the system Photos library (PhotoKit) |
+| `Import.swift` | folders (ImageIO), the system Photos library (PhotoKit) |
+| `Lightroom.swift` | Lightroom catalogs as an index of the folders (SQLite, read from a cached copy, never opened in place); writing: backup, marking discards, folders moved |
 | `Library.swift` | a Photos library at a path (`.photoslibrary`, on a drive too): its database (a copy) and originals, without Photos |
-| `Legacy.swift` | importing a 1.x catalog (`PhotoCatalog.db`): sources, photos with their 1.x hashes, decisions |
 | `Media.swift` | metadata, perceptual hashes, previews |
 | `Duplicates.swift` | grouping, scores, keep/discard rules, flows and sequences; `Fields`: the details shown and tested by rules |
 | `Formula.swift` | formula rules: a JavaScript expression (JavaScriptCore) per photo; fields read through a proxy, so a photo lacking a field the formula uses stays undecided |
-| `Actions.swift` | moving discards (never a file another source keeps), Photos album, Lightroom collection/keyword, export |
+| `Actions.swift` | moving discards (never a file another folder source keeps; marked first in the Lightroom catalogs that list them), Photos album, export |
 | `Coverage.swift` | catalog hygiene: folder photos in no catalog or library, pictures in several; Add to Photos |
 | `Git.swift`, `Update.swift`, `System.swift` | as in RunLog (sync, releases, helpers); `Machine` = this Mac's name |
 
@@ -29,7 +29,7 @@ repository (a setting: **Data Repository…**). All text, one record per line, s
 | File | Record |
 |---|---|
 | `sources.jsonl` | `id`, `kind` (folder / lightroom / library / photos), `path`, `name`, `machine` (none for an external drive), `user`, `added`, `imported`, `photos` |
-| `photos/<source>.jsonl` | one photo: `key` (path relative to the folder, absolute path for Lightroom, UUID in a library, Photos identifier) and its details (`file`: the original inside a library); `hash` (256-bit pHash), `hash8` (64-bit); `size` + `mtime` to notice changes; `sent`: added to Photos by PhotoCatalog (counts as catalogued). Records of one file in several sources (a folder and a Lightroom catalog) are found by `Place.fileKey` (`Catalog.twins`) |
+| `photos/<source>.jsonl` | one photo: `key` (path relative to the folder, absolute path for Lightroom, UUID in a library, Photos identifier) and its details (`file`: the original inside a library); `hash` (256-bit pHash), `hash8` (64-bit); `size` + `mtime` to notice changes; `sent`: added to Photos by PhotoCatalog (counts as catalogued). Records of one file in several folder sources (folders inside one another) are found by `Place.fileKey` (`Catalog.twins`); a Lightroom catalog's records are its index (see below) |
 | `photos/*.jsonl` `v` | details version (`Media.detailsVersion`): files read by an older version (or 1.x) get their details read again on import, hashes kept; folder `added` is the file's creation date (when it arrived) |
 | `decisions.jsonl` | `id` (`<source>/<key>`), `action` (keep / discard), `at`, `done` (what was done with a discard), `by` ("rule" when a rule made it; none: by hand) |
 | `presets.jsonl` | Review flows: `name`, `at`, `steps` (`action`, `field`, `op`, `value`, `negate`), `signals`, `video`, `here`, `replace`, `finish`; a sequence has `presets` (names, run in order) instead of steps; `deleted` marks a deleted one, so a Sync does not bring it back |
@@ -79,13 +79,29 @@ keywords, description); the capture time in the photo's own time zone. A photo a
 original (name and size) keeps its hashes: originals do not change in Photos. Discards go to an album through
 PhotoKit (identifier `<UUID>/L0/001`), so the library must be the System Photo Library at that moment.
 
-## 1.x catalogs
+## Lightroom catalogs (`lightroom`)
 
-**Import 1.x catalog (.db)…** copies the `.db` and reads it: each 1.x source becomes a source here (MacPhotos →
-`library`), or matches one already here (kind and path); photos keep their 1.x details and hashes (no `hash8`: 1.x
-did not compute it, so "nearly the same picture" only finds photos read by version 2); decisions come too; 1.x
-groups do not (Find duplicates again). Photos from 1.x have no `mtime`: the next import of a folder keeps them when
-the file's size is the same (and records the date); a library keeps them when the original's name and size match.
+Since 3.0 a catalog is an index, not a source of photos: **Read** takes from the .lrcat (a cached copy; the drives
+are not needed) each file's absolute path and what Lightroom knows (rating, pick, label, keywords, develop
+adjustments, white balance, grayscale, camera details), plus its root folders (`Source.roots`). Its entries
+(`photos/<catalog>.jsonl`, no hashes) are never grouped or decided on. `Catalog.lightroom` matches them to folder
+photos by `Place.fileKey`; `Catalog.photo` gives a folder photo the catalogs' details (`withLightroom`: the file's
+own details first; the highest rating, picked if one picked it, edited if one edited it, every keyword, the first
+label) and `lightroom` (the catalogs' names: field "In Lightroom", rule `prefer_in_lightroom`).
+
+Writing, only when asked, with Lightroom closed (`pgrep` and the `.lock` file) and after the user chose to back up
+(`Lightroom.backup`: a copy in `PhotoCatalog Backups` next to the catalog) or said they have a backup:
+- Clean of a folder: the discards a catalog lists are put in a collection (or keyword) there first, then moved;
+  the entries get `marked`, so they are not listed as "in no folder". A catalog this Mac can't reach: those stay.
+- Moved… of a folder: `Lightroom.moveFolder` repoints the root folders at or inside the old place
+  (`AgLibraryRootFolder.absolutePath`), or gives the folders inside a root a new root folder at the new place
+  (`AgLibraryFolder.rootFolder`, `pathFromRoot`), as Lightroom's Find Missing Folder does; then the catalog is read.
+Rows are written with only the columns the catalog's version has (`Lightroom.insert`; version 13 has no
+`id_global` in collections), dates as Lightroom writes them (seconds since 2001).
+
+2.x data: when 3.0 opens it (`Catalog.migrateLightroom`, also after a Sync) the entries lose their hashes, groups
+lose them, and decisions on them go to the folder photos that are their files (`adoptLightroomDecisions`, again
+after every import). A 2.x Mac must not Sync with it: update every Mac.
 
 ## System Photos library (`photos`)
 

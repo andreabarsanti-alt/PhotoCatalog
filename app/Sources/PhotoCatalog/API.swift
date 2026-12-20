@@ -19,6 +19,14 @@ final class API: @unchecked Sendable {
     init(root: URL) {
         self.root = root
         cat = Catalog(root: root)
+        migrate()
+    }
+
+    /// Data written by 2.x (here, or brought by a Sync): Lightroom catalogs become an index of the folders.
+    func migrate() {
+        guard cat.migrateLightroom() else { return }
+        _ = try? cat.normalize()
+        git.commit("PhotoCatalog 3.0: Lightroom catalogs list the folders' photos")
     }
 
     // MARK: jobs
@@ -94,7 +102,13 @@ final class API: @unchecked Sendable {
 
     /// The Lightroom catalogs and Photos libraries these photos are in.
     func catalogCount(_ ids: [String]) -> Int {
-        Set(ids.compactMap { id in cat.sources[Catalog.split(id).0].flatMap { $0.kind == .folder ? nil : $0.id } }).count
+        let lr = cat.lightroom.folder
+        var c = Set<String>()
+        for id in ids {
+            if let s = cat.sources[Catalog.split(id).0], s.kind != .folder { c.insert(s.id) }
+            for e in lr[id] ?? [] { c.insert(Catalog.split(e).0) }
+        }
+        return c.count
     }
 
     func groupsView() -> [GroupRow] {
@@ -129,7 +143,11 @@ final class API: @unchecked Sendable {
                     // a folder discard Clean leaves in place: the source that keeps the same file
                     "held": (s.kind == .folder && cat.decisions[id]?.action == "discard" ? Actions.keptElsewhere(cat, id, twins) : nil) as Any,
                     // the other sources that hold this very file
-                    "same": (twins[id] ?? []).compactMap { cat.photo($0).map { "\(KindName.of($0.0.kind)) “\($0.0.name)”" } }]
+                    "same": (twins[id] ?? []).compactMap { cat.photo($0).map { "\(KindName.of($0.0.kind)) “\($0.0.name)”" } },
+                    // what each Lightroom catalog listing it says
+                    "lightroom": cat.lightroomEntries(id).map { l, e -> [String: Any] in
+                        ["catalog": l.name, "rating": e.rating as Any, "pick": e.pick as Any, "color": e.color as Any,
+                         "keywords": e.keywords as Any, "edited": e.edited as Any] }]
         }
         let alive = g.photos.filter { cat.decisions[$0]?.action != "discard" }
         return ["id": g.id, "signals": g.signals, "photos": photos, "left": Duplicates.files(alive, twins), "catalogs": catalogCount(alive),
@@ -145,7 +163,7 @@ final class API: @unchecked Sendable {
             if x.action == "discard", x.done == nil, !grouped.contains(x.id) { outside += 1 }
         }
         return ["keep": k, "discard": d, "discard_bytes": db, "discard_outside": outside, "groups": cat.groups.count,
-                "photos": cat.photos.values.reduce(0) { $0 + $1.count }, "sources": cat.sources.count]
+                "photos": cat.photos.filter { cat.sources[$0.key]?.kind != .lightroom }.values.reduce(0) { $0 + $1.count }, "sources": cat.sources.count]
     }
 
     func coverage() -> Coverage.Report {
@@ -183,30 +201,30 @@ final class API: @unchecked Sendable {
             flush()
             let msg = try git.sync()
             cat.reload()
+            migrate()
             if (try? cat.normalize()) == true, git.commit("Tidy after Sync") { _ = try? git.run("push", "-q") }
             onChange()
             return try json(["message": msg])
-        case ("POST", "add"): return try addSource(body["kind"] as? String ?? "")
+        case ("POST", "add"): return try addSource(body["kind"] as? String ?? "", path: body["path"] as? String)
+        case ("GET", "lightroom"): return try JSON.string(lightroomView())
+        case ("POST", "lightroom-move"): return try lightroomMove(body)
         case ("POST", "import"):
             guard let sid = body["source"] as? String, let s = cat.sources[sid] else { throw AppError("Unknown source.") }
             let download = body["download"] as? Bool ?? false
-            return try start("Importing \(s.name)", commit: { "Import \(s.name): \($0)" }) { [cat] job in
-                let r: ImportResult
+            return try start(s.kind == .lightroom ? "Reading \(s.name)" : "Importing \(s.name)", commit: { "\(s.kind == .lightroom ? "Read" : "Import") \(s.name): \($0)" }) { [cat] job in
+                var text: String
                 switch s.kind {
-                case .folder: r = try Importer.importFolder(s, cat: cat, task: job)
-                case .lightroom: r = try Importer.importLightroom(s, cat: cat, task: job)
-                case .library: r = try Library.importLibrary(s, cat: cat, task: job)
-                case .photos: r = try Importer.importPhotos(s, cat: cat, task: job, download: download)
+                case .folder: text = try Importer.importFolder(s, cat: cat, task: job).text
+                case .lightroom: text = try Lightroom.read(s, cat: cat, task: job)
+                case .library: text = try Library.importLibrary(s, cat: cat, task: job).text
+                case .photos: text = try Importer.importPhotos(s, cat: cat, task: job, download: download).text
+                }
+                if s.kind == .folder, !job.isCancelled {
+                    let n = cat.adoptLightroomDecisions()
+                    if n > 0 { try cat.saveDecisions(); text += "; \(n) earlier Lightroom decisions moved to its photos" }
                 }
                 if !job.isCancelled { try cat.updateSource(sid) { $0.imported = isoNow() } }
-                return r.text
-            }
-        case ("POST", "import-1x"):
-            guard !busy else { throw AppError("Wait until the running task ends.") }
-            guard let u = choose("Choose a PhotoCatalog 1.x catalog (PhotoCatalog.db)", "Import", false, ["db", "sqlite"], false) else { return #"{"cancelled":true}"# }
-            let path = u.standardizedFileURL.path
-            return try start("Importing the 1.x catalog \(u.lastPathComponent)", commit: { "Import the 1.x catalog \(path): \($0)" }) { [cat] job in
-                try Legacy.importCatalog(path, into: cat, task: job)
+                return text
             }
         case ("POST", "remove"):
             guard !busy else { throw AppError("Wait until the running task ends.") }
@@ -350,12 +368,15 @@ final class API: @unchecked Sendable {
         }
     }
 
-    func addSource(_ kind: String) throws -> String {
+    /// `path`: a folder given by the page (a Lightroom catalog's folder that is in no source), else chosen.
+    func addSource(_ kind: String, path: String? = nil) throws -> String {
         var s = Source(id: "S" + String(UUID().uuidString.prefix(8)).lowercased(), kind: .folder, path: "", name: "", machine: Machine.name,
                        user: Machine.user, added: isoNow())
         switch kind {
         case "folder":
-            guard let u = choose("Choose a folder with photos", "Add", true, [], false) else { return #"{"cancelled":true}"# }
+            var isDir: ObjCBool = false
+            if let path, !(FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue) { throw AppError("\(path) is not on this Mac now.") }
+            guard let u = path.map({ URL(fileURLWithPath: $0) }) ?? choose("Choose a folder with photos", "Add", true, [], false) else { return #"{"cancelled":true}"# }
             s.path = u.standardizedFileURL.path; s.name = u.lastPathComponent
             if let v = Place.volume(s.path) { s.machine = nil; s.name += " (\(v))" }
         case "lightroom":
@@ -408,11 +429,49 @@ final class API: @unchecked Sendable {
             return Place.volume(p).map { "\(n) (\($0))" } ?? n
         }
         let name = s.name == auto(s.path) ? auto(path) : s.name
+        let catalogs = s.kind == .folder ? Lightroom.entriesInside(cat, folder: s) : []
         try cat.relocateSource(sid, to: path, machine: moved.machine, name: name)
         git.commit("Move \(s.name) to \(path) (\(Place.label(moved, nil)))")
         onChange()
         let missing = files.count - found
-        return try json(["name": name, "checked": files.count, "missing": missing])
+        return try json(["name": name, "checked": files.count, "missing": missing, "old": s.path, "new": path,
+                         "lightroom": catalogs.map { ["source": $0.0.id, "name": $0.0.name, "photos": $0.1, "here": Place.sourceHere($0.0)] as [String: Any] }])
+    }
+
+    /// After a folder moved (`old` → the folder source's path now): the Lightroom catalogs that list it point to the
+    /// new place too (backed up first when asked), then are read again.
+    func lightroomMove(_ body: [String: Any]) throws -> String {
+        guard let sid = body["source"] as? String, let f = cat.sources[sid], f.kind == .folder, let old = body["old"] as? String else { throw AppError("Unknown folder.") }
+        let ids = body["catalogs"] as? [String] ?? [], backup = body["backup"] as? Bool ?? true
+        let ls = ids.compactMap { cat.sources[$0] }.filter { $0.kind == .lightroom }
+        guard !ls.isEmpty else { throw AppError("No Lightroom catalog chosen.") }
+        for l in ls { guard Place.sourceHere(l) else { throw AppError("\(l.name) is on \(Place.label(l, nil)): do this where it is.") }; try Lightroom.checkClosed(l.path) }
+        let new = f.path
+        return try start("Updating Lightroom catalogs", commit: { "\(f.name) moved: Lightroom catalogs updated: \($0)" }) { [cat] job in
+            var out: [String] = []
+            for l in ls {
+                _ = try Lightroom.prepare(l.path, backup: backup, job: job)
+                let n = try Lightroom.moveFolder(l.path, from: old, to: new)
+                job.say("\(l.name): \(n) folders now point to \(new)")
+                try cat.moveLightroomEntries(l.id, from: old, to: new)
+                job.say(try Lightroom.read(l, cat: cat, task: job))
+                try cat.updateSource(l.id) { $0.imported = isoNow() }
+                out.append("\(l.name) (\(n) folders)")
+            }
+            return out.joined(separator: ", ")
+        }
+    }
+
+    struct CatalogView: Encodable { var source: Source; var place: String; var here: Bool; var photos: Int
+        var inFolders: Int; var marked: Int; var missing: [Lightroom.Missing] }
+
+    func lightroomView() -> [CatalogView] {
+        cat.lock.lock(); defer { cat.lock.unlock() }
+        return cat.sources.values.filter { $0.kind == .lightroom }.sorted { $0.name < $1.name }.map { l in
+            let m = Lightroom.missing(cat, l)
+            return CatalogView(source: l, place: Place.label(l, nil), here: Place.sourceHere(l), photos: cat.photos[l.id]?.count ?? 0,
+                               inFolders: m.inFolders, marked: m.marked, missing: m.missing)
+        }
     }
 
     func clean(_ body: [String: Any]) throws -> String {
@@ -422,14 +481,16 @@ final class API: @unchecked Sendable {
         case .folder:
             guard let dest = choose("Choose where to move the discarded photos of \(s.name) (by date: YYYY/MM/DD)", "Move Here", true, [], true) else { return #"{"cancelled":true}"# }
             if dest.standardizedFileURL.path.hasPrefix(s.path + "/") || dest.standardizedFileURL.path == s.path { throw AppError("Choose a folder outside \(s.path).") }
-            return try start("Moving discards of \(s.name)", commit: { "Clean \(s.name): \($0)" }) { [cat] job in try Actions.moveFolderDiscards(cat, source: sid, to: dest, job: job) }
+            let mark = name.isEmpty ? nil : Actions.Mark(name: name, keyword: (body["mode"] as? String) == "keyword", backup: body["backup"] as? Bool ?? true)
+            return try start("Moving discards of \(s.name)", commit: { "Clean \(s.name): \($0)" }) { [cat] job in try Actions.moveFolderDiscards(cat, source: sid, to: dest, mark: mark, job: job) }
         case .photos, .library:
             let album = name.isEmpty ? "PhotoCatalog Discards" : name
             return try start("Adding discards to “\(album)”", commit: { "Clean \(s.name): \($0)" }) { [cat] job in try Actions.addToAlbum(cat, source: sid, album: album, job: job) }
         case .lightroom:
             let keyword = (body["mode"] as? String) == "keyword"
             let n = name.isEmpty ? "PhotoCatalog Discards" : name
-            return try start("Marking discards in \(s.name)", commit: { "Clean \(s.name): \($0)" }) { [cat] job in try Actions.markInLightroom(cat, source: sid, name: n, keyword: keyword, job: job) }
+            let backup = body["backup"] as? Bool ?? true
+            return try start("Marking discards in \(s.name)", commit: { "Clean \(s.name): \($0)" }) { [cat] job in try Actions.markInLightroom(cat, source: sid, name: n, keyword: keyword, backup: backup, job: job) }
         }
     }
 

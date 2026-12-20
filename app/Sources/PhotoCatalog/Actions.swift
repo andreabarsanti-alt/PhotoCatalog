@@ -11,10 +11,11 @@ enum Actions {
         var missing: Int                    // supposed to be here but the file is gone
         var done: Int                       // already handled
         var shared: Int                     // folder discards left in place: another source keeps the same file
+        var lightroom: [String: Int]        // folder discards to do here that Lightroom catalogs list: catalog name → how many
     }
 
-    /// A folder discard whose file another source still keeps (a Lightroom catalog that imported it in place, a
-    /// folder around it): moving it would take it away from that source. The source's name, or nil.
+    /// A folder discard whose file another folder source (one around it) still keeps: moving it would take it
+    /// away from that source. The source's name, or nil. (Lightroom catalogs list files, they do not keep them.)
     static func keptElsewhere(_ cat: Catalog, _ id: String, _ twins: [String: [String]]) -> String? {
         for t in twins[id] ?? [] where cat.decisions[t]?.action != "discard" {
             if let (s, _) = cat.photo(t) { return s.name }
@@ -29,10 +30,13 @@ enum Actions {
         let twins = cat.twins
         for d in cat.decisions.values where d.action == "discard" {
             guard let (s, p) = cat.photo(d.id) else { continue }
-            var x = out[s.id] ?? Pending(source: s.id, name: s.name, kind: s.kind.rawValue, place: Place.label(s, nil), here: 0, hereBytes: 0, elsewhere: 0, missing: 0, done: 0, shared: 0)
+            var x = out[s.id] ?? Pending(source: s.id, name: s.name, kind: s.kind.rawValue, place: Place.label(s, nil), here: 0, hereBytes: 0, elsewhere: 0, missing: 0, done: 0, shared: 0, lightroom: [:])
             if d.done != nil { x.done += 1 }
             else if s.kind == .folder, keptElsewhere(cat, d.id, twins) != nil { x.shared += 1 }
-            else if Place.here(s, p) { x.here += 1; x.hereBytes += p.size ?? 0 }
+            else if Place.here(s, p) {
+                x.here += 1; x.hereBytes += p.size ?? 0
+                for (l, _) in cat.lightroomEntries(d.id) { x.lightroom[l.name, default: 0] += 1 }
+            }
             else if Place.onThisMac(s, p) { x.missing += 1 }
             else { x.elsewhere += 1 }
             out[s.id] = x
@@ -64,8 +68,13 @@ enum Actions {
         return u
     }
 
+    /// How folder discards that Lightroom catalogs list are marked there.
+    struct Mark { var name: String; var keyword: Bool; var backup: Bool }
+
     /// Folder discards: moved into `dest` (YYYY/MM/DD), then forgotten by the catalog (they are no longer in the folder).
-    static func moveFolderDiscards(_ cat: Catalog, source sid: String, to dest: URL, job: Job) throws -> String {
+    /// Those that Lightroom catalogs list are first marked in them (`mark`), so Lightroom shows what to remove; a
+    /// discard listed by a catalog this Mac cannot change now stays in place.
+    static func moveFolderDiscards(_ cat: Catalog, source sid: String, to dest: URL, mark: Mark?, job: Job) throws -> String {
         let twins = cat.twins
         var list = discardsHere(cat, sid), shared = 0
         list = list.filter { x in
@@ -73,6 +82,32 @@ enum Actions {
             shared += 1
             if shared <= 200 { job.say("Left in place: \(x.2.key) (\(other) keeps the same file)") }
             return false
+        }
+        // Lightroom first: if a catalog can't be changed, nothing is moved
+        var byCatalog: [String: [(String, String)]] = [:]      // catalog id → (discard id, entry key)
+        for (id, _, _) in list { for e in cat.lightroom.folder[id] ?? [] { let (l, k) = Catalog.split(e); byCatalog[l, default: []].append((id, k)) } }
+        var blocked = Set<String>(), markedText: [String] = []
+        if !byCatalog.isEmpty {
+            guard let mark else { throw AppError("Some of these discards are in Lightroom catalogs: choose how to mark them there.") }
+            for (l, xs) in byCatalog {
+                guard let ls = cat.sources[l] else { continue }
+                if !Place.sourceHere(ls) {
+                    blocked.formUnion(xs.map(\.0))
+                    job.say("Left in place: \(xs.count) photos that \(ls.name) lists (it is on \(Place.label(ls, nil)): do this where it is)")
+                    continue
+                }
+                try Lightroom.checkClosed(ls.path)
+            }
+            for (l, xs) in byCatalog where cat.sources[l].map(Place.sourceHere) == true {
+                let ls = cat.sources[l]!
+                _ = try Lightroom.prepare(ls.path, backup: mark.backup, job: job)
+                let n = try Lightroom.mark(ls.path, paths: xs.map(\.1), name: mark.name, keyword: mark.keyword)
+                let how = (mark.keyword ? "keyword " : "collection ") + mark.name
+                try cat.markLightroom(xs.map { Catalog.id(l, $0.1) }, how)
+                markedText.append("\(n) in \(ls.name)")
+                job.say("Marked \(n) photos with the \(how) in \(ls.name)")
+            }
+            list = list.filter { !blocked.contains($0.0) }
         }
         let fm = FileManager.default
         var moved = Set<String>(), failed = 0
@@ -91,7 +126,9 @@ enum Actions {
         }
         try cat.forget(moved)
         return "Moved \(list.count - failed) photos to \(dest.path)" + (failed > 0 ? "; \(failed) could not be moved" : "")
-            + (shared > 0 ? "; \(shared) left in place because a Lightroom catalog or another folder keeps the same file: keep them here, or discard them there too" : "")
+            + (markedText.isEmpty ? "" : "; marked in Lightroom (\(markedText.joined(separator: ", ")) with the \(mark!.keyword ? "keyword" : "collection") “\(mark!.name)”): remove them there")
+            + (blocked.isEmpty ? "" : "; \(blocked.count) left in place: a Lightroom catalog that lists them is not on this Mac")
+            + (shared > 0 ? "; \(shared) left in place because another folder source keeps the same file: keep them here, or discard them there too" : "")
     }
 
     static func markDone(_ cat: Catalog, _ ids: [String], _ what: String) throws {
@@ -149,62 +186,19 @@ enum Actions {
         return collection
     }
 
-    /// Lightroom discards: a collection or a keyword in the catalog (Lightroom must be closed).
-    static func markInLightroom(_ cat: Catalog, source sid: String, name: String, keyword: Bool, job: Job) throws -> String {
+    /// Discards decided on a Lightroom entry in 2.x whose file is in no folder source: a collection or a keyword
+    /// in the catalog (Lightroom must be closed).
+    static func markInLightroom(_ cat: Catalog, source sid: String, name: String, keyword: Bool, backup: Bool, job: Job) throws -> String {
         guard let s = cat.sources[sid] else { throw AppError("Unknown source.") }
-        if !(try runCommand("/usr/bin/pgrep", ["-x", "Adobe Lightroom Classic"]).output.isEmpty) { throw AppError("Quit Lightroom Classic first: it keeps the catalog open.") }
         let list = discardsHere(cat, sid)
-        let db = try SQLite(s.path, readOnly: false)
-        var ids: [String: Int] = [:]
-        try db.query("""
-            SELECT rf.absolutePath || f.pathFromRoot || lf.baseName || '.' || lf.extension, i.id_local FROM Adobe_images i
-            JOIN AgLibraryFile lf ON i.rootFile = lf.id_local JOIN AgLibraryFolder f ON lf.folder = f.id_local
-            JOIN AgLibraryRootFolder rf ON f.rootFolder = rf.id_local
-            """) { r in if let p = r.text(0), let i = r.int(1) { ids[p] = i } }
-        let targets = list.compactMap { x in ids[x.2.key].map { (x.0, $0) } }
-        try db.query("BEGIN")
-        do {
-            if keyword {
-                var kw: Int?
-                try db.query("SELECT id_local FROM AgLibraryKeyword WHERE name = ? AND parent IS NULL", [name]) { kw = $0.int(0) }
-                if kw == nil {
-                    try db.query("""
-                        INSERT INTO AgLibraryKeyword (dateCreated, genealogy, id_global, includedInAutoSync, keyAssetFace, keyFace, keyImage,
-                          lastApplied, lc_name, name, parent, searchIndex, synonyms) VALUES (datetime('now'), '', ?, 0, NULL, NULL, NULL, NULL, ?, ?, NULL, ?, NULL)
-                        """, [UUID().uuidString, name.lowercased(), name, name.lowercased()])
-                    kw = db.lastId
-                    try db.query("UPDATE AgLibraryKeyword SET genealogy = ? WHERE id_local = ?", [Self.genealogy(kw!), kw!])
-                }
-                var already = Set<Int>()
-                try db.query("SELECT image FROM AgLibraryKeywordImage WHERE tag = ?", [kw!]) { if let i = $0.int(0) { already.insert(i) } }
-                for (_, img) in targets where !already.contains(img) { try db.query("INSERT INTO AgLibraryKeywordImage (image, tag) VALUES (?, ?)", [img, kw!]) }
-            } else {
-                var col: Int?
-                try db.query("SELECT id_local FROM AgLibraryCollection WHERE name = ? AND parent IS NULL", [name]) { col = $0.int(0) }
-                if col == nil {
-                    try db.query("INSERT INTO AgLibraryCollection (creationId, genealogy, id_global, imageCount, name, parent, systemOnly) VALUES ('com.adobe.ag.library.collection', '', ?, 0, ?, NULL, 0)",
-                                 [UUID().uuidString, name])
-                    col = db.lastId
-                    try db.query("UPDATE AgLibraryCollection SET genealogy = ? WHERE id_local = ?", [Self.genealogy(col!), col!])
-                }
-                var already = Set<Int>(), pos = 0
-                try db.query("SELECT image, positionInCollection FROM AgLibraryCollectionImage WHERE collection = ?", [col!]) {
-                    if let i = $0.int(0) { already.insert(i) }; pos = max(pos, $0.int(1) ?? 0) }
-                for (_, img) in targets where !already.contains(img) {
-                    pos += 1
-                    try db.query("INSERT INTO AgLibraryCollectionImage (collection, image, pick, positionInCollection) VALUES (?, ?, 0, ?)", [col!, img, pos])
-                }
-            }
-            try db.query("COMMIT")
-        } catch { try? db.query("ROLLBACK"); throw error }
-        try markDone(cat, targets.map(\.0), keyword ? "keyword \(name)" : "collection \(name)")
-        let missing = list.count - targets.count
-        return "Marked \(targets.count) photos with the \(keyword ? "keyword" : "collection") “\(name)” in \((s.path as NSString).lastPathComponent)"
+        _ = try Lightroom.prepare(s.path, backup: backup, job: job)
+        let n = try Lightroom.mark(s.path, paths: list.map(\.2.key), name: name, keyword: keyword)
+        let have = Set(list.map(\.2.key))
+        try markDone(cat, list.map(\.0).filter { have.contains(Catalog.split($0).1) }, keyword ? "keyword \(name)" : "collection \(name)")
+        let missing = list.count - n
+        return "Marked \(n) photos with the \(keyword ? "keyword" : "collection") “\(name)” in \((s.path as NSString).lastPathComponent)"
             + (missing > 0 ? "; \(missing) are no longer in that catalog" : "") + ". Review them in Lightroom and remove them there."
     }
-
-    /// Lightroom's genealogy of a top-level item: "/" + digits of the id + the id (id 123 → "/3123").
-    static func genealogy(_ id: Int) -> String { "/\(String(id).count)\(id)" }
 
     /// Copies the photos not discarded (or only those kept) that this Mac can reach into `dest` (YYYY/MM/DD).
     static func export(_ cat: Catalog, keptOnly: Bool, to dest: URL, job: Job) throws -> String {

@@ -3,7 +3,8 @@ import Foundation
 // The catalog is the data folder (a checkout of the data repository's photocatalog branch), all text:
 //   sources.jsonl            where photos come from (folder, Lightroom catalog, Photos library at a path, this
 //                            account's system Photos library), and on which Mac, one per line
-//   photos/<source id>.jsonl one photo per line, sorted by key
+//   photos/<source id>.jsonl one photo per line, sorted by key; for a Lightroom catalog, the files it lists (an index:
+//                            they are not photos of their own, the folder sources hold them, matched by path)
 //   decisions.jsonl          one keep/discard decision per line, sorted by photo id
 //   groups.jsonl             duplicate groups found by the last search, one per line
 //   accepted.jsonl           photos accepted as not duplicates of each other (all kept), one set per line
@@ -30,6 +31,7 @@ struct Source: Codable {
     var added: String
     var imported: String?       // last import finished
     var photos: Int = 0
+    var roots: [String]? = nil  // Lightroom: the catalog's root folders (absolute paths)
 }
 
 struct Photo: Codable {
@@ -70,6 +72,8 @@ struct Photo: Codable {
     var hash8: String?          // perceptual hash, 64 bits (hex), for near matches
     var sent: String?           // folder photo added to this account's Photos library by PhotoCatalog: when (it counts as catalogued)
     var v: Int?                 // Media.detailsVersion of the file's details (folders, Lightroom); none: 1.x or older
+    var marked: String?         // Lightroom index: a discard PhotoCatalog moved away and marked in the catalog (how)
+    var lightroom: [String]?    // not stored: the Lightroom catalogs that list this folder photo (Catalog.photo)
 }
 
 struct Decision: Codable {
@@ -123,19 +127,39 @@ final class Catalog: @unchecked Sendable {
     private(set) var presets: [String: Preset] = [:]
     private(set) var accepted: [String: Accepted] = [:]
     private var twinCache: [String: [String]]?
+    private var lrCache: (folder: [String: [String]], entry: [String: [String]])?
 
-    /// Photo id → the ids of the other photos that are the same file (in other sources). Kept until photos change.
+    /// Photo id → the ids of the other photos that are the same file (folders inside one another). Lightroom
+    /// catalogs are not photos: see `lightroom`. Kept until photos change.
     var twins: [String: [String]] {
         lock.lock(); defer { lock.unlock() }
         if let t = twinCache { return t }
-        var byFile: [String: [String]] = [:]
-        for (sid, m) in photos { guard let s = sources[sid] else { continue }
-            for (k, p) in m { if let f = Place.fileKey(s, p) { byFile[f, default: []].append(Self.id(sid, k)) } } }
-        var t: [String: [String]] = [:]
-        for ids in byFile.values where ids.count > 1 { for id in ids { t[id] = ids.filter { $0 != id } } }
-        twinCache = t
-        return t
+        index()
+        return twinCache!
     }
+
+    /// Folder photo id → the Lightroom entries (ids) that are its file; `entry`: the other way round.
+    var lightroom: (folder: [String: [String]], entry: [String: [String]]) {
+        lock.lock(); defer { lock.unlock() }
+        if let l = lrCache { return l }
+        index()
+        return lrCache!
+    }
+
+    private func index() {
+        var byFile: [String: [String]] = [:], lrByFile: [String: [String]] = [:]
+        for (sid, m) in photos { guard let s = sources[sid] else { continue }
+            for (k, p) in m { if let f = Place.fileKey(s, p) {
+                if s.kind == .lightroom { lrByFile[f, default: []].append(Self.id(sid, k)) } else { byFile[f, default: []].append(Self.id(sid, k)) } } } }
+        var t: [String: [String]] = [:], folder: [String: [String]] = [:], entry: [String: [String]] = [:]
+        for (f, ids) in byFile {
+            if ids.count > 1 { for id in ids { t[id] = ids.filter { $0 != id } } }
+            if let es = lrByFile[f] { for id in ids { folder[id] = es }; for e in es { entry[e, default: []] += ids } }
+        }
+        twinCache = t; lrCache = (folder, entry)
+    }
+
+    private func invalidate() { twinCache = nil; lrCache = nil }
 
     init(root: URL) {
         self.root = root
@@ -156,7 +180,7 @@ final class Catalog: @unchecked Sendable {
     /// Reads everything from the files (at start and after a Sync brought changes).
     func reload() {
         lock.lock(); defer { lock.unlock() }
-        twinCache = nil
+        invalidate()
         sources = Dictionary(readLines(sourcesFile, Source.self).map { ($0.id, $0) }, uniquingKeysWith: { a, b in (a.imported ?? "") > (b.imported ?? "") ? a : b })
         photos = [:]
         for id in sources.keys {
@@ -260,7 +284,7 @@ final class Catalog: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         sources[s.id] = s
         photos[s.id] = photos[s.id] ?? [:]
-        twinCache = nil
+        invalidate()
         try savePhotos(s.id)
     }
 
@@ -277,14 +301,14 @@ final class Catalog: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         guard sources[id] != nil else { return }
         sources[id]!.path = path; sources[id]!.machine = machine; sources[id]!.name = name
-        twinCache = nil
+        invalidate()
         try saveSources()
     }
 
     /// Removes a source and everything about its photos (the photos themselves are never touched).
     func removeSource(_ id: String) throws {
         lock.lock(); defer { lock.unlock() }
-        sources[id] = nil; photos[id] = nil; twinCache = nil
+        sources[id] = nil; photos[id] = nil; invalidate()
         try? FileManager.default.removeItem(at: photosFile(id))
         let prefix = id + "/"
         decisions = decisions.filter { !$0.key.hasPrefix(prefix) }
@@ -298,7 +322,7 @@ final class Catalog: @unchecked Sendable {
     func setPhotos(_ id: String, _ m: [String: Photo]) {
         lock.lock(); defer { lock.unlock() }
         photos[id] = m
-        twinCache = nil
+        invalidate()
     }
 
     /// Forgets photos (e.g. files moved away); their decisions and group places go too.
@@ -306,7 +330,7 @@ final class Catalog: @unchecked Sendable {
         guard !ids.isEmpty else { return }
         lock.lock(); defer { lock.unlock() }
         var touched = Set<String>()
-        twinCache = nil
+        invalidate()
         for pid in ids {
             let (s, k) = Self.split(pid)
             if photos[s]?.removeValue(forKey: k) != nil { touched.insert(s) }
@@ -320,17 +344,121 @@ final class Catalog: @unchecked Sendable {
         try saveDecisions(); try saveGroups()
     }
 
+    /// 3.0: a Lightroom catalog is an index of the folders' files, not a source of photos. Data of 2.x: its entries
+    /// lose their hashes; decisions on them go to the folder photo that is the same file (`adoptLightroomDecisions`);
+    /// groups lose them. True if anything changed (the caller saves and commits).
+    func migrateLightroom() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        var changed = false
+        for (sid, s) in sources where s.kind == .lightroom {
+            guard var m = photos[sid], m.values.contains(where: { $0.hash != nil || $0.hash8 != nil || $0.mtime != nil }) else { continue }
+            for k in Array(m.keys) { m[k]!.hash = nil; m[k]!.hash8 = nil; m[k]!.mtime = nil; m[k]!.size = nil; m[k]!.v = nil }
+            photos[sid] = m; changed = true
+        }
+        let lr = Set(sources.values.filter { $0.kind == .lightroom }.map { $0.id + "/" })
+        func isLR(_ id: String) -> Bool { lr.contains(Self.split(id).0 + "/") }
+        let before = groups.count, members = groups.reduce(0) { $0 + $1.photos.count }
+        groups = groups.compactMap { g in var g = g; g.photos = g.photos.filter { !isLR($0) }; return g.photos.count >= 2 ? g : nil }
+        if groups.count != before || groups.reduce(0, { $0 + $1.photos.count }) != members { changed = true }
+        if changed { invalidate() }
+        if adoptLightroomDecisions() > 0 { changed = true }
+        return changed
+    }
+
+    /// Decisions made (in 2.x) on a Lightroom entry, not handled yet, go to the folder photos that are its file;
+    /// a folder photo's own decision stays. Returns how many moved.
+    @discardableResult
+    func adoptLightroomDecisions() -> Int {
+        lock.lock(); defer { lock.unlock() }
+        let entry = lightroom.entry
+        var n = 0
+        for d in Array(decisions.values) where d.done == nil && sources[Self.split(d.id).0]?.kind == .lightroom {
+            guard let fs = entry[d.id], !fs.isEmpty else { continue }
+            for f in fs where decisions[f] == nil { decisions[f] = Decision(id: f, action: d.action, at: d.at, done: nil, by: d.by) }
+            decisions[d.id] = nil; n += 1
+        }
+        return n
+    }
+
+    /// Replaces a Lightroom catalog's index (keeping the discards PhotoCatalog marked in it).
+    func setLightroom(_ id: String, _ m: [String: Photo], roots: [String]) throws {
+        lock.lock(); defer { lock.unlock() }
+        var m = m
+        for (k, p) in photos[id] ?? [:] where p.marked != nil { m[k]?.marked = p.marked }
+        photos[id] = m
+        sources[id]?.roots = roots
+        invalidate()
+        try savePhotos(id)
+    }
+
+    /// A Lightroom catalog's folder at `old` now points to `new`: its entries there follow (with their marks) until
+    /// the catalog is read again.
+    func moveLightroomEntries(_ id: String, from old: String, to new: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        guard var m = photos[id] else { return }
+        let o = Lightroom.trim(old).precomposedStringWithCanonicalMapping.lowercased() + "/", n = Lightroom.trim(new) + "/"
+        for (k, p) in m where k.precomposedStringWithCanonicalMapping.lowercased().hasPrefix(o) {
+            var q = p; q.key = n + String(k.precomposedStringWithCanonicalMapping.dropFirst(o.count))
+            m[k] = nil; m[q.key] = q
+        }
+        photos[id] = m
+        invalidate()
+        try savePhotos(id)
+    }
+
+    /// Marks Lightroom entries as discards PhotoCatalog moved away and marked in the catalog.
+    func markLightroom(_ ids: [String], _ how: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        for e in ids { let (s, k) = Self.split(e); photos[s]?[k]?.marked = how }
+        for s in Set(ids.map { Self.split($0).0 }) { try savePhotos(s) }
+    }
+
     static func id(_ source: String, _ key: String) -> String { source + "/" + key }
     static func split(_ pid: String) -> (String, String) {
         guard let i = pid.firstIndex(of: "/") else { return (pid, "") }
         return (String(pid[..<i]), String(pid[pid.index(after: i)...]))
     }
 
+    /// A photo as rules and Review see it: a folder photo with what the Lightroom catalogs listing it know.
     func photo(_ pid: String) -> (Source, Photo)? {
         lock.lock(); defer { lock.unlock() }
         let (s, k) = Self.split(pid)
         guard let src = sources[s], let p = photos[s]?[k] else { return nil }
-        return (src, p)
+        guard src.kind == .folder, lightroom.folder[pid] != nil else { return (src, p) }
+        return (src, Self.withLightroom(p, lightroomEntries(pid)))
+    }
+
+    /// The Lightroom catalogs that list this folder photo, with what each says.
+    func lightroomEntries(_ pid: String) -> [(Source, Photo)] {
+        lock.lock(); defer { lock.unlock() }
+        return (lightroom.folder[pid] ?? []).compactMap { e in
+            let (s, k) = Self.split(e)
+            return sources[s].flatMap { src in photos[s]?[k].map { (src, $0) } }
+        }.sorted { $0.0.name < $1.0.name }
+    }
+
+    /// The file's own details first; Lightroom fills what the file does not say and gives its own (rating, pick,
+    /// label, keywords, edits). Several catalogs: the highest rating, picked if one picked it, edited if one
+    /// edited it, every keyword, the first label and white balance.
+    static func withLightroom(_ p: Photo, _ es: [(Source, Photo)]) -> Photo {
+        guard !es.isEmpty else { return p }
+        var x = p
+        let b = es.map(\.1)
+        x.taken = x.taken ?? b.lazy.compactMap(\.taken).first; x.model = x.model ?? b.lazy.compactMap(\.model).first
+        x.lens = x.lens ?? b.lazy.compactMap(\.lens).first; x.focal = x.focal ?? b.lazy.compactMap(\.focal).first
+        x.fnum = x.fnum ?? b.lazy.compactMap(\.fnum).first; x.iso = x.iso ?? b.lazy.compactMap(\.iso).first
+        x.exposure = x.exposure ?? b.lazy.compactMap(\.exposure).first
+        if x.lat == nil, let g = b.first(where: { $0.lat != nil && $0.lon != nil }) { x.lat = g.lat; x.lon = g.lon }
+        x.w = x.w ?? b.lazy.compactMap(\.w).first; x.h = x.h ?? b.lazy.compactMap(\.h).first
+        x.rating = b.compactMap(\.rating).max(); x.pick = b.compactMap(\.pick).max()
+        x.color = b.lazy.compactMap(\.color).first; x.wb = b.lazy.compactMap(\.wb).first
+        x.edited = b.contains { $0.edited == true } ? true : b.contains { $0.edited == false } ? false : nil
+        x.gray = b.contains { $0.gray == true } ? true : b.contains { $0.gray == false } ? false : nil
+        var kw: [String] = []
+        for k in (x.keywords ?? []) + b.flatMap({ $0.keywords ?? [] }) where !kw.contains(k) { kw.append(k) }
+        x.keywords = kw.isEmpty ? nil : kw
+        x.lightroom = es.map(\.0.name)
+        return x
     }
 
     /// Marks folder photos as added to Photos, in memory; `save` writes their sources' files.
@@ -340,11 +468,11 @@ final class Catalog: @unchecked Sendable {
         if save { for s in Set(ids.map { Self.split($0).0 }) { try savePhotos(s) } }
     }
 
-    /// Every photo, as (id, source, photo).
+    /// Every photo, as (id, source, photo), as stored (Lightroom entries are not photos: left out).
     func all() -> [(String, Source, Photo)] {
         lock.lock(); defer { lock.unlock() }
         var out: [(String, Source, Photo)] = []
-        for (sid, m) in photos { guard let s = sources[sid] else { continue }
+        for (sid, m) in photos { guard let s = sources[sid], s.kind != .lightroom else { continue }
             for (k, p) in m { out.append((Self.id(sid, k), s, p)) } }
         return out
     }

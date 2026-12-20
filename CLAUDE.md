@@ -6,7 +6,9 @@ Python 1.x app on 2026-12-07; the Python code is in git history only.
 
 - Code: this public repo. Work directly on `main` (no feature branches or PRs; the user's decision).
 - Data: AppData repo, branch `photocatalog`, checkout `~/Pictures/PhotoCatalogs` (follow the app-development-guidelines
-  skill). Test on a scratch catalog: `git init` a folder in the scratchpad and pass `--data <folder>`; never the real one.
+  skill). Test on a scratch catalog: `git init` a folder in the scratchpad and pass `--data <folder>`; never the real one
+  (`--api` refuses to run without `--data`; in zsh pass it as two quoted words, never through one unquoted variable).
+  Test Lightroom writes only on copies of a catalog in the scratchpad.
   `--choose <path>` answers the folder/file pickers on the command line, e.g.
   `app/.build/debug/PhotoCatalog --data <d> --choose <folder> --api /api/add --post '{"kind":"folder"}'`;
   `--api` waits for the job it starts and prints its log.

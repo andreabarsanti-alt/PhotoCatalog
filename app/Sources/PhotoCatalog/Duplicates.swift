@@ -193,6 +193,7 @@ enum Duplicates {
     ///   prefer_resolution, prefer_bigger, prefer_this_mac, prefer_has_original_filename,
     ///   prefer_shorter_filename, prefer_longer_filename
     ///   prefer_field                keep the photos whose `field` meets `op` (`value`); `negate` discards them instead
+    ///   prefer_in_lightroom         keep the photos a Lightroom catalog lists
     ///   keep_one                    keep one and discard the others, whatever they are (they are the same): this Mac
     ///                               first, then with an original name, the biggest, by source and id
     /// Photos whose value is unknown are left undecided: a step never discards a photo for lack of information.
@@ -205,7 +206,7 @@ enum Duplicates {
     }
 
     static let stepActions: Set<String> = ["keep_unique", "prefer_resolution", "prefer_bigger", "prefer_this_mac", "prefer_has_original_filename",
-                                           "prefer_shorter_filename", "prefer_longer_filename", "prefer_field", "prefer_formula", "keep_one",
+                                           "prefer_shorter_filename", "prefer_longer_filename", "prefer_field", "prefer_formula", "keep_one", "prefer_in_lightroom",
                                            // older names, kept for saved presets: field rules with a regular expression
                                            "prefer_filename", "prefer_path", "prefer_type",
                                            "prefer_oldest_taken", "prefer_newest_taken", "prefer_oldest_added", "prefer_newest_added"]
@@ -282,6 +283,9 @@ enum Duplicates {
             case "prefer_has_original_filename":
                 let has = undecided.filter { $0.p.orig != nil }
                 if !has.isEmpty && has.count < undecided.count { discard = undecided.filter { $0.p.orig == nil }.map(\.id) }
+            case "prefer_in_lightroom":
+                let has = undecided.filter { $0.p.lightroom != nil }
+                if !has.isEmpty && has.count < undecided.count { discard = undecided.filter { $0.p.lightroom == nil }.map(\.id) }
             case "prefer_this_mac":
                 let here = undecided.filter { Place.here($0.s, $0.p) }
                 if !here.isEmpty && here.count < undecided.count { discard = undecided.filter { !Place.here($0.s, $0.p) }.map(\.id) }
@@ -375,7 +379,7 @@ enum Fields {
         ("fnum", "Aperture"), ("iso", "ISO"), ("exposure", "Shutter"), ("gps", "Location"), ("caption", "Caption"),
         ("keywords", "Keywords"), ("edited", "Edited"), ("favorite", "Favorite"), ("live", "Live photo"), ("burst", "Burst"),
         ("rating", "LR rating"), ("pick", "LR pick"), ("color", "LR color"), ("wb", "White balance"), ("gray", "Grayscale"),
-        ("hash", "pHash"),
+        ("lightroom", "In Lightroom"), ("hash", "pHash"),
     ]
 
     static func label(_ f: String) -> String { f == "orig_or_name" ? "file name" : (list.first { $0.0 == f }?.1 ?? f).lowercased() }
@@ -506,6 +510,7 @@ enum Fields {
         case "color": return p.color
         case "wb": return p.wb
         case "gray": return b(p.gray)
+        case "lightroom": return p.lightroom?.joined(separator: ", ")
         case "hash": return p.hash.map { String($0.prefix(16)) + "…" }
         default: return nil
         }

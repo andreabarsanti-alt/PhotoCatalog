@@ -57,6 +57,7 @@ final class Formula {
         put("iso", p.iso); put("exposure", p.exposure); put("lat", p.lat); put("lon", p.lon); put("caption", p.caption)
         put("keywords", p.keywords); put("edited", p.edited); put("favorite", p.favorite); put("live", p.live)
         put("burst", p.burst); put("gray", p.gray); put("rating", p.rating); put("pick", p.pick); put("color", p.color); put("wb", p.wb)
+        put("lightroom", p.lightroom)
         return o
     }
 
