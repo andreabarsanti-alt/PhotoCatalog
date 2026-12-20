@@ -154,11 +154,23 @@ function render() {
 
 // What the Lightroom catalogs say about a folder: known as soon as it is added (from the catalogs' lists), before importing.
 function lrNote(v) {
-  const cats = Object.entries(v.lightroom || {});
+  const cats = Object.entries(v.lightroom || {}), twins = "";      // namesakes: under the folder's name (twinNote)
   if (!cats.length) return LRCOUNT() ? `<div class="sub">in no Lightroom catalog</div>` : "";
   const list = cats.map(([n, c]) => `${esc(n)} ${num(c)}`).join(", ");
   return `<div class="sub" title="Photos the Lightroom catalogs list inside this folder">Lightroom: ${list}</div>`
-    + (v.photos ? `<div class="sub">${num(v.in_lightroom)} of ${num(v.photos)} in a catalog</div>` : "");
+    + (v.photos ? `<div class="sub">${num(v.in_lightroom)} of ${num(v.photos)} in a catalog</div>` : "") + twins;
+}
+
+// A catalog lists files of the same names in a folder of the same name at another place: a copy of them here, or
+// the place Lightroom's folder was moved to.
+function twinNote(t) {
+  const j = x => esc(JSON.stringify(x)), where = t.dir ? `<span class="mono">${esc(t.dir)}</span>: ` : "";
+  if (t.copy) return `<div class="sub twin">${where}a copy of ${esc(t.name)}'s <span class="mono">${esc(t.path)}</span> (${num(t.files)})
+    <a href="javascript:void(0)" onclick="actions.twinCopy(${j(t)}, false)">not a copy</a></div>`;
+  return `<div class="sub twin" title="Matched by folder name and file names: the files are not where the catalog says">${where}${esc(t.name)} lists ${t.files === t.of ? "the same" : `${num(t.files)} of these ${num(t.of)}`} files
+    at <span class="mono">${esc(t.path)}</span><div class="btns" style="margin-top:4px">
+    <button class="small" ${S.busy ? "disabled" : ""} onclick="actions.twinCopy(${j(t)}, true)" title="Both places have them: count these as catalogued by a copy (nothing written to the catalog)">It's a copy</button>
+    <button class="small" ${S.busy ? "disabled" : ""} onclick="actions.twinMove(${j(t)})" title="The folder was moved here: point ${esc(t.name)} at this place (as Lightroom's Find Missing Folder does)">Lightroom's folder moved here</button></div></div>`;
 }
 const LRCOUNT = () => SOURCES.filter(x => x.source.kind === "lightroom").length;
 
@@ -181,7 +193,7 @@ function sourcesPage(tab) {
     const where = v.on_this_mac ? `<span class="where">this Mac</span>` : `<span class="where away">${esc(v.place)}</span>`;
     const status = v.here ? "" : s.machine && s.machine !== S.machine ? `<div class="sub">On another Mac: refresh it there.</div>`
       : `<div class="sub">${s.machine ? "Not found on this Mac." : "Drive not connected."}</div>`;
-    return `<tr><td><b>${esc(s.name)}</b> <span class="sub">${KIND[s.kind]}</span><div class="sub mono">${esc(s.path || "System Photo Library of " + s.user)}</div>${status}</td>
+    return `<tr><td><b>${esc(s.name)}</b> <span class="sub">${KIND[s.kind]}</span><div class="sub mono">${esc(s.path || "System Photo Library of " + s.user)}</div>${status}${(v.namesakes || []).map(twinNote).join("")}</td>
       <td>${where}</td>
       <td class="r num">${num(v.photos)}<div class="sub">${v.videos ? `${num(v.videos)} videos · ` : ""}${v.prepared >= v.photos ? (v.photos ? "prepared" : "") : `${num(v.photos - v.prepared)} to prepare`}</div>
         ${s.kind === "folder" ? lrNote(v) : ""}</td>
@@ -499,14 +511,14 @@ function coverage() {
   const tile = (big, label, sub) => `<div class="card" style="flex:1;min-width:200px;margin:0"><div style="font-size:26px;font-weight:600">${big}</div><div><b>${label}</b></div><div class="sub">${sub}</div></div>`;
   const several = c.multi_groups + c.multi_files;
   const tiles = `<h2>Are all photos in a catalog?</h2><div style="display:flex;gap:12px;flex-wrap:wrap;margin:14px 0">
-      ${tile(`${pct}%`, "of folder photos are catalogued", `${num(c.catalogued)} of ${num(c.folder_photos)} (discards left out)${c.in_lightroom ? ` · ${num(c.in_lightroom)} listed by a Lightroom catalog` : ""}${c.sent ? ` · ${num(c.sent)} added to Photos here` : ""}`)}
+      ${tile(`${pct}%`, "of folder photos are catalogued", `${num(c.catalogued)} of ${num(c.folder_photos)} (discards left out)${c.in_lightroom ? ` · ${num(c.in_lightroom)} listed by a Lightroom catalog` : ""}${c.sent ? ` · ${num(c.sent)} added to Photos here` : ""}${c.copies ? ` · ${num(c.copies)} copies of catalogued files` : ""}`)}
       ${tile(num(looseN), "in none", looseN ? `${bytes(looseB)} in ${num(dirsN)} folder${dirsN === 1 ? "" : "s"} of ${num(c.loose.length)} source${c.loose.length === 1 ? "" : "s"}` : "Every folder photo is in a catalog or library.")}
       ${tile(num(c.one), "in one", "a Lightroom catalog, or a Photos library (as a copy)")}
       ${tile(num(several), "in more than one", several ? `${c.multi_groups ? `${num(c.multi_groups)} as copies (<a href="javascript:void(0)" onclick="actions.reviewMulti()">review them</a>)` : ""}${c.multi_groups && c.multi_files ? " · " : ""}${c.multi_files ? `${num(c.multi_files)} as one file in several Lightroom catalogs` : ""}` : "Each picture is in one catalog or library at most.")}</div>`;
   const looseHtml = c.loose.map(l => {
     const pick = PICK[l.source] || new Set(), open = OPEN_SRC[l.source] ?? c.loose.length === 1;
     const rows = l.folders.slice(0, MAX_DIRS).map(f => `<tr><td style="width:24px"><input type="checkbox" ${pick.has(f.dir) ? "checked" : ""} ${l.here ? "" : "disabled"} onchange="actions.pickDir('${l.source}', ${esc(JSON.stringify(f.dir))}, this.checked)"></td>
-        <td><span class="mono">${esc(f.dir || "(the folder itself)")}</span>${l.here ? ` <a href="javascript:void(0)" class="sub" onclick="actions.revealDir('${l.source}', ${esc(JSON.stringify(f.dir))})">Show in Finder</a>` : ""}</td>
+        <td><span class="mono">${esc(f.dir || "(the folder itself)")}</span>${(f.namesakes || []).map(twinNote).join("")}${l.here ? ` <a href="javascript:void(0)" class="sub" onclick="actions.revealDir('${l.source}', ${esc(JSON.stringify(f.dir))})">Show in Finder</a>` : ""}</td>
         <td class="r num">${num(f.photos)}${f.videos ? `<div class="sub">${num(f.videos)} videos</div>` : ""}${f.unhashed ? `<div class="sub warnt" title="No preview could be made: compared by name, date and size only">${num(f.unhashed)} not compared by content</div>` : ""}</td>
         <td class="r num">${bytes(f.bytes)}</td></tr>`).join("");
     const more = l.folders.length > MAX_DIRS ? `<tr><td></td><td class="sub" colspan="3">and ${num(l.folders.length - MAX_DIRS)} more folders (Add all to Photos includes them)</td></tr>` : "";
@@ -602,6 +614,14 @@ window.actions = {
     return r;
   }, r => r?.cancelled ? "" : `${r.name} now points to its new place; nothing was listed again.`
     + (r.skipped ? ` ${r.skipped.join(", ")} still point${r.skipped.length > 1 ? "" : "s"} to the old place: its photos there are in no folder until Lightroom finds them.` : "")),
+  twinCopy: (t, on) => act(() => post("lightroom-copy", { source: t.source, dir: t.dir, catalog: t.catalog, path: t.path, copy: on })),
+  twinMove: t => act(async () => {
+    const backup = await askBackup([t.name], `${esc(t.name)} lists ${num(t.files)} photos at <span class="mono">${esc(t.path)}</span>, where they no longer are.
+      That folder will point to <span class="mono">${esc(t.folder)}</span>, so Lightroom finds them there (as its <i>Find Missing Folder</i> does), and PhotoCatalog matches them.
+      Only do this if the folder was moved: if both places still have the files, it is a copy.`);
+    if (backup == null) return { cancelled: true };
+    return post("lightroom-move", { source: t.source, old: t.path, new: t.folder, catalogs: [t.catalog], backup });
+  }, r => r?.cancelled ? "" : `${t.name} now points to ${t.folder}.`),
   addPath: path => act(() => post("add", { kind: "folder", path }), r => `Added ${r.name}: its photos are listed.`),
   rename: (id, name) => { const n = prompt("Name of the source", name); if (n) act(() => post("rename-source", { source: id, name: n })); },
   find: prepare => act(() => post("find", { signals: FIND.signals, logic: FIND.logic, keep_resolved: FIND.keep, prepare: !!prepare })),

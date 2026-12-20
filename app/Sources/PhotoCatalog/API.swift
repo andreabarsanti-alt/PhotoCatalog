@@ -86,9 +86,11 @@ final class API: @unchecked Sendable {
         var prepared: Int               // ready for Find duplicates (details read, fingerprints made)
         var lightroom: [String: Int]    // folder: catalog name → photos it lists inside the folder (known before importing)
         var inLightroom: Int            // folder: its photos a catalog lists
+        var namesakes: [Lightroom.Namesake]     // folder: subfolders a catalog lists at another place (same names)
     }
 
     func sourcesView() -> [SourceView] {
+        let twins = Lightroom.namesakes(cat)
         cat.lock.lock(); defer { cat.lock.unlock() }
         let lr = cat.lightroom.folder
         return cat.sources.values.map { s in
@@ -97,7 +99,8 @@ final class API: @unchecked Sendable {
             return SourceView(source: s, place: Place.label(s, nil), here: Place.sourceHere(s),
                               onThisMac: s.machine == Machine.name && (s.kind != .photos || s.user == Machine.user),
                               photos: m.count, hashed: m.values.filter { $0.hash != nil }.count, videos: m.values.filter { $0.video == true }.count,
-                              prepared: m.values.filter { Importer.prepared(s, $0) }.count, lightroom: inside, inLightroom: s.kind == .folder ? m.keys.filter { lr[Catalog.id(s.id, $0)] != nil }.count : 0)
+                              prepared: m.values.filter { Importer.prepared(s, $0) }.count, lightroom: inside, inLightroom: s.kind == .folder ? m.keys.filter { lr[Catalog.id(s.id, $0)] != nil }.count : 0,
+                              namesakes: twins[s.id] ?? [])
         }.sorted { ($0.onThisMac ? 0 : 1, $0.source.name) < ($1.onThisMac ? 0 : 1, $1.source.name) }
     }
 
@@ -215,6 +218,16 @@ final class API: @unchecked Sendable {
         case ("POST", "add"): return try addSource(body["kind"] as? String ?? "", path: body["path"] as? String)
         case ("GET", "lightroom"): return try JSON.string(lightroomView())
         case ("POST", "lightroom-move"): return try lightroomMove(body)
+        case ("POST", "lightroom-copy"):
+            guard let sid = body["source"] as? String, cat.sources[sid]?.kind == .folder, let dir = body["dir"] as? String,
+                  let lid = body["catalog"] as? String, let path = body["path"] as? String else { throw AppError("Unknown folder.") }
+            let c = LightroomCopy(dir: dir, catalog: lid, path: path), on = body["copy"] as? Bool ?? true
+            try cat.updateSource(sid) { s in
+                var l = (s.copies ?? []).filter { $0 != c }; if on { l.append(c) }; s.copies = l.isEmpty ? nil : l
+            }
+            git.commit("\(cat.sources[sid]?.name ?? sid): \(dir.isEmpty ? "" : dir + " ")\(on ? "is" : "is not") a copy of \(path) (\(cat.sources[lid]?.name ?? lid))")
+            onChange()
+            return try json(["ok": true])
         case ("POST", "import"):
             guard let sid = body["source"] as? String, cat.sources[sid] != nil else { throw AppError("Unknown source.") }
             return try startImport(sid)
@@ -522,8 +535,8 @@ final class API: @unchecked Sendable {
         let ls = ids.compactMap { cat.sources[$0] }.filter { $0.kind == .lightroom }
         guard !ls.isEmpty else { throw AppError("No Lightroom catalog chosen.") }
         for l in ls { guard Place.sourceHere(l) else { throw AppError("\(l.name) is on \(Place.label(l, nil)): do this where it is.") }; try Lightroom.checkClosed(l.path) }
-        let new = f.path
-        return try start("Updating Lightroom catalogs", commit: { "\(f.name) moved: Lightroom catalogs updated: \($0)" }) { [cat] job in
+        let new = (body["new"] as? String) ?? f.path
+        return try start("Updating Lightroom catalogs", commit: { body["new"] != nil ? "\(old) moved to \(new): \($0)" : "\(f.name) moved: Lightroom catalogs updated: \($0)" }) { [cat] job in
             var out: [String] = []
             for l in ls {
                 _ = try Lightroom.prepare(l.path, backup: backup, job: job)

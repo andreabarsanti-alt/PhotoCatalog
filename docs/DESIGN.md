@@ -120,3 +120,12 @@ PhotoKit (permission asked once; ad-hoc signed builds may ask again after an upd
 account. Details: original file name, type, size (`PHAssetResource.fileSize`, private, checked before use), pixel size,
 dates, location, favorite, burst, live, edited. No camera details, caption or keywords (PhotoKit has none). Hashes come
 from Photos' own previews (original version), so photos kept only in iCloud are compared too when a preview is local.
+
+## Lightroom folders found by name
+
+A catalog may list a folder at a place where it no longer is (moved), or at a place that still has it while a folder
+source holds a copy. `Lightroom.namesakes` matches a folder source's subfolder whose photos no catalog lists by path
+with a catalog folder of the same name holding the same file names (at least 80% of the subfolder's, or 80% of the
+catalog folder's when 10 or more). The Photos tab and the Lightroom tab offer **It's a copy** (stored in the source's
+`copies`; those photos count as catalogued, nothing is written to the catalog) and **Lightroom's folder moved here**
+(`lightroom-move` with `new`: the catalog folder is repointed, after a backup).

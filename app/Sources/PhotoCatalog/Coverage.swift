@@ -8,7 +8,8 @@ import Photos
 enum Coverage {
     struct Folder: Encodable { var dir: String; var photos: Int; var videos: Int; var bytes: Int64; var unhashed: Int
         var ids: [String]               // kept in the app: the page asks by folder
-        enum CodingKeys: String, CodingKey { case dir, photos, videos, bytes, unhashed } }
+        var namesakes: [Lightroom.Namesake] = []    // a catalog lists the same files at another place
+        enum CodingKeys: String, CodingKey { case dir, photos, videos, bytes, unhashed, namesakes } }
     struct Loose: Encodable { var source: String; var name: String; var place: String; var here: Bool; var root: String
         var photos: Int; var bytes: Int64; var folders: [Folder] }
     struct Combo: Encodable { var catalogs: [String]; var groups: Int; var files: Int; var paths: [String] }
@@ -19,6 +20,7 @@ enum Coverage {
         var one: Int                    // of those, in exactly one
         var inLightroom: Int            // of those, listed by a Lightroom catalog
         var sent: Int                   // of those, added to Photos by PhotoCatalog
+        var copies: Int                 // of those, copies of files a Lightroom catalog lists at another place
         var loose: [Loose]              // the others, by source and folder
         var multi: [Combo]              // pictures in more than one catalog or library
         var multiGroups: Int            // duplicate groups among them (copies)
@@ -27,6 +29,11 @@ enum Coverage {
     }
 
     static func report(_ cat: Catalog, groupsSaved: Date?) -> Report {
+        let twins = Lightroom.namesakes(cat).values.flatMap { $0 }
+        var copyOf: [String: String] = [:]          // folder photo → catalog (said to be a copy)
+        for t in twins where t.copy { for id in t.ids { copyOf[id] = t.catalog } }
+        var twinsAt: [String: [Lightroom.Namesake]] = [:]       // "<source>|<dir>" → suggestions
+        for t in twins where !t.copy { twinsAt[t.source + "|" + t.dir, default: []].append(t) }
         cat.lock.lock(); defer { cat.lock.unlock() }
         let lr = cat.lightroom.folder
         let discarded: (String) -> Bool = { cat.decisions[$0]?.action == "discard" }
@@ -50,7 +57,7 @@ enum Coverage {
                 multiGroups += 1; inMultiGroup.formUnion(g.photos)
             }
         }
-        var total = 0, catalogued = 0, one = 0, inLR = 0, sent = 0, multiFiles = 0
+        var total = 0, catalogued = 0, one = 0, inLR = 0, sent = 0, copies = 0, multiFiles = 0
         var loose: [String: [String: Folder]] = [:]
         for (sid, m) in cat.photos {
             guard let s = cat.sources[sid], s.kind == .folder else { continue }
@@ -67,8 +74,9 @@ enum Coverage {
                 }
                 if !all.isEmpty { catalogued += 1; if all.count == 1 { one += 1 }; continue }
                 if p.sent != nil { catalogued += 1; one += 1; sent += 1; continue }
+                if copyOf[id] != nil { catalogued += 1; one += 1; copies += 1; continue }
                 let dir = (k as NSString).deletingLastPathComponent
-                var f = loose[sid, default: [:]][dir] ?? Folder(dir: dir, photos: 0, videos: 0, bytes: 0, unhashed: 0, ids: [])
+                var f = loose[sid, default: [:]][dir] ?? Folder(dir: dir, photos: 0, videos: 0, bytes: 0, unhashed: 0, ids: [], namesakes: twinsAt[sid + "|" + dir] ?? [])
                 f.photos += 1; f.bytes += p.size ?? 0; f.ids.append(id)
                 if p.video == true { f.videos += 1 } else if p.hash == nil { f.unhashed += 1 }
                 loose[sid, default: [:]][dir] = f
@@ -83,7 +91,7 @@ enum Coverage {
         let lastImport = cat.sources.values.filter { $0.kind != .lightroom }.compactMap(\.imported).max()   // a catalog read needs no new search
         let stale = groupsSaved.map { saved in lastImport.map { $0 > isoString(saved) } ?? false } ?? !cat.photos.isEmpty
         return Report(catalogs: cat.sources.values.filter { $0.kind != .folder }.count, folderPhotos: total, catalogued: catalogued,
-                      one: one, inLightroom: inLR, sent: sent, loose: out,
+                      one: one, inLightroom: inLR, sent: sent, copies: copies, loose: out,
                       multi: combos.values.sorted { $0.groups + $0.files > $1.groups + $1.files },
                       multiGroups: multiGroups, multiFiles: multiFiles, stale: stale)
     }

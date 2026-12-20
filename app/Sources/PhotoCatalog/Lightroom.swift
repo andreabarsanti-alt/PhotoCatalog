@@ -209,6 +209,54 @@ enum Lightroom {
         }.sorted { $0.0.name < $1.0.name }
     }
 
+    /// A folder's subfolder whose files a catalog lists at another place, matched by folder name and file names:
+    /// a copy, or the place Lightroom's folder was moved to. `copy`: the user said it is a copy.
+    struct Namesake: Encodable { var source: String; var dir: String; var folder: String; var catalog: String; var name: String
+        var path: String; var files: Int; var of: Int; var copy: Bool
+        var ids: [String] = []          // the folder photos whose names the catalog's folder has
+        enum CodingKeys: String, CodingKey { case source, dir, folder, catalog, name, path, files, of, copy } }
+
+    /// For every folder source: its subfolders whose photos no catalog lists by path, but a catalog lists files of the
+    /// same names in a folder of the same name elsewhere (at least 80% of them, either way).
+    static func namesakes(_ cat: Catalog) -> [String: [Namesake]] {
+        cat.lock.lock(); defer { cat.lock.unlock() }
+        let low = { (x: String) in x.precomposedStringWithCanonicalMapping.lowercased() }
+        let last = { (d: String) in low(((d.hasSuffix("/") ? String(d.dropLast()) : d) as NSString).lastPathComponent) }
+        // catalogs' folders, by their name: (catalog, absolute dir) → file names
+        var lrDirs: [String: [(String, String)]] = [:], names: [String: Set<String>] = [:]
+        for l in cat.sources.values where l.kind == .lightroom {
+            for (k, p) in cat.photos[l.id] ?? [:] where p.marked == nil {
+                let d = (k as NSString).deletingLastPathComponent, key = l.id + "|" + d
+                if names[key] == nil { lrDirs[last(d), default: []].append((l.id, d)) }
+                names[key, default: []].insert(low((k as NSString).lastPathComponent))
+            }
+        }
+        guard !lrDirs.isEmpty else { return [:] }
+        let byPath = cat.lightroom.folder
+        var out: [String: [Namesake]] = [:]
+        for s in cat.sources.values where s.kind == .folder {
+            var dirs: [String: Set<String>] = [:], keys: [String: [String: String]] = [:]     // dir → names; dir → name → key
+            for k in (cat.photos[s.id] ?? [:]).keys where byPath[Catalog.id(s.id, k)] == nil {
+                let d = (k as NSString).deletingLastPathComponent, n = low((k as NSString).lastPathComponent)
+                dirs[d, default: []].insert(n); keys[d, default: [:]][n] = k
+            }
+            for (d, files) in dirs {
+                let folderName = d.isEmpty ? last(s.path) : last(d)
+                for (lid, ld) in lrDirs[folderName] ?? [] {
+                    let theirs = names[lid + "|" + ld] ?? []
+                    let common = files.intersection(theirs), n = common.count
+                    guard n > 0, n * 5 >= files.count * 4 || (n >= 10 && n * 5 >= theirs.count * 4) else { continue }
+                    let full = d.isEmpty ? s.path : (s.path as NSString).appendingPathComponent(d)
+                    let copy = s.copies?.contains { $0.dir == d && $0.catalog == lid && trim($0.path) == trim(ld) } ?? false
+                    out[s.id, default: []].append(Namesake(source: s.id, dir: d, folder: full, catalog: lid, name: cat.sources[lid]?.name ?? "",
+                                                           path: ld, files: n, of: files.count, copy: copy,
+                                                           ids: common.compactMap { keys[d]?[$0] }.map { Catalog.id(s.id, $0) }))
+                }
+            }
+        }
+        return out.mapValues { $0.sorted { ($0.dir, $0.name) < ($1.dir, $1.name) } }
+    }
+
     /// Per catalog: its entries no folder source has, by root folder (marked discards left out).
     struct Missing: Encodable { var root: String; var photos: Int; var exists: Bool; var source: String? }
     static func missing(_ cat: Catalog, _ l: Source) -> (missing: [Missing], marked: Int, inFolders: Int) {

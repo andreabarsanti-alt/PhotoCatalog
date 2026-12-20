@@ -32,7 +32,12 @@ struct Source: Codable {
     var imported: String?       // last import finished
     var photos: Int = 0
     var roots: [String]? = nil  // Lightroom: the catalog's root folders (absolute paths)
+    var copies: [LightroomCopy]? = nil  // folder: its subfolders that are copies of a folder a Lightroom catalog lists
 }
+
+/// A folder's subfolder (`dir`, relative; "" for the folder itself) holding a copy of the files a Lightroom catalog
+/// lists at another place (`path`, absolute): its photos count as catalogued by a copy.
+struct LightroomCopy: Codable, Equatable { var dir: String; var catalog: String; var path: String }
 
 struct Photo: Codable {
     var key: String
