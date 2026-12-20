@@ -77,6 +77,27 @@ struct Git {
         return pulled.isEmpty ? "Synced" : "Synced: changes came from another Mac"
     }
 
+    /// Takes GitHub's version: this Mac's changes and commits not pushed are dropped, after being kept under a tag
+    /// (`local-<date>`) so they can be recovered. Returns how many commits and changed files were dropped.
+    func discardLocal() throws -> (commits: Int, files: Int, tag: String) {
+        guard isRepo else { throw AppError("The data folder is not a git checkout of the data repository (branch \(Self.dataBranch)).") }
+        let l = DataLock.of(root); l.lock(); defer { l.unlock() }
+        _ = try run("fetch", "-q")
+        let upstream = try run("rev-parse", "--abbrev-ref", "@{u}").trimmingCharacters(in: .whitespacesAndNewlines)
+        let files = ((try? run("status", "--porcelain")) ?? "").split(separator: "\n").count
+        let commits = Int(((try? run("rev-list", "--count", "@{u}..HEAD")) ?? "0").trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        var tag = ""
+        if commits + files > 0 {
+            let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyyMMdd-HHmmss"
+            tag = "local-\(f.string(from: Date()))"
+            if files > 0 { _ = try run("add", "-A"); _ = try run("commit", "-q", "-m", "Changes not synced (kept before taking GitHub's version)") }
+            _ = try run("tag", tag)
+        }
+        _ = try run("reset", "-q", "--hard", upstream)
+        _ = try run("clean", "-q", "-fd")
+        return (commits, files, tag)
+    }
+
     /// Clone only the data branch.
     static func clone(_ url: String, into dest: URL) throws {
         let r = try runCommand(exe, ["clone", "-q", "--branch", dataBranch, "--single-branch", url, dest.path])

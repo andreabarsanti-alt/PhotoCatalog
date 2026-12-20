@@ -111,7 +111,8 @@ function header() {
   const tab = (r, t) => `<a href="#/${r === "sources" ? "" : r}" class="${route() === r || (r === "find" && DUP.includes(route())) ? "on" : ""}">${t}</a>`;
   return `<div class="head"><div class="top">
       <div><h1>PhotoCatalog</h1><div class="sub">This Mac: <b>${esc(S?.machine)}</b> · ${esc(S?.user)} · ${headCounts()}</div></div>
-      <div class="sync"><span>${esc(syncTxt)}</span><button onclick="actions.sync()" ${S?.busy ? "disabled" : ""}>⇅ Sync</button></div>
+      <div class="sync"><span>${esc(syncTxt)}</span><button onclick="actions.sync()" ${S?.busy ? "disabled" : ""}>⇅ Sync</button>
+        <button onclick="actions.discardLocal()" ${S?.busy ? "disabled" : ""} title="Drop this Mac's changes not synced and take GitHub's version">Discard this Mac's changes…</button></div>
     </div>
     ${UPDATE?.newer ? `<div class="job">PhotoCatalog ${esc(UPDATE.latest)} is available (you have ${esc(UPDATE.current)}). <button class="primary" onclick="actions.installUpdate()">Download & Install</button></div>` : ""}
     <nav class="tabs">${tab("sources", "Photos")}${tab("lightroom", "Lightroom")}${tab("find", "Duplicates")}${tab("help", "Help")}</nav>
@@ -596,6 +597,8 @@ function helpPage() {
 
 window.actions = {
   sync: () => act(() => post("sync"), r => r.message),
+  discardLocal: () => { if (confirm("Take GitHub's version of the catalog?\n\nThis Mac's changes not synced yet (sources, decisions, groups) are dropped from the catalog. "
+      + "They are kept as a git tag in the data folder, so they can be recovered. Your photos are not touched.")) act(() => post("discard-local"), r => r.message); },
   stop: () => post("job").then(load),
   add: kind => act(() => post("add", { kind }), r => r.cancelled ? "" : `Added ${r.name}.`),
   importSource: (id, kind) => act(() => post("import", { source: id })),

@@ -215,6 +215,17 @@ final class API: @unchecked Sendable {
             if (try? cat.normalize()) == true, git.commit("Tidy after Sync") { _ = try? git.run("push", "-q") }
             onChange()
             return try json(["message": msg])
+        case ("POST", "discard-local"):
+            guard !busy else { throw AppError("Wait until the running task ends.") }
+            flush()
+            let r = try git.discardLocal()
+            cat.reload()
+            migrate()
+            onChange()
+            let what = [r.commits > 0 ? "\(r.commits) change\(r.commits == 1 ? "" : "s") not synced" : nil,
+                        r.files > 0 ? "\(r.files) file\(r.files == 1 ? "" : "s") not saved" : nil].compactMap { $0 }.joined(separator: " and ")
+            return try json(["message": what.isEmpty ? "Nothing to discard: this Mac has GitHub's version"
+                             : "Took GitHub's version; \(what) dropped (kept in the data folder as git tag \(r.tag))"])
         case ("POST", "add"): return try addSource(body["kind"] as? String ?? "", path: body["path"] as? String)
         case ("GET", "lightroom"): return try JSON.string(lightroomView())
         case ("POST", "lightroom-move"): return try lightroomMove(body)
