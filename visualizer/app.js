@@ -20,14 +20,15 @@ const SIG_HELP = { phash: "the same picture (perceptual hash)", fuzzy: "nearly t
 const KIND = { folder: "Folder", lightroom: "Lightroom catalog", library: "Photos library", photos: "System Photos library" };
 
 // A dialog over the page: resolves with { value: the button's value (null: cancelled), input: the text typed }.
-function dialog({ title, html, input, buttons }) {
+function dialog({ title, html, input, select, buttons }) {
   return new Promise(done => {
     const box = document.createElement("div");
     box.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:50";
     box.innerHTML = `<div class="card" style="max-width:560px;width:90%;box-shadow:0 10px 40px rgba(0,0,0,.35)"><h2 style="margin:0 0 8px">${esc(title)}</h2>
       <div>${html}</div>${input ? `<div style="margin-top:10px"><label class="sub">${esc(input.label)}</label><input id="dlgin" style="width:100%;margin-top:4px" value="${esc(input.value || "")}"></div>` : ""}
+      ${select ? `<div style="margin-top:10px"><label class="sub">${esc(select.label)}</label><select id="dlgsel" style="width:100%;margin-top:4px">${select.options.map(o => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join("")}</select></div>` : ""}
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">${buttons.map((b, i) => `<button data-i="${i}" class="${b.primary ? "primary" : ""}">${esc(b.label)}</button>`).join("")}</div></div>`;
-    const close = v => { const t = box.querySelector("#dlgin")?.value?.trim() ?? ""; box.remove(); done({ value: v, input: t }); };
+    const close = v => { const t = box.querySelector("#dlgin")?.value?.trim() ?? "", sel = box.querySelector("#dlgsel")?.value ?? ""; box.remove(); done({ value: v, input: t, select: sel }); };
     box.querySelectorAll("button").forEach(b => b.onclick = () => close(buttons[+b.dataset.i].value));
     box.onclick = e => { if (e.target === box) close(null); };
     document.body.appendChild(box);
@@ -142,6 +143,16 @@ function render() {
 
 // ---------- sources ----------
 
+// What the Lightroom catalogs say about a folder: known as soon as it is added (from the catalogs' lists), before importing.
+function lrNote(v) {
+  const cats = Object.entries(v.lightroom || {});
+  if (!cats.length) return LRCOUNT() ? `<div class="sub">in no Lightroom catalog</div>` : "";
+  const list = cats.map(([n, c]) => `${esc(n)} ${num(c)}`).join(", ");
+  return `<div class="sub" title="Photos the Lightroom catalogs list inside this folder">Lightroom: ${list}</div>`
+    + (v.photos ? `<div class="sub">${num(v.in_lightroom)} of ${num(v.photos)} in a catalog</div>` : "");
+}
+const LRCOUNT = () => SOURCES.filter(x => x.source.kind === "lightroom").length;
+
 // Sources: folders. Mac Photos: Photos libraries and this account's System Photos library. (Lightroom: lightroomPage.)
 function sourcesPage(tab) {
   const list = SOURCES.filter(v => tab === "photos" ? v.source.kind === "library" || v.source.kind === "photos" : v.source.kind === "folder");
@@ -152,7 +163,8 @@ function sourcesPage(tab) {
       : `<div class="sub">${s.machine ? "Not found on this Mac." : "Drive not connected."}</div>`;
     return `<tr><td><b>${esc(s.name)}</b> <span class="sub">${KIND[s.kind]}</span><div class="sub mono">${esc(s.path || "System Photo Library of " + s.user)}</div>${status}</td>
       <td>${where}</td>
-      <td class="r num">${num(v.photos)}<div class="sub">${num(v.hashed)} compared by content${v.videos ? `, ${num(v.videos)} videos` : ""}</div></td>
+      <td class="r num">${num(v.photos)}<div class="sub">${num(v.hashed)} compared by content${v.videos ? `, ${num(v.videos)} videos` : ""}</div>
+        ${s.kind === "folder" ? lrNote(v) : ""}</td>
       <td class="sub">${when(s.imported)}</td>
       <td class="r"><div class="btns" style="justify-content:flex-end">
         ${v.here ? `<button class="${s.imported ? "" : "primary"}" ${S.busy ? "disabled" : ""} onclick="actions.importSource('${s.id}', '${s.kind}')">${s.imported ? "Import again" : "Import"}</button>` : ""}
@@ -480,9 +492,10 @@ function coverage() {
         <div><a href="javascript:void(0)" onclick="OPEN_SRC['${l.source}']=!${open}; render()">${open ? "▾" : "▸"} <b>${esc(l.name)}</b></a> <span class="where ${l.here ? "" : "away"}">${esc(l.place)}</span>
           <span class="sub">${num(l.photos)} photos · ${bytes(l.bytes)} · ${num(l.folders.length)} folder${l.folders.length === 1 ? "" : "s"}</span></div>
         <div class="btns" style="margin:0">${l.here ? `<button ${S.busy || !pick.size ? "disabled" : ""} onclick="actions.addToPhotos('${l.source}', true)">Add the ${pick.size ? num(pick.size) + " " : ""}chosen folder${pick.size === 1 ? "" : "s"} to Photos…</button>
-          <button ${S.busy ? "disabled" : ""} onclick="actions.addToPhotos('${l.source}', false)">Add all to Photos…</button>` : `<span class="sub">Connect the drive (or use its Mac) to add them.</span>`}</div></div>
+          <button ${S.busy ? "disabled" : ""} onclick="actions.addToPhotos('${l.source}', false)">Add all to Photos…</button>
+          <button onclick="actions.addInLightroom('${l.source}')">Add ${pick.size ? "the chosen" : "all"} in Lightroom…</button>` : `<span class="sub">Connect the drive (or use its Mac) to add them.</span>`}</div></div>
       ${open ? `<div class="tw" style="margin-top:8px"><table><tr><th>${l.here ? `<input type="checkbox" title="All" ${pick.size && pick.size === Math.min(l.folders.length, MAX_DIRS) ? "checked" : ""} onchange="actions.pickAll('${l.source}', this.checked)">` : ""}</th><th>Folder</th><th class="r">Photos</th><th class="r">Size</th></tr>${rows}${more}</table></div>
-      <details style="margin-top:8px"><summary class="sub">For Lightroom: the folder paths</summary><p class="sub">In Lightroom Classic: <b>File → Import Photos and Video</b>, choose the folder, choose <b>Add</b> at the top (the files stay where they are), Import.
+      <details style="margin-top:8px"><summary class="sub">The folder paths</summary><p class="sub">In Lightroom Classic: <b>File → Import Photos and Video</b>, choose the folder, choose <b>Add</b> at the top (the files stay where they are), Import.
         Then read the catalog again here: the photos count as catalogued.</p>
         <textarea readonly rows="${Math.min(8, l.folders.length)}" class="mono" style="width:100%" onclick="this.select()">${esc(paths)}</textarea></details>` : ""}</div>`;
   }).join("");
@@ -493,7 +506,7 @@ function coverage() {
     <h2>In no catalog</h2>
     <p class="sub">Folder photos with no copy in a Lightroom catalog or Photos library (as the same file, or among the duplicates found).
       Catalogue them: <b>Add to Photos</b> copies them into this account's library, in an album, once per picture and never twice;
-      for <b>Lightroom</b>, the folder paths are under each source. Not worth keeping? Discard them in Review.</p>
+      <b>Add in Lightroom</b> opens Lightroom with the folders ready to import (Lightroom can only import them itself). Not worth keeping? Discard them in Review.</p>
     ${looseHtml || `<div class="empty">None. Every folder photo is in a catalog or library.</div>`}
     <h2>In more than one catalog</h2>
     <p class="sub">The same picture in several Lightroom catalogs or Photos libraries: as copies (duplicate groups: review them, discard the copies to tidy, and Clean moves
@@ -731,6 +744,22 @@ window.actions = {
     if (album == null) return;
     delete PICK[sid];
     act(() => post("add-to-photos", { source: sid, dirs, album }));
+  },
+  // Lightroom can't be asked to import: open it, with the folders in Finder (drag them onto it) and their paths on the clipboard.
+  addInLightroom: async sid => {
+    const l = COVER.loose.find(x => x.source === sid), pick = PICK[sid], dirs = pick?.size ? [...pick] : null;
+    const n = dirs ? l.folders.filter(f => pick.has(f.dir)).reduce((a, f) => a + f.photos, 0) : l.photos, nf = dirs ? dirs.length : l.folders.length;
+    const cats = (LRV || []).filter(c => c.here);
+    const d = await dialog({ title: "Add in Lightroom", html: `<p>${num(n)} photos in ${num(nf)} folder${nf === 1 ? "" : "s"} of <b>${esc(l.name)}</b>. PhotoCatalog can't import into Lightroom itself:
+        it opens Lightroom, shows ${nf === 1 ? "the folder" : "the folders"} in Finder and copies ${nf === 1 ? "its path" : "their paths"}. Then, in Lightroom:</p>
+        <ol style="margin:0 0 0 18px;padding:0"><li>Drag ${nf === 1 ? "the folder" : "each folder"} from Finder onto Lightroom (or <b>File → Import Photos and Video…</b> and choose it on the left).</li>
+        <li>At the top of the import window choose <b>Add</b>: the files stay where they are.</li><li>Click <b>Import</b>.</li></ol>
+        <p class="sub">Then click <b>Read again</b> on the catalog here: the photos count as catalogued.</p>`,
+      select: cats.length ? { label: "Open this catalog in Lightroom", options: [...cats.map(c => ({ value: c.source.id, label: c.source.name })), { value: "", label: "The one Lightroom opens" }] } : null,
+      buttons: [{ label: "Cancel", value: null }, { label: "Open Lightroom", value: "go", primary: true }] });
+    if (!d.value) return;
+    act(() => post("lightroom-open", { source: sid, dirs, catalog: d.select || null }),
+      r => `Lightroom is opening${r.catalog ? ` on ${r.catalog}` : ""}; ${r.folders === 1 ? "the folder is" : `the ${num(r.folders)} folders are`} in Finder and on the clipboard. After the import, click Read again on the catalog.`);
   },
   reviewMulti: () => {
     FILT = new Set(["phash"]); ONLY_VIDEO = false; ONLY_HERE = false; ACROSS = false; ONLY_CATS = true; saveFlow();

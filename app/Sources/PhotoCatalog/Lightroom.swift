@@ -197,13 +197,14 @@ enum Lightroom {
     static func trim(_ p: String) -> String { p.hasSuffix("/") && p.count > 1 ? String(p.dropLast()) : p }
 
     /// The Lightroom catalogs with entries inside the folder at `path` (a folder source before it moved), and how many.
-    static func entriesInside(_ cat: Catalog, folder s: Source) -> [(Source, Int)] {
+    /// `marked`: count the discards already moved away and marked too (they are still in the catalog).
+    static func entriesInside(_ cat: Catalog, folder s: Source, marked: Bool = true) -> [(Source, Int)] {
         cat.lock.lock(); defer { cat.lock.unlock() }
         let probe = Photo(key: "x")
         guard let k = Place.fileKey(s, probe) else { return [] }
         let prefix = String(k.dropLast(1))      // "<machine>:<path>/" or "<path>/"
         return cat.sources.values.filter { $0.kind == .lightroom }.compactMap { l in
-            let n = (cat.photos[l.id] ?? [:]).values.filter { Place.fileKey(l, $0)?.hasPrefix(prefix) == true }.count
+            let n = (cat.photos[l.id] ?? [:]).values.filter { (marked || $0.marked == nil) && Place.fileKey(l, $0)?.hasPrefix(prefix) == true }.count
             return n > 0 ? (l, n) : nil
         }.sorted { $0.0.name < $1.0.name }
     }

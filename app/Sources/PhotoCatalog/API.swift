@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import Photos
 
 /// What the page asks for (`window.webkit.messageHandlers.api`, or `--api` from the command line).
@@ -82,15 +83,20 @@ final class API: @unchecked Sendable {
     struct SourceView: Encodable {
         var source: Source; var place: String; var here: Bool; var onThisMac: Bool
         var photos: Int; var hashed: Int; var videos: Int
+        var lightroom: [String: Int]    // folder: catalog name → photos it lists inside the folder (known before importing)
+        var inLightroom: Int            // folder: its photos a catalog lists
     }
 
     func sourcesView() -> [SourceView] {
         cat.lock.lock(); defer { cat.lock.unlock() }
+        let lr = cat.lightroom.folder
         return cat.sources.values.map { s in
             let m = cat.photos[s.id] ?? [:]
+            let inside = s.kind == .folder ? Dictionary(Lightroom.entriesInside(cat, folder: s, marked: false).map { ($0.0.name, $0.1) }, uniquingKeysWith: +) : [:]
             return SourceView(source: s, place: Place.label(s, nil), here: Place.sourceHere(s),
                               onThisMac: s.machine == Machine.name && (s.kind != .photos || s.user == Machine.user),
-                              photos: m.count, hashed: m.values.filter { $0.hash != nil }.count, videos: m.values.filter { $0.video == true }.count)
+                              photos: m.count, hashed: m.values.filter { $0.hash != nil }.count, videos: m.values.filter { $0.video == true }.count,
+                              lightroom: inside, inLightroom: s.kind == .folder ? m.keys.filter { lr[Catalog.id(s.id, $0)] != nil }.count : 0)
         }.sorted { ($0.onThisMac ? 0 : 1, $0.source.name) < ($1.onThisMac ? 0 : 1, $1.source.name) }
     }
 
@@ -339,6 +345,21 @@ final class API: @unchecked Sendable {
             return try start("Adding photos of \(s.name) to Photos", commit: { "Add photos of \(s.name) to Photos: \($0)" }) { [cat] job in
                 try Coverage.addToPhotos(cat, ids: ids, album: a, job: job)
             }
+        case ("POST", "lightroom-open"):
+            // folders in no catalog, to import in Lightroom (it can't be asked to import): their paths on the
+            // clipboard, shown in Finder (drag them onto Lightroom), Lightroom opened (on the catalog chosen)
+            guard let sid = body["source"] as? String, let s = cat.sources[sid], s.kind == .folder else { throw AppError("Unknown folder source.") }
+            guard Place.sourceHere(s) else { throw AppError("\(s.name) is on \(Place.label(s, nil)): do this there.") }
+            let dirs = (body["dirs"] as? [String]).map(Set.init)
+            let chosen = (coverage().loose.first { $0.source == sid }?.folders ?? []).filter { dirs == nil || dirs!.contains($0.dir) }
+            guard !chosen.isEmpty else { throw AppError("No folder chosen.") }
+            let paths = chosen.map { ($0.dir.isEmpty ? s.path : (s.path as NSString).appendingPathComponent($0.dir)) }
+            let lrcat = (body["catalog"] as? String).flatMap { cat.sources[$0] }.flatMap { $0.kind == .lightroom && Place.sourceHere($0) ? $0 : nil }
+            let r = try runCommand("/usr/bin/open", ["-a", "Adobe Lightroom Classic"] + (lrcat.map { [$0.path] } ?? []))
+            guard r.status == 0 else { throw AppError("Lightroom Classic could not be opened: is it installed on this Mac?") }
+            DispatchQueue.main.async { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(paths.joined(separator: "\n"), forType: .string) }
+            reveal(URL(fileURLWithPath: paths.count == 1 ? paths[0] : s.path))
+            return try json(["folders": paths.count, "photos": chosen.reduce(0) { $0 + $1.photos }, "catalog": lrcat?.name as Any])
         case ("POST", "reveal-folder"):
             guard let sid = body["source"] as? String, let s = cat.sources[sid], s.kind == .folder, Place.sourceHere(s) else { throw AppError("The folder is not on this Mac.") }
             let u = URL(fileURLWithPath: s.path).appendingPathComponent(body["dir"] as? String ?? "").standardizedFileURL
