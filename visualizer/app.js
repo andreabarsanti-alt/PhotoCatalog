@@ -22,7 +22,7 @@ const KIND = { folder: "Folder", lightroom: "Lightroom", library: "Photos librar
 let S = null, SOURCES = [], JOB = null, ERR = "", MSG = "", UPDATE = null, POLL = null;
 let FIELDS = [];
 // review state
-let GROUPS = [], ACTIVE = null, DETAIL = null, FILT = new Set(), SHOW_SETTLED = false, ONLY_VIDEO = false, ONLY_HERE = false, ACROSS = false, ONLY_CATS = false, HIDE_DISCARDED = false;
+let GROUPS = [], ACTIVE = null, DETAIL = null, FILT = new Set(), SHOW_SETTLED = false, SHOW_ACCEPTED = false, ONLY_VIDEO = false, ONLY_HERE = false, ACROSS = false, ONLY_CATS = false, HIDE_DISCARDED = false;
 // the flow: rules run in order on the groups that match the filters; kept between launches, saved as presets in the catalog
 let FLOW = { name: "", steps: [], replace: true, finish: true }, RESULT = null, PRESETS = [], DRAG = null;
 // a sequence: saved flows run in order (MODE switches the column between the two)
@@ -176,10 +176,18 @@ function visible(withSettled) {
     if (ONLY_CATS && g.catalogs < 2) return false;
     // settled: one file left (the same file in a folder and a catalog counts once). Groups in several catalogs
     // stay listed with that filter on: one file in two catalogs is what it looks for.
+    // accepted as not duplicates (all kept for good): hidden, and rules leave them alone
+    if (g.accepted && !SHOW_ACCEPTED) return false;
     const left = g.left ?? g.n - g.discards;
     if (!SHOW_SETTLED && !withSettled && left <= 1 && !ONLY_CATS) return false;
     return true;
   });
+}
+
+function hiddenNote(list) {
+  const acc = SHOW_ACCEPTED ? 0 : GROUPS.filter(g => g.accepted).length, settled = SHOW_SETTLED ? 0 : visible(true).length - list.length;
+  const parts = [settled ? `${num(settled)} settled` : "", acc ? `${num(acc)} accepted` : ""].filter(Boolean);
+  return parts.length ? ` (${parts.join(", ")} hidden)` : "";
 }
 
 function reviewPage() {
@@ -190,10 +198,10 @@ function reviewPage() {
       ${st.discard_outside ? `<span class="warnt" title="Discards of photos that are in no group (decided before the last Find duplicates). Clean & export still handles them.">· ${num(st.discard_outside)} of them in no group</span>` : ""}</div>
     ${MODE === "seq" ? seqPanel() : flowPanel()}
     <div class="rv"><div class="rv-left">
-      <div class="sigf vt">${chip(SHOW_SETTLED, "SHOW_SETTLED=!SHOW_SETTLED", "Show settled", "Also list the groups with one photo left")}${chip(HIDE_DISCARDED, "HIDE_DISCARDED=!HIDE_DISCARDED", "Hide discarded", "Hide the discarded photos of a group")}</div>
-      <div class="sub" style="padding:6px 12px;border-bottom:1px solid var(--ln)">${num(list.length)} groups listed${SHOW_SETTLED ? "" : ` (${num(visible(true).length - list.length)} settled hidden)`}</div>
+      <div class="sigf vt">${chip(SHOW_SETTLED, "SHOW_SETTLED=!SHOW_SETTLED", "Show settled", "Also list the groups with one photo left")}${chip(SHOW_ACCEPTED, "SHOW_ACCEPTED=!SHOW_ACCEPTED", "Show accepted", "Also list the groups you accepted as not duplicates (all photos kept)")}${chip(HIDE_DISCARDED, "HIDE_DISCARDED=!HIDE_DISCARDED", "Hide discarded", "Hide the discarded photos of a group")}</div>
+      <div class="sub" style="padding:6px 12px;border-bottom:1px solid var(--ln)">${num(list.length)} groups listed${hiddenNote(list)}</div>
       <div class="glist" id="glist">${list.map(g => `<div class="gi ${ACTIVE === g.id ? "on" : ""}" onclick="actions.open(${g.id})">
-          <div class="nm">${esc(g.label || "group " + g.id)}</div><div class="sub">${g.n} photos${g.discards ? `, ${g.discards} discarded` : ""}${dots(g)}</div></div>`).join("")
+          <div class="nm">${g.accepted ? `<span class="pill ok">accepted</span> ` : ""}${esc(g.label || "group " + g.id)}</div><div class="sub">${g.n} photos${g.discards ? `, ${g.discards} discarded` : ""}${dots(g)}</div></div>`).join("")
           || `<div class="empty">${GROUPS.length ? "No group to list." : `No groups yet: <a href="#/find">find duplicates</a>.`}</div>`}</div>
     </div><div class="rv-right" id="detail">${detailHtml()}</div></div>`;
 }
@@ -363,7 +371,10 @@ function detailHtml() {
   const ids = JSON.stringify(ps.map(p => p.id));
   return `<div class="hd"><h2 style="margin:0">Group ${DETAIL.id} · ${ps.length} photos</h2><div class="btns" style="margin:0">
       <button onclick='actions.decide(${esc(ids)}, "keep")'>Keep all</button><button onclick='actions.decide(${esc(ids)}, "discard")'>Discard all</button>
-      <button onclick='actions.decide(${esc(ids)}, null)'>Clear</button></div></div>
+      <button onclick='actions.decide(${esc(ids)}, null)'>Clear</button>
+      ${DETAIL.accepted ? "" : `<button title="These are not duplicates: keep every photo and take the group off the list for good (a new Find duplicates does not bring it back, unless another copy joins it)" onclick="actions.accept(${DETAIL.id})">Keep all for good</button>`}</div></div>
+    ${DETAIL.accepted ? `<div class="sub" style="margin:6px 0"><span class="pill ok">Accepted</span> Not duplicates: all photos kept for good; hidden from the list and left alone by rules.
+      <a href="javascript:void(0)" onclick="actions.accept(${DETAIL.id}, true)">Undo</a></div>` : ""}
     <div class="sigs">${SIGNALS.map(k => `<span class="sig ${DETAIL.signals[k] ? "y" : ""}" title="${SIG_HELP[k]}">${DETAIL.signals[k] ? "✓" : "✗"} ${SIG[k]}</span>`).join("")}</div>
     <div class="cards">${ps.map(card).join("")}</div>`;
 }
@@ -492,6 +503,15 @@ window.actions = {
     if (g && DETAIL) { g.discards = DETAIL.photos.filter(p => p.decision === "discard").length; g.left = DETAIL.left; g.catalogs = DETAIL.catalogs; }
     const scroll = $("glist")?.scrollTop, dscroll = $("detail")?.scrollTop;
     render(); if ($("glist")) $("glist").scrollTop = scroll; if ($("detail")) $("detail").scrollTop = dscroll;
+  },
+  // not duplicates: keep all for good and go on to the next group of the list (undo: list it again)
+  accept: async (id, undo) => {
+    const before = visible(), i = before.findIndex(g => g.id === id);
+    try { S.stats = await post("accept", { group: id, undo: !!undo }); GROUPS = await get("groups"); } catch (e) { ERR = e.message; render(); return; }
+    const after = visible(), next = undo ? id : (after.find(g => before.findIndex(x => x.id === g.id) > i) || after[after.length - 1])?.id;
+    const scroll = $("glist")?.scrollTop;
+    if (next != null) { ACTIVE = next; DETAIL = await get("group/" + next).catch(() => null); } else { ACTIVE = null; DETAIL = null; }
+    render(); if ($("glist")) $("glist").scrollTop = scroll;
   },
   toggleSignal: k => { FILT.has(k) ? FILT.delete(k) : FILT.add(k); saveFlow(); render(); },
   addStep: async () => {

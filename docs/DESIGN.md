@@ -34,6 +34,7 @@ repository (a setting: **Data Repository…**). All text, one record per line, s
 | `decisions.jsonl` | `id` (`<source>/<key>`), `action` (keep / discard), `at`, `done` (what was done with a discard), `by` ("rule" when a rule made it; none: by hand) |
 | `presets.jsonl` | Review flows: `name`, `at`, `steps` (`action`, `field`, `op`, `value`, `negate`), `signals`, `video`, `here`, `replace`, `finish`; a sequence has `presets` (names, run in order) instead of steps; `deleted` marks a deleted one, so a Sync does not bring it back |
 | `groups.jsonl` | `id`, `score`, `signals` (all eight), `photos` |
+| `accepted.jsonl` | **Keep all for good**: `photos` (sorted ids) accepted as not duplicates of each other, `at`; `deleted` marks an undone one, so a Sync does not bring it back. A group made only of such photos (`Catalog.isAccepted`) is hidden in Review and skipped by rules; Find duplicates still forms it, so a new copy joining it shows the group again. Its photos are kept by hand, and Clear decisions leaves them kept |
 
 `.gitattributes` merges `*.jsonl` with `merge=union`: two Macs changing the catalog at the same time keep both
 sides' lines, and the app keeps one record per id (decisions: the newest `at`), then rewrites the files

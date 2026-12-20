@@ -254,6 +254,7 @@ enum Duplicates {
         var changed = 0
         let twins = cat.twins
         for g in cat.groups where only == nil || only!.contains(g.id) {
+            if cat.isAccepted(g.photos) { continue }    // accepted as not duplicates: all kept, for good
             if action == "keep_unique" {
                 // one file left (records of the same file in several sources count once): keep it, in all of them
                 let survivors = g.photos.filter { cat.decisions[$0]?.action != "discard" }

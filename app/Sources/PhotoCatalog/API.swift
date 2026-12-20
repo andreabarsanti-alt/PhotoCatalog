@@ -89,6 +89,7 @@ final class API: @unchecked Sendable {
     struct GroupRow: Encodable { var id: Int; var n: Int; var discards: Int; var label: String; var score: Int; var signals: [String: Bool]; var video: Bool; var here: Int; var disks: Int
         var left: Int           // different files not discarded (the same file in several sources counts once)
         var catalogs: Int       // Lightroom catalogs and Photos libraries with a photo of it not discarded
+        var accepted: Bool      // accepted as not duplicates (all kept, for good)
     }
 
     /// The Lightroom catalogs and Photos libraries these photos are in.
@@ -107,7 +108,8 @@ final class API: @unchecked Sendable {
             return GroupRow(id: g.id, n: g.photos.count, discards: g.photos.filter { cat.decisions[$0]?.action == "discard" }.count,
                             label: names.prefix(2).joined(separator: " / "), score: g.score, signals: g.signals,
                             video: ps.contains { $0.1.video == true }, here: ps.filter { Place.here($0.0, $0.1) }.count,
-                            disks: Set(ps.map { Place.disk($0.0, $0.1) }).count, left: Duplicates.files(alive, twins), catalogs: catalogCount(alive))
+                            disks: Set(ps.map { Place.disk($0.0, $0.1) }).count, left: Duplicates.files(alive, twins), catalogs: catalogCount(alive),
+                            accepted: cat.isAccepted(g.photos))
         }
     }
 
@@ -130,7 +132,8 @@ final class API: @unchecked Sendable {
                     "same": (twins[id] ?? []).compactMap { cat.photo($0).map { "\(KindName.of($0.0.kind)) “\($0.0.name)”" } }]
         }
         let alive = g.photos.filter { cat.decisions[$0]?.action != "discard" }
-        return ["id": g.id, "signals": g.signals, "photos": photos, "left": Duplicates.files(alive, twins), "catalogs": catalogCount(alive)]
+        return ["id": g.id, "signals": g.signals, "photos": photos, "left": Duplicates.files(alive, twins), "catalogs": catalogCount(alive),
+                "accepted": cat.isAccepted(g.photos)]
     }
 
     func stats() -> [String: Any] {
@@ -240,12 +243,24 @@ final class API: @unchecked Sendable {
             cat.lock.unlock()
             commitSoon("Decisions")
             return try json(stats())
+        case ("POST", "accept"):
+            // not duplicates: keep every photo of the group (by hand) and leave the group out for good; undo: take that back
+            guard let gid = body["group"] as? Int, let g = cat.groups.first(where: { $0.id == gid }) else { throw AppError("Unknown group.") }
+            let undo = body["undo"] as? Bool ?? false
+            cat.lock.lock()
+            if !undo { for id in g.photos { Duplicates.decide(cat, id, "keep") } }
+            do { try cat.setAccepted(g.photos, !undo); try cat.saveDecisions() } catch { cat.lock.unlock(); throw error }
+            cat.lock.unlock()
+            git.commit(undo ? "Group \(gid) is a duplicate group again" : "Keep all \(g.photos.count) photos of group \(gid): not duplicates")
+            return try json(stats())
         case ("POST", "reset-decisions"):
             cat.lock.lock()
             // with no groups given: every decision not handled yet, those of photos outside the groups included
             let only = (body["groups"] as? [Int]).map(Set.init)
             let ids = Set(cat.groups.filter { only == nil || only!.contains($0.id) }.flatMap(\.photos))
-            cat.decisions = cat.decisions.filter { $0.value.done != nil || (only != nil && !ids.contains($0.key)) }
+            // the photos accepted as not duplicates stay kept
+            let keptForGood = Set(cat.accepted.values.filter { $0.deleted != true }.flatMap(\.photos))
+            cat.decisions = cat.decisions.filter { $0.value.done != nil || (only != nil && !ids.contains($0.key)) || keptForGood.contains($0.key) }
             try cat.saveDecisions()
             cat.lock.unlock()
             git.commit("Clear decisions")

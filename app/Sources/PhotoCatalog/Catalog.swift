@@ -6,6 +6,7 @@ import Foundation
 //   photos/<source id>.jsonl one photo per line, sorted by key
 //   decisions.jsonl          one keep/discard decision per line, sorted by photo id
 //   groups.jsonl             duplicate groups found by the last search, one per line
+//   accepted.jsonl           photos accepted as not duplicates of each other (all kept), one set per line
 // A photo's id is "<source id>/<key>": the key is its path relative to the folder (folders), its absolute path
 // (Lightroom), its Photos identifier (system Photos library) or its UUID (Photos library at a path). Everything is held in memory while the app runs.
 // Every file has one record per line and .gitattributes merges them with `merge=union`: changes made on two Macs
@@ -96,6 +97,15 @@ struct Preset: Codable {
     var deleted: Bool? = nil
 }
 
+/// Photos the user keeps together for good: a group made only of them is not a duplicate group (hidden in Review,
+/// left alone by rules). Undoing leaves a line marked deleted, so that a Sync does not bring it back.
+struct Accepted: Codable {
+    var photos: [String]            // sorted
+    var at: String
+    var deleted: Bool? = nil
+    var key: String { photos.joined(separator: "\n") }
+}
+
 struct Group: Codable {
     var id: Int
     var score: Int
@@ -111,6 +121,7 @@ final class Catalog: @unchecked Sendable {
     var decisions: [String: Decision] = [:]
     var groups: [Group] = []
     private(set) var presets: [String: Preset] = [:]
+    private(set) var accepted: [String: Accepted] = [:]
     private var twinCache: [String: [String]]?
 
     /// Photo id → the ids of the other photos that are the same file (in other sources). Kept until photos change.
@@ -139,6 +150,7 @@ final class Catalog: @unchecked Sendable {
     var decisionsFile: URL { root.appendingPathComponent("decisions.jsonl") }
     var groupsFile: URL { root.appendingPathComponent("groups.jsonl") }
     var presetsFile: URL { root.appendingPathComponent("presets.jsonl") }
+    var acceptedFile: URL { root.appendingPathComponent("accepted.jsonl") }
     func photosFile(_ id: String) -> URL { root.appendingPathComponent("photos/\(id).jsonl") }
 
     /// Reads everything from the files (at start and after a Sync brought changes).
@@ -154,16 +166,18 @@ final class Catalog: @unchecked Sendable {
         }
         decisions = Dictionary(readLines(decisionsFile, Decision.self).map { ($0.id, $0) }, uniquingKeysWith: { a, b in a.at >= b.at ? a : b })
         presets = Dictionary(readLines(presetsFile, Preset.self).map { ($0.name, $0) }, uniquingKeysWith: { a, b in (a.at ?? "") >= (b.at ?? "") ? a : b })
+        accepted = Dictionary(readLines(acceptedFile, Accepted.self).map { ($0.key, $0) }, uniquingKeysWith: { a, b in a.at >= b.at ? a : b })
         groups = Array(Dictionary(readLines(groupsFile, Group.self).map { ($0.id, $0) }, uniquingKeysWith: { _, b in b }).values).sorted { $0.id < $1.id }
     }
 
     /// Rewrites every file from memory (after a merge left two lines for one record). True if anything changed.
     func normalize() throws -> Bool {
         lock.lock(); defer { lock.unlock() }
-        let files = [sourcesFile, decisionsFile, groupsFile, presetsFile] + sources.keys.map(photosFile)
+        let files = [sourcesFile, decisionsFile, groupsFile, presetsFile, acceptedFile] + sources.keys.map(photosFile)
         let before = files.map { try? Data(contentsOf: $0) }
         try saveSources(); try saveDecisions(); try saveGroups()
         if !presets.isEmpty { try writeLines(presets.values.sorted { $0.name < $1.name }, to: presetsFile) }
+        if !accepted.isEmpty { try saveAccepted() }
         for id in sources.keys { try savePhotos(id) }
         return files.map { try? Data(contentsOf: $0) } != before
     }
@@ -214,6 +228,30 @@ final class Catalog: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         presets[p.name] = p
         try writeLines(presets.values.sorted { $0.name < $1.name }, to: presetsFile)
+    }
+
+    func saveAccepted() throws {
+        lock.lock(); defer { lock.unlock() }
+        try writeLines(accepted.values.sorted { $0.key < $1.key }, to: acceptedFile)
+    }
+
+    /// Whether these photos were all accepted together as not duplicates.
+    func isAccepted(_ ids: [String]) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard let first = ids.first else { return false }
+        return accepted.values.contains { a in a.deleted != true && a.photos.contains(first) && Set(a.photos).isSuperset(of: ids) }
+    }
+
+    /// Keeps these photos together for good (`accept` true), or takes back every acceptance that covers them.
+    func setAccepted(_ ids: [String], _ accept: Bool) throws {
+        lock.lock(); defer { lock.unlock() }
+        if accept {
+            let a = Accepted(photos: ids.sorted(), at: isoNow())
+            accepted[a.key] = a
+        } else {
+            for (k, a) in accepted where a.deleted != true && Set(a.photos).isSuperset(of: ids) { accepted[k]?.deleted = true; accepted[k]?.at = isoNow() }
+        }
+        try saveAccepted()
     }
 
     // MARK: changes
