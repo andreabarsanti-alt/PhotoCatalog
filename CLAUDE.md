@@ -12,6 +12,10 @@ Python 1.x app on 2026-12-07; the Python code is in git history only.
   `--choose <path>` answers the folder/file pickers on the command line, e.g.
   `app/.build/debug/PhotoCatalog --data <d> --choose <folder> --api /api/add --post '{"kind":"folder"}'`;
   `--api` waits for the job it starts and prints its log.
+- Backup Manager's data is the source for files (docs/DESIGN.md). With `--data`, it is used only when `--bm <data folder>` is
+  given: use a scratch copy or a made-up one, never the real one. A copy still holds the real drives' paths: don't prepare,
+  scan, read or clean with it. `PC_BACKUPMANAGER=<program>` is the Backup Manager to report changes to (else the installed
+  one). `PC_SPLIT_ABOVE=<bytes>` tests the split of large files.
 - This Mac's name: `/Users/Shared/.machine-name`, shared with BackupManager. Sources belong to a Mac (or to an
   external drive); never act on photos that `Place.here` says are not reachable here.
 - Build: `scripts/build-app.sh`; check views with `PC_SNAPSHOT=<png> PC_WAIT=3 [PC_EVAL=<js> PC_EVAL_WAIT=<s>] build/…/PhotoCatalog --data <d> --route '#/review'`.

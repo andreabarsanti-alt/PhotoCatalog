@@ -239,6 +239,9 @@ final class API: @unchecked Sendable {
             return try json(["message": what.isEmpty ? "Nothing to discard: this Mac has GitHub's version"
                              : "Took GitHub's version; \(what) dropped (kept in the data folder as git tag \(r.tag))"])
         case ("POST", "add"): return try addSource(body["kind"] as? String ?? "", path: body["path"] as? String)
+        case ("GET", "found"): return try JSON.string(foundView())
+        case ("POST", "found"): return try readFound(body["paths"] as? [String] ?? [])
+        case ("POST", "videos"): return try videosRequest(parts.dropFirst().first ?? "", body)
         case (_, "shared"): return try sharedRequest(method, parts.dropFirst().first ?? "", body)
         case ("GET", "lightroom"): return try JSON.string(lightroomView())
         case ("POST", "lightroom-move"): return try lightroomMove(body)
@@ -279,6 +282,9 @@ final class API: @unchecked Sendable {
         case ("POST", "find"):
             let sigs = (body["signals"] as? [String] ?? ["phash"]).filter { Duplicates.signals.contains($0) }
             guard !sigs.isEmpty else { throw AppError("Choose at least one signal.") }
+            // without their lists these photos would drop out of the groups
+            let un = unlisted
+            guard un.isEmpty else { throw AppError("Backup Manager's list of \(un.map(\.name).joined(separator: ", ")) is not on this Mac: sync Backup Manager first, or remove the folder on the Photos tab.") }
             let and = (body["logic"] as? String) == "AND", keep = body["keep_resolved"] as? Bool ?? true, first = body["prepare"] as? Bool ?? false
             return try start(first ? "Preparing and finding duplicates" : "Finding duplicates", commit: { "Find duplicates (\(sigs.joined(separator: and ? " AND " : " OR "))): \($0)" }) { [self] job in
                 var pre = ""
@@ -404,6 +410,8 @@ final class API: @unchecked Sendable {
         case ("POST", "export"):
             let keptOnly = body["kept_only"] as? Bool ?? false
             guard let dest = choose("Choose the folder to copy the photos into (by date: YYYY/MM/DD)", "Export Here", true, [], true) else { return #"{"cancelled":true}"# }
+            guard !busy else { throw AppError("Wait until the running task ends.") }
+            try leaveOutDestination(dest)
             return try start("Exporting", commit: { _ in "Export" }) { [cat] job in try Actions.export(cat, keptOnly: keptOnly, to: dest, job: job) }
         case ("POST", "reveal"):
             guard let id = body["id"] as? String, let (s, p) = cat.photo(id), Place.here(s, p), let f = Place.file(s, p),
@@ -596,12 +604,13 @@ final class API: @unchecked Sendable {
         switch s.kind {
         case .folder:
             guard let dest = choose("Choose where to move the discarded photos of \(s.name) (by date: YYYY/MM/DD)", "Move Here", true, [], true) else { return #"{"cancelled":true}"# }
-            if dest.standardizedFileURL.path.hasPrefix(s.path + "/") || dest.standardizedFileURL.path == s.path { throw AppError("Choose a folder outside \(s.path).") }
+            guard !busy else { throw AppError("Wait until the running task ends.") }
+            try leaveOutDestination(dest, from: s)
             let mark = name.isEmpty ? nil : Actions.Mark(name: name, keyword: (body["mode"] as? String) == "keyword", backup: body["backup"] as? Bool ?? true)
-            return try start("Moving discards of \(s.name)", commit: { "Clean \(s.name): \($0)" }) { [cat] job in try Actions.moveFolderDiscards(cat, source: sid, to: dest, mark: mark, job: job) }
+            return try start("Moving discards of \(s.name)", commit: { "Clean \(s.name): \($0)" }) { [cat, bm] job in try Actions.moveFolderDiscards(cat, source: sid, to: dest, mark: mark, bm: bm, job: job) }
         case .photos, .library:
             let album = name.isEmpty ? "PhotoCatalog Discards" : name
-            return try start("Adding discards to “\(album)”", commit: { "Clean \(s.name): \($0)" }) { [cat] job in try Actions.addToAlbum(cat, source: sid, album: album, job: job) }
+            return try start("Adding discards to “\(album)”", commit: { "Clean \(s.name): \($0)" }) { [cat, bm] job in try Actions.addToAlbum(cat, source: sid, album: album, bm: bm, job: job) }
         case .lightroom:
             let keyword = (body["mode"] as? String) == "keyword"
             let n = name.isEmpty ? "PhotoCatalog Discards" : name

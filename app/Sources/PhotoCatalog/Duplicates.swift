@@ -162,7 +162,8 @@ enum Duplicates {
     static func find(_ cat: Catalog, signals sigs: [String], and: Bool, keepResolved: Bool, job: Job) throws -> (groups: Int, photos: Int) {
         cat.lock.lock(); defer { cat.lock.unlock() }
         let excluded = keepResolved ? resolved(cat) : []
-        let items = cat.all().filter { !excluded.contains($0.0) }.map { Item(id: $0.0, p: $0.2) }
+        // videos have their own, simpler way (Videos.swift)
+        let items = cat.all().filter { $0.2.video != true && !excluded.contains($0.0) }.map { Item(id: $0.0, p: $0.2) }
         job.say("\(items.count) photos compared" + (excluded.isEmpty ? "" : "; \(excluded.count) in settled groups kept as they are"))
         let raw = and ? groupAnd(items, sigs) : groupOr(items, sigs)
         var scored: [(Int, [String: Bool], [String])] = []

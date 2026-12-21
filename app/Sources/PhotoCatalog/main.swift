@@ -464,7 +464,7 @@ func runCLI() -> Never {
 }
 
 if ["--api", "--hash"].contains(where: CommandLine.arguments.contains) { runCLI() }
-if let o = CommandLine.arguments.dropFirst().first(where: { $0.hasPrefix("--") && !["--route", "--data"].contains($0) }) {
+if let o = CommandLine.arguments.dropFirst().first(where: { $0.hasPrefix("--") && !["--route", "--data", "--bm"].contains($0) }) {
     print("Unknown option \(o)"); exit(2)
 }
 

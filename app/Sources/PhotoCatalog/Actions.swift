@@ -68,15 +68,42 @@ enum Actions {
         return u
     }
 
+    /// Leaves out the discarded videos that are not (or can't be shown now to be) the same file as a copy that stays. One that
+    /// is different is no discard any more. Also returns what to say about them.
+    static func checkedVideos(_ cat: Catalog, _ list: [(String, Source, Photo)], _ bm: BackupManager?, _ job: Job) throws -> ([(String, Source, Photo)], String) {
+        let n = list.filter { $0.2.video == true }.count
+        guard n > 0 else { return (list, "") }
+        let checker = Videos.Checker(cat, bm, job)
+        var out: [(String, Source, Photo)] = [], i = 0, different: [String] = [], later = 0
+        for x in list {
+            guard x.2.video == true else { out.append(x); continue }
+            i += 1; job.step(i, n, "Comparing with the copy that stays: \(x.2.orig ?? x.2.name ?? "")")
+            switch checker.check(x.0) {
+            case .same: out.append(x)
+            case .different: different.append(x.0); job.say("Not a copy, left in place: \(x.2.key) has the size of the others but not their content")
+            case .later(let why): later += 1; job.say("Left for later: \(x.2.key): \(why)")
+            }
+            if job.isCancelled { throw AppError("Stopped while comparing: nothing was moved.") }
+        }
+        if !different.isEmpty {
+            cat.lock.lock(); defer { cat.lock.unlock() }
+            // kept by hand, so that a rule does not discard it again
+            for id in different { Duplicates.decide(cat, id, "keep") }
+            try cat.saveDecisions()
+        }
+        return (out, (different.isEmpty ? "" : "; \(different.count) videos are not copies after all: kept") + (later == 0 ? "" : "; \(later) videos left for later (see Details)"))
+    }
+
     /// How folder discards that Lightroom catalogs list are marked there.
     struct Mark { var name: String; var keyword: Bool; var backup: Bool }
 
     /// Folder discards: moved into `dest` (YYYY/MM/DD), then forgotten by the catalog (they are no longer in the folder).
     /// Those that Lightroom catalogs list are first marked in them (`mark`), so Lightroom shows what to remove; a
     /// discard listed by a catalog this Mac cannot change now stays in place.
-    static func moveFolderDiscards(_ cat: Catalog, source sid: String, to dest: URL, mark: Mark?, job: Job) throws -> String {
+    static func moveFolderDiscards(_ cat: Catalog, source sid: String, to dest: URL, mark: Mark?, bm: BackupManager?, job: Job) throws -> String {
         let twins = cat.twins
-        var list = discardsHere(cat, sid), shared = 0
+        var shared = 0
+        var (list, videos) = try checkedVideos(cat, discardsHere(cat, sid), bm, job)
         list = list.filter { x in
             guard let other = keptElsewhere(cat, x.0, twins) else { return true }
             shared += 1
@@ -110,17 +137,18 @@ enum Actions {
             list = list.filter { !blocked.contains($0.0) }
         }
         let fm = FileManager.default
-        var moved = Set<String>(), failed = 0
+        var moved = Set<String>(), failed = 0, gone = 0
         for (i, (id, s, p)) in list.enumerated() {
             if job.isCancelled { break }
             guard let f = Place.file(s, p) else { continue }
-            let dir = datedFolder(dest, p)
+            // a video was never opened: its date is read now, for the folder it goes to
+            let dir = datedFolder(dest, p.video == true && p.taken == nil ? Media.read(path: f, key: p.key, hashing: false) ?? p : p)
             do {
                 try fm.createDirectory(at: dir, withIntermediateDirectories: true)
                 let to = freeName(dir, p.name ?? (f as NSString).lastPathComponent)
                 try fm.moveItem(at: URL(fileURLWithPath: f), to: to)
                 job.touch(f, gone: true); job.touch(to.path)
-                moved.insert(id)
+                moved.insert(id); gone += 1
                 if list.count <= 200 { job.say("Moved \(p.key)") }
             } catch { failed += 1; job.say("Could not move \(f): \(error.localizedDescription)") }
             job.step(i + 1, list.count, p.name ?? "")
@@ -128,7 +156,7 @@ enum Actions {
         }
         job.flushTouched()
         try cat.forget(moved)
-        return "Moved \(list.count - failed) photos to \(dest.path)" + (failed > 0 ? "; \(failed) could not be moved" : "")
+        return "Moved \(gone) file\(gone == 1 ? "" : "s") to \(dest.path)" + videos + (failed > 0 ? "; \(failed) could not be moved" : "")
             + (markedText.isEmpty ? "" : "; marked in Lightroom (\(markedText.joined(separator: ", ")) with the \(mark!.keyword ? "keyword" : "collection") “\(mark!.name)”): remove them there")
             + (blocked.isEmpty ? "" : "; \(blocked.count) left in place: a Lightroom catalog that lists them is not on this Mac")
             + (shared > 0 ? "; \(shared) left in place because another folder source keeps the same file: keep them here, or discard them there too" : "")
@@ -143,9 +171,9 @@ enum Actions {
 
     /// Photos library discards: added to an album (Photos asks before anything is deleted, so deleting stays yours).
     /// A library at a path is reached through Photos too, so it must be the System Photo Library while this runs.
-    static func addToAlbum(_ cat: Catalog, source sid: String, album: String, job: Job) throws -> String {
+    static func addToAlbum(_ cat: Catalog, source sid: String, album: String, bm: BackupManager?, job: Job) throws -> String {
         try Importer.photosAccess(write: true)
-        let list = discardsHere(cat, sid)
+        let (list, videos) = try checkedVideos(cat, discardsHere(cat, sid), bm, job)
         let library = cat.sources[sid]?.kind == .library
         let byId = Dictionary(list.map { (library ? $0.2.key + "/L0/001" : $0.2.key, $0.0) }, uniquingKeysWith: { a, _ in a })
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: Array(byId.keys), options: nil)
@@ -171,7 +199,7 @@ enum Actions {
         try markDone(cat, done, "album \(album)")
         let missing = list.count - found.count
         return "Added \(done.count) photos to the album “\(album)” in Photos" + (missing > 0 ? "; \(missing) are no longer in the library" : "")
-            + ". Review the album in Photos and delete them there."
+            + videos + ". Review the album in Photos and delete them there."
     }
 
     /// The album of that name in the System Photo Library, created if needed.

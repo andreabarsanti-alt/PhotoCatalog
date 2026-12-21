@@ -366,7 +366,7 @@ final class Catalog: @unchecked Sendable {
         let parts = ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "jsonl" }
         return [photosFile(id)] + parts.sorted { $0.path < $1.path }
     }
-    nonisolated(unsafe) static var splitAbove = 50_000_000
+    static let splitAbove = ProcessInfo.processInfo.environment["PC_SPLIT_ABOVE"].flatMap(Int.init) ?? 50_000_000
 
     // MARK: saving
 

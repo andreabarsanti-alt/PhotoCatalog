@@ -119,7 +119,7 @@ enum Importer {
     /// (or tried: a file that can't be decoded is compared by its details only).
     static func prepared(_ s: Source, _ p: Photo) -> Bool {
         switch s.kind {
-        case .folder: return (p.v ?? 0) >= Media.detailsVersion
+        case .folder: return p.video == true || (p.v ?? 0) >= Media.detailsVersion      // videos are compared by size
         case .library, .photos: return p.video == true || p.hash != nil || p.v != nil
         case .lightroom: return true
         }

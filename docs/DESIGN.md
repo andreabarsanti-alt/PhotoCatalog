@@ -9,6 +9,9 @@
 | `main.swift` | window, menus, data folder, this Mac's name, `photo://preview/<id>` previews, command line (`--api`, `--hash`) |
 | `API.swift` | requests from the page (`window.webkit.messageHandlers.api`); one background job at a time, committed when it ends |
 | `Catalog.swift` | the catalog in memory and its files; `Place`: where a photo is and whether this Mac can reach it |
+| `BackupManager.swift` | Backup Manager's data (read only): its drives, Mac folders, file lists and checksums; requests to its app |
+| `Shared.swift` | its folders as sources: following the lists, what is left out (`Exclusions`), changes waiting to be reported |
+| `Videos.swift` | videos of the same size; the comparison before one is moved; catalogs and libraries found in the lists |
 | `Import.swift` | folders (listed from the file system; prepared with ImageIO), the system Photos library (PhotoKit); `Importer.prepared` |
 | `Lightroom.swift` | Lightroom catalogs as an index of the folders (SQLite, read from a cached copy, never opened in place); writing: backup, marking discards, folders moved |
 | `Library.swift` | a Photos library at a path (`.photoslibrary`, on a drive too): its database (a copy) and originals, without Photos |
@@ -39,6 +42,33 @@ repository (a setting: **Data Repository…**). All text, one record per line, s
 `.gitattributes` merges `*.jsonl` with `merge=union`: two Macs changing the catalog at the same time keep both
 sides' lines, and the app keeps one record per id (decisions: the newest `at`), then rewrites the files
 (commit "Tidy after Sync"). A deleted line can come back if the other Mac changed the same place.
+
+## Backup Manager's folders (one source for files)
+
+Backup Manager's data folder says which files exist; PhotoCatalog never writes there. Each of its drives and Mac folders
+is a `folder` source with `bm` (its id there) and an id made from it (`Catalog.sharedId`), so every Mac makes the same one.
+Backup copies are not in use unless taken in (`useCopy`). `Catalog.follow` runs at launch, when the app becomes active and
+after Sync; it reads only lists whose files changed.
+
+- `photos/<source>.jsonl` holds only photos PhotoCatalog knows something of, matched to the list by path, size and date.
+  What is known of files not listed now stays (`spare`): a missing list never loses it. Above 50 MB the file is split
+  into 16 (`photos/<source>/`). Counts are not stored.
+- `excluded` (in `sources.jsonl`): folders left out; `x/.` is the files directly in `x`. Two Macs changing one source before
+  they sync: the newest `changed` wins.
+- Files PhotoCatalog moved, copied, changed or found missing (`Job.touch`) go to Backup Manager's `POST /api/files/recheck`
+  through its command line. Until that is done they wait in `.git/photocatalog-waiting.json`, and those moved away are hidden.
+- A destination of Clean or Export inside a followed folder is left out, so that discards don't come back as photos. If
+  it already holds followed photos, Clean refuses it for that source.
+- Find refuses to run while a folder in use has no list on this Mac: its photos would drop out of the groups.
+- `.lrcat`, `.photoslibrary` and `.fcpbundle` in the lists are offered to read (`foundView`); Final Cut is only shown.
+
+## Videos
+
+Not in Find: videos of exactly the same size are a set (`Videos.sets`), whatever their names; empty files are ignored, one
+file in several sources counts once. It needs only the lists. One copy outside Final Cut always stays. **Keep the first**
+decides by an order of places (`by: rule`), never over a decision by hand. Before Clean moves a discarded video,
+`Videos.Checker` compares it byte by byte with a copy that stays, or its SHA-256 with Backup Manager's when that copy is not
+connected: the same: moved; different: kept, and said; can't be compared: left for later. A hard link is not a copy.
 
 ## Listing and preparing
 

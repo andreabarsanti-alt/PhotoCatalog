@@ -346,6 +346,32 @@ extension API {
         }
     }
 
+    /// Files moved or copied to `dest` are not duplicates to look at again: a folder inside one followed here is left out,
+    /// unless it already holds photos that are followed (they must not disappear). `from`: the folder the files leave; they
+    /// can go to a folder inside it only when that one is left out.
+    func leaveOutDestination(_ dest: URL, from: Source? = nil) throws {
+        let p = dest.standardizedFileURL.path.precomposedStringWithCanonicalMapping
+        func inside(_ s: Source) -> String? {
+            let base = s.path.precomposedStringWithCanonicalMapping
+            for b in [base, "/private" + base] { if p == b { return "" }; if p.hasPrefix(b + "/") { return String(p.dropFirst(b.count + 1)) } }
+            return nil
+        }
+        if let from, from.bm == nil, inside(from) != nil { throw AppError("Choose a folder outside \(from.path).") }
+        var out: [(String, String)] = []
+        for s in cat.sources.values where s.bm != nil && s.machine == Place.machine(for: p) && cat.inUse(s) && cat.shared[s.id] != nil {
+            guard let dir = inside(s), dir.isEmpty || !Exclusions(s).has(dir) else { continue }
+            if dir.isEmpty || (cat.photos[s.id] ?? [:]).keys.contains(where: { $0.precomposedStringWithCanonicalMapping.hasPrefix(dir + "/") }) {
+                if s.id == from?.id { throw AppError("This folder holds photos of \(s.name) that PhotoCatalog follows. Choose a new or empty folder: it is then left out of PhotoCatalog, so that the discards don't come back.") }
+                continue
+            }
+            out.append((s.id, dir))
+        }
+        for (id, dir) in out { try include(id, dir, false) }
+    }
+
+    /// Folders of Backup Manager in use whose list can't be read on this Mac now: their photos are not gone.
+    var unlisted: [Source] { cat.sources.values.filter { $0.bm != nil && cat.inUse($0) && cat.shared[$0.id]?.read != true }.sorted { $0.name < $1.name } }
+
     /// Backup Manager lists the drive or folder again.
     func scan(_ s: Source) throws -> String {
         guard let bm, let id = s.bm else { throw AppError("Backup Manager's data is not on this Mac.") }
