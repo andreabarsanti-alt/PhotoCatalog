@@ -660,7 +660,7 @@ function cleanPage() {
       <td class="r num">${p.done ? num(p.done) : "–"}${p.shared ? `<div class="sub warnt" title="Another source (a Lightroom catalog, a folder around it) keeps the same file: it stays where it is. Discard it there too, or keep it here.">${num(p.shared)} left in place</div>` : ""}</td>
       <td class="r">${p.here ? `<button ${S.busy ? "disabled" : ""} onclick="actions.clean('${p.source}', '${p.kind}')">${what}</button>` : ""}</td></tr>`;
   }).join("");
-  return `<h2>Discarded photos</h2>
+  return `<h2>Discarded photos and videos</h2>
     <div class="tw">${PENDING.length ? `<table><tr><th>Source</th><th class="r">Here, to do</th><th class="r">Elsewhere</th><th class="r">Missing</th><th class="r">Done</th><th></th></tr>${rows}</table>`
       : `<div class="empty">Nothing discarded yet.</div>`}</div>
     <p class="sub"><b>Here</b>: on this Mac or a connected drive. <b>Elsewhere</b>: on another Mac (do it there after Sync) or on a drive that is not connected.

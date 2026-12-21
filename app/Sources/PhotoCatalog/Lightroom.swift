@@ -266,26 +266,35 @@ enum Lightroom {
         }
         guard !lrDirs.isEmpty else { return [:] }
         let byPath = cat.lightroom.folder
-        var out: [String: [Namesake]] = [:]
-        for s in cat.sources.values where s.kind == .folder {
-            var dirs: [String: Set<String>] = [:], keys: [String: [String: String]] = [:]     // dir → names; dir → name → key
-            for k in (cat.photos[s.id] ?? [:]).keys where byPath[Catalog.id(s.id, k)] == nil {
-                let d = (k as NSString).deletingLastPathComponent, n = low((k as NSString).lastPathComponent)
-                dirs[d, default: []].insert(n); keys[d, default: [:]][n] = k
+        let folders = cat.sources.values.filter { $0.kind == .folder }, sources = cat.sources, photos = cat.photos
+        let found = NSLock()
+        nonisolated(unsafe) var out: [String: [Namesake]] = [:]
+        DispatchQueue.concurrentPerform(iterations: folders.count) { n in
+            let s = folders[n]
+            var mine: [Namesake] = []
+            // folder → its photos no catalog lists; only the folders a catalog has one of the same name for
+            var byDir: [String: [String]] = [:], wanted: [String: Bool] = [:]
+            for k in (photos[s.id] ?? [:]).keys {
+                let d = k.utf8.lastIndex(of: 47).map { String(k[..<$0]) } ?? ""
+                let w: Bool
+                if let known = wanted[d] { w = known } else { w = lrDirs[d.isEmpty ? last(s.path) : last(d)] != nil; wanted[d] = w }
+                if w, byPath[Catalog.id(s.id, k)] == nil { byDir[d, default: []].append(k) }
             }
-            for (d, files) in dirs {
+            for (d, list) in byDir {
                 let folderName = d.isEmpty ? last(s.path) : last(d)
+                let keys = Dictionary(list.map { (low(($0 as NSString).lastPathComponent), $0) }, uniquingKeysWith: { min($0, $1) }), files = Set(keys.keys)
                 for (lid, ld) in lrDirs[folderName] ?? [] {
                     let theirs = names[lid + "|" + ld] ?? []
                     let common = files.intersection(theirs), n = common.count
                     guard n > 0, n * 5 >= files.count * 4 || (n >= 10 && n * 5 >= theirs.count * 4) else { continue }
                     let full = d.isEmpty ? s.path : (s.path as NSString).appendingPathComponent(d)
                     let copy = s.copies?.contains { $0.dir == d && $0.catalog == lid && trim($0.path) == trim(ld) } ?? false
-                    out[s.id, default: []].append(Namesake(source: s.id, dir: d, folder: full, catalog: lid, name: cat.sources[lid]?.name ?? "",
+                    mine.append(Namesake(source: s.id, dir: d, folder: full, catalog: lid, name: sources[lid]?.name ?? "",
                                                            path: ld, files: n, of: files.count, copy: copy,
-                                                           ids: common.compactMap { keys[d]?[$0] }.map { Catalog.id(s.id, $0) }))
+                                                           ids: common.compactMap { keys[$0] }.map { Catalog.id(s.id, $0) }))
                 }
             }
+            if !mine.isEmpty { found.lock(); out[s.id] = mine; found.unlock() }
         }
         return out.mapValues { $0.sorted { ($0.dir, $0.name) < ($1.dir, $1.name) } }
     }
