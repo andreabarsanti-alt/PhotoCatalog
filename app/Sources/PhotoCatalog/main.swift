@@ -104,6 +104,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         chooseDataFolder(firstRun: true)
     }
 
+    /// Backup Manager may have scanned meanwhile.
+    func applicationDidBecomeActive(_ note: Notification) { api?.followSoon() }
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
     func applicationWillTerminate(_ note: Notification) { api?.flush() }
 
@@ -142,7 +144,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     func open(dataRoot: URL, remember: Bool = true) -> Bool {
         guard FileManager.default.fileExists(atPath: dataRoot.path) else { return false }
         if Machine.chosenName == nil { askMachineName(firstRun: true) }
-        let a = API(root: dataRoot)
+        // with a folder given on the command line, Backup Manager's data only when given too (--bm <folder>)
+        let args = CommandLine.arguments
+        let bm = args.firstIndex(of: "--bm").flatMap { $0 + 1 < args.count ? URL(fileURLWithPath: args[$0 + 1]) : nil } ?? (args.contains("--data") ? nil : BackupManager.dataFolder())
+        let a = API(root: dataRoot, bm: bm)
         a.onChange = { [weak self] in DispatchQueue.main.async { self?.notifyPage() } }
         a.reveal = { u in DispatchQueue.main.async { NSWorkspace.shared.activateFileViewerSelecting([u]) } }
         a.choose = { message, prompt, folders, exts, create in
@@ -159,6 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
             return picked
         }
         api = a
+        a.followSoon()
         if remember { UserDefaults.standard.set(dataRoot.path, forKey: Self.dataRootKey) }
         loadPage()
         return true
@@ -321,7 +327,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         }
     }
 
-    @objc func reload(_ sender: Any?) { api?.cat.reload(); loadPage() }
+    @objc func reload(_ sender: Any?) { if let api, !api.busy { api.cat.reload(); api.followSoon() }; loadPage() }
     func notifyPage() { webView?.evaluateJavaScript("window.onDataChanged && window.onDataChanged()") }
 
     @objc func go(_ sender: NSMenuItem) {
@@ -433,7 +439,8 @@ func runCLI() -> Never {
     }
     // a test aid: never on the catalog in use by accident (a --data that did not arrive whole once cleared real decisions)
     guard let root = opt("--data") else { FileHandle.standardError.write(Data("--api needs --data <folder>\n".utf8)); exit(2) }
-    let api = API(root: URL(fileURLWithPath: (root as NSString).expandingTildeInPath))
+    // --bm <folder>: Backup Manager's data (never the real one by accident: changes are reported to it)
+    let api = API(root: URL(fileURLWithPath: (root as NSString).expandingTildeInPath), bm: opt("--bm").map { URL(fileURLWithPath: $0) }, now: true)
     // --choose <path>: what a folder/file picker would return (test aid)
     if let c = opt("--choose") { api.choose = { _, _, _, _, _ in URL(fileURLWithPath: c) } }
     do {

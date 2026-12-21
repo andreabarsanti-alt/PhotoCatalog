@@ -16,11 +16,16 @@ final class API: @unchecked Sendable {
     private let jobLock = NSLock()
     private var job: Job?
     private var commitTimer: DispatchWorkItem?
+    var bm: BackupManager?          // Shared.swift
+    let tellLock = NSLock()
 
-    init(root: URL) {
+    /// `bm`: Backup Manager's data folder (its drives and folders are followed; `now`: before anything else).
+    init(root: URL, bm: URL? = nil, now: Bool = false) {
         self.root = root
         cat = Catalog(root: root)
         migrate()
+        self.bm = bm.map { BackupManager(root: $0) }
+        if now, let b = self.bm { do { if try cat.follow(b) { migrate(); git.commit("Folders of Backup Manager") } } catch { cat.waiting.error = error.localizedDescription } }
     }
 
     /// Data written by 2.x (here, or brought by a Sync): Lightroom catalogs become an index of the folders.
@@ -37,14 +42,19 @@ final class API: @unchecked Sendable {
         jobLock.lock(); defer { jobLock.unlock() }
         if let j = job, !j.finished { throw AppError("\(j.title) is still running.") }
         let j = Job(title); job = j
+        j.onTouched = { [weak self] in self?.note($0) }
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             let activity = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated], reason: title)
             defer { ProcessInfo.processInfo.endActivity(activity) }
             do {
                 let r = try work(j)
+                j.flushTouched()
+                if !cat.waiting.paths.isEmpty { tell(j) }
                 j.lock.lock(); j.result = j.cancelled ? "Stopped. " + r : r; j.lock.unlock()
                 git.commit(message(r))
             } catch {
+                j.flushTouched()
+                if !cat.waiting.paths.isEmpty { tell(j) }
                 j.lock.lock(); j.error = error.localizedDescription; j.lock.unlock()
                 git.commit(title + " (stopped by an error)")
             }
@@ -86,20 +96,24 @@ final class API: @unchecked Sendable {
         var prepared: Int               // ready for Find duplicates (details read, fingerprints made)
         var lightroom: [String: Int]    // folder: catalog name → photos it lists inside the folder (known before importing)
         var inLightroom: Int            // folder: its photos a catalog lists
+        var shared: Bool                // Backup Manager keeps its files
+        var listed: Bool                // its list is on this Mac
+        var partly: Bool                // some of its folders are left out
         var namesakes: [Lightroom.Namesake]     // folder: subfolders a catalog lists at another place (same names)
     }
 
     func sourcesView() -> [SourceView] {
         let twins = Lightroom.namesakes(cat)
         cat.lock.lock(); defer { cat.lock.unlock() }
-        let lr = cat.lightroom.folder
-        return cat.sources.values.map { s in
+        let lr = cat.lightroom.folder, insides = Lightroom.insideCounts(cat)
+        return cat.sources.values.filter { cat.inUse($0) }.map { s in
             let m = cat.photos[s.id] ?? [:]
-            let inside = s.kind == .folder ? Dictionary(Lightroom.entriesInside(cat, folder: s, marked: false).map { ($0.0.name, $0.1) }, uniquingKeysWith: +) : [:]
+            let inside = insides[s.id] ?? [:]
             return SourceView(source: s, place: Place.label(s, nil), here: Place.sourceHere(s),
                               onThisMac: s.machine == Machine.name && (s.kind != .photos || s.user == Machine.user),
                               photos: m.count, hashed: m.values.filter { $0.hash != nil }.count, videos: m.values.filter { $0.video == true }.count,
                               prepared: m.values.filter { Importer.prepared(s, $0) }.count, lightroom: inside, inLightroom: s.kind == .folder ? m.keys.filter { lr[Catalog.id(s.id, $0)] != nil }.count : 0,
+                              shared: s.bm != nil, listed: s.bm == nil || cat.shared[s.id] != nil, partly: s.excluded?.isEmpty == false,
                               namesakes: twins[s.id] ?? [])
         }.sorted { ($0.onThisMac ? 0 : 1, $0.source.name) < ($1.onThisMac ? 0 : 1, $1.source.name) }
     }
@@ -168,12 +182,12 @@ final class API: @unchecked Sendable {
         cat.lock.lock(); defer { cat.lock.unlock() }
         var k = 0, d = 0, db: Int64 = 0, outside = 0
         let grouped = Set(cat.groups.flatMap(\.photos))
-        for x in cat.decisions.values {
+        for x in cat.decisions.values where cat.photo(x.id) != nil {
             if x.action == "keep" { k += 1 } else if x.action == "discard" { d += 1; db += cat.photo(x.id)?.1.size ?? 0 }
             if x.action == "discard", x.done == nil, !grouped.contains(x.id) { outside += 1 }
         }
         return ["keep": k, "discard": d, "discard_bytes": db, "discard_outside": outside, "groups": cat.groups.count,
-                "photos": cat.photos.filter { cat.sources[$0.key]?.kind != .lightroom }.values.reduce(0) { $0 + $1.count }, "sources": cat.sources.count]
+                "photos": cat.photos.filter { cat.sources[$0.key]?.kind != .lightroom }.values.reduce(0) { $0 + $1.count }, "sources": cat.sources.values.filter(cat.inUse).count]
     }
 
     func coverage() -> Coverage.Report {
@@ -210,8 +224,7 @@ final class API: @unchecked Sendable {
             guard !busy else { throw AppError("Wait until the running task ends.") }
             flush()
             let msg = try git.sync()
-            cat.reload()
-            migrate()
+            reload()
             if (try? cat.normalize()) == true, git.commit("Tidy after Sync") { _ = try? git.run("push", "-q") }
             onChange()
             return try json(["message": msg])
@@ -219,14 +232,14 @@ final class API: @unchecked Sendable {
             guard !busy else { throw AppError("Wait until the running task ends.") }
             flush()
             let r = try git.discardLocal()
-            cat.reload()
-            migrate()
+            reload()
             onChange()
             let what = [r.commits > 0 ? "\(r.commits) change\(r.commits == 1 ? "" : "s") not synced" : nil,
                         r.files > 0 ? "\(r.files) file\(r.files == 1 ? "" : "s") not saved" : nil].compactMap { $0 }.joined(separator: " and ")
             return try json(["message": what.isEmpty ? "Nothing to discard: this Mac has GitHub's version"
                              : "Took GitHub's version; \(what) dropped (kept in the data folder as git tag \(r.tag))"])
         case ("POST", "add"): return try addSource(body["kind"] as? String ?? "", path: body["path"] as? String)
+        case (_, "shared"): return try sharedRequest(method, parts.dropFirst().first ?? "", body)
         case ("GET", "lightroom"): return try JSON.string(lightroomView())
         case ("POST", "lightroom-move"): return try lightroomMove(body)
         case ("POST", "lightroom-copy"):
@@ -240,8 +253,8 @@ final class API: @unchecked Sendable {
             onChange()
             return try json(["ok": true])
         case ("POST", "import"):
-            guard let sid = body["source"] as? String, cat.sources[sid] != nil else { throw AppError("Unknown source.") }
-            return try startImport(sid)
+            guard let sid = body["source"] as? String, let s = cat.sources[sid] else { throw AppError("Unknown source.") }
+            return s.bm != nil ? try scan(s) : try startImport(sid)
         case ("POST", "prepare"):
             return try start("Preparing for duplicates", commit: { "Prepare for duplicates: \($0)" }) { [self] job in
                 try prepare(job, only: body["source"] as? String, download: body["download"] as? Bool ?? false)
@@ -250,6 +263,7 @@ final class API: @unchecked Sendable {
         case ("POST", "remove"):
             guard !busy else { throw AppError("Wait until the running task ends.") }
             guard let sid = body["source"] as? String, let s = cat.sources[sid] else { throw AppError("Unknown source.") }
+            guard s.bm == nil || cat.shared[sid] == nil else { throw AppError("\(s.name) is one of Backup Manager's: leave it out instead.") }
             try cat.removeSource(sid)
             git.commit("Remove \(s.name) from the catalog")
             onChange()
@@ -477,6 +491,7 @@ final class API: @unchecked Sendable {
             if let path, !(FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue) { throw AppError("\(path) is not on this Mac now.") }
             guard let u = path.map({ URL(fileURLWithPath: $0) }) ?? choose("Choose a folder with photos", "Add", true, [], false) else { return #"{"cancelled":true}"# }
             s.path = u.standardizedFileURL.path; s.name = u.lastPathComponent
+            if let r = try addShared(s.path) { return r }
             if let v = Place.volume(s.path) { s.machine = nil; s.name += " (\(v))" }
         case "lightroom":
             guard let u = choose("Choose a Lightroom Classic catalog (.lrcat)", "Add", false, ["lrcat"], false) else { return #"{"cancelled":true}"# }
@@ -508,6 +523,7 @@ final class API: @unchecked Sendable {
     func relocate(_ sid: String) throws -> String {
         guard !busy else { throw AppError("Wait until the running task ends.") }
         guard let s = cat.sources[sid], s.kind == .folder || s.kind == .library else { throw AppError("Only a folder or a Photos library can be moved.") }
+        guard s.bm == nil else { throw AppError("\(s.name) is one of Backup Manager's folders: it follows what Backup Manager lists.") }
         let lib = s.kind == .library
         guard let u = choose(lib ? "Choose where the Photos library \(s.name) is now" : "Choose the folder where the photos of \(s.name) are now", "Choose", !lib, lib ? ["photoslibrary"] : [], false)
         else { return #"{"cancelled":true}"# }

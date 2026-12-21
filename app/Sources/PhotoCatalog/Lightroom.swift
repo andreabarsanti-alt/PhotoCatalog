@@ -81,8 +81,10 @@ enum Lightroom {
     /// Opens the catalog to change it: Lightroom closed, backed up first when asked. Returns the backup's path.
     static func prepare(_ path: String, backup wanted: Bool, job: Job) throws -> String? {
         try checkClosed(path)
+        job.touch(path)         // about to change
         guard wanted else { return nil }
         let b = try backup(path)
+        job.touch(b)
         job.say("Backed up \((path as NSString).lastPathComponent) to \(b)")
         return b
     }
@@ -209,6 +211,31 @@ enum Lightroom {
         }.sorted { $0.0.name < $1.0.name }
     }
 
+    /// `entriesInside` (marked discards left out) of every folder source at once, by catalog name: each entry is looked
+    /// up by the folders above it, so many folders cost no more than one.
+    static func insideCounts(_ cat: Catalog) -> [String: [String: Int]] {
+        cat.lock.lock(); defer { cat.lock.unlock() }
+        var folders: [String: [String]] = [:]       // folder path (as fileKey writes it) → sources
+        for s in cat.sources.values where s.kind == .folder { if let k = Place.fileKey(s, Photo(key: "x")) { folders[String(k.dropLast(2)), default: []].append(s.id) } }
+        var out: [String: [String: Int]] = [:]
+        guard !folders.isEmpty else { return out }
+        for l in cat.sources.values where l.kind == .lightroom {
+            var byDir: [String: Int] = [:]
+            for p in (cat.photos[l.id] ?? [:]).values where p.marked == nil {
+                if let k = Place.fileKey(l, p), let i = k.lastIndex(of: "/") { byDir[String(k[..<i]), default: 0] += 1 }
+            }
+            for (dir, n) in byDir {
+                var d = Substring(dir)
+                while !d.isEmpty {
+                    for s in folders[String(d)] ?? [] { out[s, default: [:]][l.name, default: 0] += n }
+                    guard let i = d.lastIndex(of: "/") else { break }
+                    d = d[..<i]
+                }
+            }
+        }
+        return out
+    }
+
     /// A folder's subfolder whose files a catalog lists at another place, matched by folder name and file names:
     /// a copy, or the place Lightroom's folder was moved to. `copy`: the user said it is a copy.
     struct Namesake: Encodable { var source: String; var dir: String; var folder: String; var catalog: String; var name: String
@@ -220,6 +247,12 @@ enum Lightroom {
     /// same names in a folder of the same name elsewhere (at least 80% of them, either way).
     static func namesakes(_ cat: Catalog) -> [String: [Namesake]] {
         cat.lock.lock(); defer { cat.lock.unlock() }
+        if let c = cat.namesakeCache { return c }
+        let c = findNamesakes(cat); cat.namesakeCache = c
+        return c
+    }
+
+    private static func findNamesakes(_ cat: Catalog) -> [String: [Namesake]] {
         let low = { (x: String) in x.precomposedStringWithCanonicalMapping.lowercased() }
         let last = { (d: String) in low(((d.hasSuffix("/") ? String(d.dropLast()) : d) as NSString).lastPathComponent) }
         // catalogs' folders, by their name: (catalog, absolute dir) → file names

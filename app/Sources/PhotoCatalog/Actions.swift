@@ -117,13 +117,16 @@ enum Actions {
             let dir = datedFolder(dest, p)
             do {
                 try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-                try fm.moveItem(at: URL(fileURLWithPath: f), to: freeName(dir, p.name ?? (f as NSString).lastPathComponent))
+                let to = freeName(dir, p.name ?? (f as NSString).lastPathComponent)
+                try fm.moveItem(at: URL(fileURLWithPath: f), to: to)
+                job.touch(f, gone: true); job.touch(to.path)
                 moved.insert(id)
                 if list.count <= 200 { job.say("Moved \(p.key)") }
             } catch { failed += 1; job.say("Could not move \(f): \(error.localizedDescription)") }
             job.step(i + 1, list.count, p.name ?? "")
-            if moved.count % 200 == 0 { try cat.forget(moved); moved = [] }   // safe to stop at any time
+            if moved.count % 200 == 0 { job.flushTouched(); try cat.forget(moved); moved = [] }   // safe to stop at any time
         }
+        job.flushTouched()
         try cat.forget(moved)
         return "Moved \(list.count - failed) photos to \(dest.path)" + (failed > 0 ? "; \(failed) could not be moved" : "")
             + (markedText.isEmpty ? "" : "; marked in Lightroom (\(markedText.joined(separator: ", ")) with the \(mark!.keyword ? "keyword" : "collection") “\(mark!.name)”): remove them there")
@@ -219,9 +222,10 @@ enum Actions {
                 if s.kind == .photos {
                     guard let a = PHAsset.fetchAssets(withLocalIdentifiers: [p.key], options: nil).firstObject else { skipped += 1; continue }
                     let res = PHAssetResource.assetResources(for: a).filter { [.photo, .video, .pairedVideo].contains($0.type) }
-                    for r in res { try writeResource(r, to: freeName(dir, r.originalFilename)) }
+                    for r in res { let to = freeName(dir, r.originalFilename); try writeResource(r, to: to); job.touch(to.path) }
                 } else if let f = Place.file(s, p), fm.fileExists(atPath: f) {
-                    try fm.copyItem(at: URL(fileURLWithPath: f), to: freeName(dir, s.kind == .library ? (p.orig ?? (f as NSString).lastPathComponent) : (f as NSString).lastPathComponent))
+                    let to = freeName(dir, s.kind == .library ? (p.orig ?? (f as NSString).lastPathComponent) : (f as NSString).lastPathComponent)
+                    try fm.copyItem(at: URL(fileURLWithPath: f), to: to); job.touch(to.path)
                 } else { skipped += 1; continue }
                 copied += 1
             } catch { failed += 1; job.say("Could not copy \(p.name ?? p.orig ?? p.key): \(error.localizedDescription)") }

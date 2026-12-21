@@ -32,6 +32,11 @@ struct Source: Codable {
     var imported: String?       // last import finished
     var photos: Int = 0
     var roots: [String]? = nil  // Lightroom: the catalog's root folders (absolute paths)
+    // a folder Backup Manager keeps (a drive or a Mac folder): Shared.swift
+    var bm: String? = nil           // its id there; its files are listed there, not here
+    var excluded: [String]? = nil   // folders left out (relative; "": all of it)
+    var useCopy: Bool? = nil        // a backup copy the user wants here too (copies are left out)
+    var changed: String? = nil      // when the user last changed these choices (the newest wins after a Sync)
     var copies: [LightroomCopy]? = nil  // folder: its subfolders that are copies of a folder a Lightroom catalog lists
 }
 
@@ -39,46 +44,122 @@ struct Source: Codable {
 /// lists at another place (`path`, absolute): its photos count as catalogued by a copy.
 struct LightroomCopy: Codable, Equatable { var dir: String; var catalog: String; var path: String }
 
+/// A photo's record. Hundreds of thousands are only listed (name, size, date): the rest is in `Details`, shared between
+/// copies until one changes. In the files both are one flat record.
 struct Photo: Codable {
     var key: String
-    var name: String?           // file name on disk
-    var orig: String?           // original file name (Photos)
-    var file: String?           // the original inside a Photos library ("originals/9/<UUID>.heic"); none if only in iCloud
-    var type: String?           // JPEG, HEIC, CR2, MOV …
+    var name: String?  // file name on disk
+    var type: String?  // JPEG, HEIC, CR2, MOV …
     var video: Bool?
     var size: Int64?
-    var mtime: Int64?           // file modification (seconds), to notice changed files
-    var w: Int?
-    var h: Int?
-    var taken: String?          // capture date, local time "YYYY-MM-DDTHH:MM:SS"
-    var added: String?
-    var modified: String?
-    var make: String?
-    var model: String?
-    var lens: String?
-    var focal: Double?
-    var fnum: Double?
-    var iso: Int?
-    var exposure: Double?
-    var lat: Double?
-    var lon: Double?
-    var caption: String?
-    var keywords: [String]?
-    var edited: Bool?
-    var favorite: Bool?
-    var live: Bool?
-    var burst: Bool?
-    var rating: Int?            // Lightroom
-    var pick: Int?
-    var color: String?
-    var wb: String?
-    var gray: Bool?
-    var hash: String?           // perceptual hash, 256 bits (hex)
-    var hash8: String?          // perceptual hash, 64 bits (hex), for near matches
-    var sent: String?           // folder photo added to this account's Photos library by PhotoCatalog: when (it counts as catalogued)
-    var v: Int?                 // Media.detailsVersion of the file's details (folders, Lightroom); none: 1.x or older
-    var marked: String?         // Lightroom index: a discard PhotoCatalog moved away and marked in the catalog (how)
-    var lightroom: [String]?    // not stored: the Lightroom catalogs that list this folder photo (Catalog.photo)
+    var mtime: Int64?  // file modification (seconds), to notice changed files
+    var hash: String?  // perceptual hash, 256 bits (hex)
+    var hash8: String?  // perceptual hash, 64 bits (hex), for near matches
+    var sent: String?  // folder photo added to this account's Photos library by PhotoCatalog: when (it counts as catalogued)
+    var v: Int?  // Media.detailsVersion of the file's details (folders, Lightroom); none: 1.x or older
+    private var d: Details?
+
+    init(key: String) { self.key = key }
+
+    private struct Values: Codable {
+        var orig: String?  // original file name (Photos)
+        var file: String?  // the original inside a Photos library ("originals/9/<UUID>.heic"); none if only in iCloud
+        var w: Int?
+        var h: Int?
+        var taken: String?  // capture date, local time "YYYY-MM-DDTHH:MM:SS"
+        var added: String?
+        var modified: String?
+        var make: String?
+        var model: String?
+        var lens: String?
+        var focal: Double?
+        var fnum: Double?
+        var iso: Int?
+        var exposure: Double?
+        var lat: Double?
+        var lon: Double?
+        var caption: String?
+        var keywords: [String]?
+        var edited: Bool?
+        var favorite: Bool?
+        var live: Bool?
+        var burst: Bool?
+        var rating: Int?  // Lightroom
+        var pick: Int?
+        var color: String?
+        var wb: String?
+        var gray: Bool?
+        var marked: String?  // Lightroom index: a discard PhotoCatalog moved away and marked in the catalog (how)
+        var lightroom: [String]?  // the Lightroom catalogs that list this folder photo (Catalog.photo)
+    }
+    private final class Details { var x: Values; init(_ x: Values) { self.x = x } }
+    private subscript<T>(_ k: WritableKeyPath<Values, T?>) -> T? {
+        get { d?.x[keyPath: k] ?? nil }
+        set {
+            if d == nil { if newValue == nil { return }; d = Details(Values()) } else if !isKnownUniquelyReferenced(&d) { d = Details(d!.x) }
+            d!.x[keyPath: k] = newValue
+        }
+    }
+    var orig: String? { get { self[\.orig] } set { self[\.orig] = newValue } }
+    var file: String? { get { self[\.file] } set { self[\.file] = newValue } }
+    var w: Int? { get { self[\.w] } set { self[\.w] = newValue } }
+    var h: Int? { get { self[\.h] } set { self[\.h] = newValue } }
+    var taken: String? { get { self[\.taken] } set { self[\.taken] = newValue } }
+    var added: String? { get { self[\.added] } set { self[\.added] = newValue } }
+    /// The file's date when nothing else is stored.
+    var modified: String? { get { self[\.modified] ?? mtime.map { Media.local(Date(timeIntervalSince1970: TimeInterval($0))) } } set { self[\.modified] = newValue } }
+    var make: String? { get { self[\.make] } set { self[\.make] = newValue } }
+    var model: String? { get { self[\.model] } set { self[\.model] = newValue } }
+    var lens: String? { get { self[\.lens] } set { self[\.lens] = newValue } }
+    var focal: Double? { get { self[\.focal] } set { self[\.focal] = newValue } }
+    var fnum: Double? { get { self[\.fnum] } set { self[\.fnum] = newValue } }
+    var iso: Int? { get { self[\.iso] } set { self[\.iso] = newValue } }
+    var exposure: Double? { get { self[\.exposure] } set { self[\.exposure] = newValue } }
+    var lat: Double? { get { self[\.lat] } set { self[\.lat] = newValue } }
+    var lon: Double? { get { self[\.lon] } set { self[\.lon] = newValue } }
+    var caption: String? { get { self[\.caption] } set { self[\.caption] = newValue } }
+    var keywords: [String]? { get { self[\.keywords] } set { self[\.keywords] = newValue } }
+    var edited: Bool? { get { self[\.edited] } set { self[\.edited] = newValue } }
+    var favorite: Bool? { get { self[\.favorite] } set { self[\.favorite] = newValue } }
+    var live: Bool? { get { self[\.live] } set { self[\.live] = newValue } }
+    var burst: Bool? { get { self[\.burst] } set { self[\.burst] = newValue } }
+    var rating: Int? { get { self[\.rating] } set { self[\.rating] = newValue } }
+    var pick: Int? { get { self[\.pick] } set { self[\.pick] = newValue } }
+    var color: String? { get { self[\.color] } set { self[\.color] = newValue } }
+    var wb: String? { get { self[\.wb] } set { self[\.wb] = newValue } }
+    var gray: Bool? { get { self[\.gray] } set { self[\.gray] = newValue } }
+    var marked: String? { get { self[\.marked] } set { self[\.marked] = newValue } }
+    var lightroom: [String]? { get { self[\.lightroom] } set { self[\.lightroom] = newValue } }
+
+    private enum CodingKeys: String, CodingKey { case key, name, type, video, size, mtime, hash, hash8, sent, v }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        key = try c.decode(String.self, forKey: .key)
+        name = try c.decodeIfPresent(String.self, forKey: .name)
+        type = try c.decodeIfPresent(String.self, forKey: .type)
+        video = try c.decodeIfPresent(Bool.self, forKey: .video)
+        size = try c.decodeIfPresent(Int64.self, forKey: .size)
+        mtime = try c.decodeIfPresent(Int64.self, forKey: .mtime)
+        hash = try c.decodeIfPresent(String.self, forKey: .hash)
+        hash8 = try c.decodeIfPresent(String.self, forKey: .hash8)
+        sent = try c.decodeIfPresent(String.self, forKey: .sent)
+        v = try c.decodeIfPresent(Int.self, forKey: .v)
+        d = Details(try Values(from: decoder))
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(key, forKey: .key)
+        try c.encodeIfPresent(name, forKey: .name)
+        try c.encodeIfPresent(type, forKey: .type)
+        try c.encodeIfPresent(video, forKey: .video)
+        try c.encodeIfPresent(size, forKey: .size)
+        try c.encodeIfPresent(mtime, forKey: .mtime)
+        try c.encodeIfPresent(hash, forKey: .hash)
+        try c.encodeIfPresent(hash8, forKey: .hash8)
+        try c.encodeIfPresent(sent, forKey: .sent)
+        try c.encodeIfPresent(v, forKey: .v)
+        try d?.x.encode(to: encoder)
+    }
 }
 
 struct Decision: Codable {
@@ -125,8 +206,13 @@ struct Group: Codable {
 final class Catalog: @unchecked Sendable {
     let root: URL
     let lock = NSRecursiveLock()
-    private(set) var sources: [String: Source] = [:]
+    var sources: [String: Source] = [:]
     private(set) var photos: [String: [String: Photo]] = [:]     // source id → key → photo
+    // folders Backup Manager keeps (Shared.swift): what is stored here about their photos and matches no listed file now
+    // (left out, on a list not read yet, or changed), kept as it is
+    var spare: [String: [String: Photo]] = [:]
+    var shared: [String: SharedFolder] = [:]                      // source id → what its list says
+    var waiting = WaitingPaths()                                  // changes Backup Manager was not told yet
     var decisions: [String: Decision] = [:]
     var groups: [Group] = []
     private(set) var presets: [String: Preset] = [:]
@@ -151,20 +237,47 @@ final class Catalog: @unchecked Sendable {
         return lrCache!
     }
 
+    /// The only photos that can be the same file: those of folder sources inside one another, and those Lightroom lists.
     private func index() {
-        var byFile: [String: [String]] = [:], lrByFile: [String: [String]] = [:]
-        for (sid, m) in photos { guard let s = sources[sid] else { continue }
-            for (k, p) in m { if let f = Place.fileKey(s, p) {
-                if s.kind == .lightroom { lrByFile[f, default: []].append(Self.id(sid, k)) } else { byFile[f, default: []].append(Self.id(sid, k)) } } } }
+        // folder source → its place as `Place.fileKey` writes it, up to the photo's key
+        var base: [String: String] = [:]
+        for s in sources.values where s.kind == .folder { if let k = Place.fileKey(s, Photo(key: "x")) { base[s.id] = String(k.dropLast()) } }
+        var lrByFile: [String: [String]] = [:]
+        for s in sources.values where s.kind == .lightroom {
+            let list = Array((photos[s.id] ?? [:]).values)
+            for part in Self.inParts(list.count, { r in list[r].map { (Place.fileKey(s, $0), Self.id(s.id, $0.key)) } }) {
+                for (f, id) in part { if let f { lrByFile[f, default: []].append(id) } }
+            }
+        }
+        // the photos of a source inside `under` (nil: all), with their files
+        func files(_ sid: String, under: String?) -> [(String, String)] {
+            let b = base[sid]!, keys = Array((photos[sid] ?? [:]).keys)
+            let listed = lrByFile
+            return Self.inParts(keys.count) { r in
+                keys[r].compactMap { k -> (String, String)? in
+                    let f = b + k.precomposedStringWithCanonicalMapping.lowercased()
+                    if let under { return f.hasPrefix(under) ? (f, Self.id(sid, k)) : nil }
+                    return listed[f] != nil ? (f, Self.id(sid, k)) : nil
+                }
+            }.flatMap { $0 }
+        }
         var t: [String: [String]] = [:], folder: [String: [String]] = [:], entry: [String: [String]] = [:]
-        for (f, ids) in byFile {
-            if ids.count > 1 { for id in ids { t[id] = ids.filter { $0 != id } } }
-            if let es = lrByFile[f] { for id in ids { folder[id] = es }; for e in es { entry[e, default: []] += ids } }
+        // sources inside another one
+        var pairs: [String: Set<String>] = [:]      // file → photo ids
+        for (inner, b) in base {
+            let outer = base.filter { $0.key != inner && b.hasPrefix($0.value) }
+            guard !outer.isEmpty else { continue }
+            for sid in [inner] + outer.keys { for (f, id) in files(sid, under: b) { pairs[f, default: []].insert(id) } }
+        }
+        for ids in pairs.values where ids.count > 1 { for id in ids { t[id] = ids.filter { $0 != id }.sorted() } }
+        if !lrByFile.isEmpty {
+            for sid in base.keys { for (f, id) in files(sid, under: nil) { let es = lrByFile[f]!; folder[id] = es; for e in es { entry[e, default: []].append(id) } } }
         }
         twinCache = t; lrCache = (folder, entry)
     }
 
-    private func invalidate() { twinCache = nil; lrCache = nil }
+    var namesakeCache: [String: [Lightroom.Namesake]]?
+    private func invalidate() { twinCache = nil; lrCache = nil; namesakeCache = nil }
 
     init(root: URL) {
         self.root = root
@@ -172,6 +285,7 @@ final class Catalog: @unchecked Sendable {
         if !FileManager.default.fileExists(atPath: attrs.path) {
             try? "# One record per line: keep both sides' lines; the app keeps one record per id.\n*.jsonl merge=union\n".write(to: attrs, atomically: true, encoding: .utf8)
         }
+        waiting = WaitingPaths.load(root)
         reload()
     }
 
@@ -186,12 +300,13 @@ final class Catalog: @unchecked Sendable {
     func reload() {
         lock.lock(); defer { lock.unlock() }
         invalidate()
-        sources = Dictionary(readLines(sourcesFile, Source.self).map { ($0.id, $0) }, uniquingKeysWith: { a, b in (a.imported ?? "") > (b.imported ?? "") ? a : b })
-        photos = [:]
-        for id in sources.keys {
+        sources = Dictionary(readLines(sourcesFile, Source.self).map { ($0.id, $0) },
+                             uniquingKeysWith: { a, b in (a.changed ?? "", a.imported ?? "") > (b.changed ?? "", b.imported ?? "") ? a : b })
+        photos = [:]; spare = [:]; shared = [:]
+        for (id, s) in sources {
             var m: [String: Photo] = [:]
-            for p in readLines(photosFile(id), Photo.self) { m[p.key] = p }
-            photos[id] = m
+            for f in photosFiles(id) { for p in readLines(f, Photo.self) { m[p.key] = p } }
+            if s.bm != nil { spare[id] = m; photos[id] = [:] } else { photos[id] = m }
         }
         decisions = Dictionary(readLines(decisionsFile, Decision.self).map { ($0.id, $0) }, uniquingKeysWith: { a, b in a.at >= b.at ? a : b })
         presets = Dictionary(readLines(presetsFile, Preset.self).map { ($0.name, $0) }, uniquingKeysWith: { a, b in (a.at ?? "") >= (b.at ?? "") ? a : b })
@@ -202,27 +317,56 @@ final class Catalog: @unchecked Sendable {
     /// Rewrites every file from memory (after a merge left two lines for one record). True if anything changed.
     func normalize() throws -> Bool {
         lock.lock(); defer { lock.unlock() }
-        let files = [sourcesFile, decisionsFile, groupsFile, presetsFile, acceptedFile] + sources.keys.map(photosFile)
-        let before = files.map { try? Data(contentsOf: $0) }
+        func now() -> [URL: Data] {
+            let files = [sourcesFile, decisionsFile, groupsFile, presetsFile, acceptedFile] + sources.keys.flatMap(photosFiles)
+            return Dictionary(files.compactMap { f in (try? Data(contentsOf: f)).map { (f, $0) } }, uniquingKeysWith: { a, _ in a })
+        }
+        let before = now()
         try saveSources(); try saveDecisions(); try saveGroups()
         if !presets.isEmpty { try writeLines(presets.values.sorted { $0.name < $1.name }, to: presetsFile) }
         if !accepted.isEmpty { try saveAccepted() }
         for id in sources.keys { try savePhotos(id) }
-        return files.map { try? Data(contentsOf: $0) } != before
+        return now() != before
     }
 
     private func readLines<T: Decodable>(_ url: URL, _ t: T.Type) -> [T] {
         guard let s = try? String(contentsOf: url, encoding: .utf8) else { return [] }
-        let d = JSON.decoder
-        return s.split(separator: "\n").compactMap { try? d.decode(T.self, from: Data($0.utf8)) }
+        let lines = s.split(separator: "\n")
+        return Self.inParts(lines.count) { r in let d = JSON.decoder; return lines[r].compactMap { try? d.decode(T.self, from: Data($0.utf8)) } }.flatMap { $0 }
+    }
+
+    /// Work on 0..<n in pieces, in parallel; the results in order.
+    static func inParts<R>(_ n: Int, _ work: (Range<Int>) -> R) -> [R] {
+        let size = 4000, parts = (n + size - 1) / size
+        var out = [R?](repeating: nil, count: parts)
+        let l = NSLock()
+        DispatchQueue.concurrentPerform(iterations: parts) { i in
+            let r = autoreleasepool { work((i * size)..<min(n, (i + 1) * size)) }
+            l.lock(); out[i] = r; l.unlock()
+        }
+        return out.compactMap { $0 }
     }
 
     private func writeLines<T: Encodable>(_ items: [T], to url: URL) throws {
-        let e = JSON.encoder(pretty: false)
-        var out = ""
-        for i in items { out += String(decoding: try e.encode(i), as: UTF8.self) + "\n" }
-        try writeAtomically(out, to: url)
+        try writeAtomically(try text(items), to: url)
     }
+
+    private func text<T: Encodable>(_ items: [T]) throws -> String {
+        try Self.inParts(items.count) { r in Result { () -> String in
+            let e = JSON.encoder(pretty: false)
+            var out = ""
+            for i in items[r] { out += String(decoding: try e.encode(i), as: UTF8.self) + "\n" }
+            return out
+        } }.map { try $0.get() }.joined()
+    }
+
+    /// Where a source's photos are stored: one file, or 16 in a folder when it would pass 50 MB (GitHub refuses 100 MB).
+    func photosFiles(_ id: String) -> [URL] {
+        let dir = root.appendingPathComponent("photos/\(id)")
+        let parts = ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "jsonl" }
+        return [photosFile(id)] + parts.sorted { $0.path < $1.path }
+    }
+    nonisolated(unsafe) static var splitAbove = 50_000_000
 
     // MARK: saving
 
@@ -232,14 +376,29 @@ final class Catalog: @unchecked Sendable {
 
     func saveSources() throws {
         lock.lock(); defer { lock.unlock() }
-        try writeLines(sources.values.sorted { $0.id < $1.id }, to: sourcesFile)
+        // of a folder Backup Manager keeps, only the choices made here (the rest is in its lists, and changes with them)
+        try writeLines(sources.values.map { s in var x = s; if s.bm != nil { x.photos = 0; x.imported = nil }; return x }.sorted { $0.id < $1.id }, to: sourcesFile)
     }
 
     func savePhotos(_ id: String) throws {
         lock.lock(); defer { lock.unlock() }
-        let list = (photos[id] ?? [:]).values.sorted { $0.key < $1.key }
-        try writeLines(list, to: photosFile(id))
+        var list = Array((photos[id] ?? [:]).values)
         sources[id]?.photos = list.count
+        if sources[id]?.bm != nil {     // its files are Backup Manager's: only what is known here besides
+            list = list.filter(\.known)
+            let have = Set(list.map(\.key))
+            list += (spare[id] ?? [:]).values.filter { !have.contains($0.key) }
+        }
+        list.sort { $0.key < $1.key }
+        let t = try text(list), dir = root.appendingPathComponent("photos/\(id)")
+        if t.utf8.count > Self.splitAbove {
+            let by = Dictionary(grouping: list) { SQLite.fnv(($0.key as NSString).deletingLastPathComponent) % 16 }
+            for n in 0..<UInt32(16) { try writeLines(by[n] ?? [], to: dir.appendingPathComponent(String(format: "%x.jsonl", n))) }
+            try? FileManager.default.removeItem(at: photosFile(id))
+        } else {
+            try writeAtomically(t, to: photosFile(id))
+            try? FileManager.default.removeItem(at: dir)
+        }
         try saveSources()
     }
 
@@ -297,6 +456,7 @@ final class Catalog: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         guard var s = sources[id] else { return }
         f(&s); sources[id] = s
+        namesakeCache = nil
         try saveSources()
     }
 
@@ -313,8 +473,9 @@ final class Catalog: @unchecked Sendable {
     /// Removes a source and everything about its photos (the photos themselves are never touched).
     func removeSource(_ id: String) throws {
         lock.lock(); defer { lock.unlock() }
-        sources[id] = nil; photos[id] = nil; invalidate()
+        sources[id] = nil; photos[id] = nil; spare[id] = nil; shared[id] = nil; invalidate()
         try? FileManager.default.removeItem(at: photosFile(id))
+        try? FileManager.default.removeItem(at: root.appendingPathComponent("photos/\(id)"))
         let prefix = id + "/"
         decisions = decisions.filter { !$0.key.hasPrefix(prefix) }
         groups = groups.compactMap { g in
@@ -339,6 +500,7 @@ final class Catalog: @unchecked Sendable {
         for pid in ids {
             let (s, k) = Self.split(pid)
             if photos[s]?.removeValue(forKey: k) != nil { touched.insert(s) }
+            spare[s]?[k] = nil
             decisions[pid] = nil
         }
         groups = groups.compactMap { g in
@@ -375,6 +537,7 @@ final class Catalog: @unchecked Sendable {
     @discardableResult
     func adoptLightroomDecisions() -> Int {
         lock.lock(); defer { lock.unlock() }
+        guard decisions.values.contains(where: { $0.done == nil && sources[Self.split($0.id).0]?.kind == .lightroom }) else { return 0 }
         let entry = lightroom.entry
         var n = 0
         for d in Array(decisions.values) where d.done == nil && sources[Self.split(d.id).0]?.kind == .lightroom {

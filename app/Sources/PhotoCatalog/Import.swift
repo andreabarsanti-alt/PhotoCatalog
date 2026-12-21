@@ -16,6 +16,13 @@ final class Job: @unchecked Sendable {
     var result: String?
     init(_ title: String) { self.title = title }
 
+    /// Files this task moved away (true), created or changed (false): Backup Manager is told. `flushTouched` before the
+    /// catalog forgets them, so that nothing is lost if the app stops.
+    private var touched: [String: Bool] = [:]
+    var onTouched: ([String: Bool]) -> Void = { _ in }
+    func touch(_ path: String, gone: Bool = false) { lock.lock(); touched[path] = gone; lock.unlock() }
+    func flushTouched() { lock.lock(); let t = touched; touched = [:]; lock.unlock(); if !t.isEmpty { onTouched(t) } }
+
     func step(_ done: Int, _ total: Int, _ detail: String = "") { lock.lock(); self.done = done; self.total = total; if !detail.isEmpty { self.detail = detail }; lock.unlock() }
     func say(_ s: String) { lock.lock(); log.append(s); if log.count > 500 { log.removeFirst(log.count - 500) }; lock.unlock() }
     var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
@@ -63,6 +70,7 @@ enum Importer {
         var start = 0
         var saved = Date()
         while start < todo.count, !task.isCancelled {
+            if let s = cat.sources[source], !fm.fileExists(atPath: s.path) { task.say("\(s.name) is no longer connected: stopped there"); break }
             let slice = Array(todo[start..<min(start + chunk, todo.count)])
             var out = [Photo?](repeating: nil, count: slice.count)
             let outLock = NSLock()
@@ -79,9 +87,11 @@ enum Importer {
             }
             for (i, p) in out.enumerated() {
                 guard let p else {
+                    if !task.isCancelled, !fm.fileExists(atPath: slice[i].0) { task.touch(slice[i].0); task.say("No longer there: \(slice[i].0)"); continue }
                     if !task.isCancelled { r.failed += 1; task.say("Unreadable: \(slice[i].0)"); m[slice[i].1]?.v = Media.detailsVersion }   // tried: not again
                     continue
                 }
+                if let old = before[p.key], old.size != p.size || old.mtime != p.mtime { task.touch(slice[i].0) }     // changed since it was listed
                 if detailsOnly.contains(p.key) { r.same += 1 } else if m[p.key] == nil { r.added += 1 } else { r.changed += 1 }
                 m[p.key] = p
             }

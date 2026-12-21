@@ -29,6 +29,9 @@ enum Coverage {
     }
 
     static func report(_ cat: Catalog, groupsSaved: Date?) -> Report {
+        guard cat.sources.values.contains(where: { $0.kind != .folder }) else {     // no catalog or library yet: nothing to say
+            return Report(catalogs: 0, folderPhotos: 0, catalogued: 0, one: 0, inLightroom: 0, sent: 0, copies: 0, loose: [], multi: [], multiGroups: 0, multiFiles: 0, stale: false)
+        }
         let twins = Lightroom.namesakes(cat).values.flatMap { $0 }
         var copyOf: [String: String] = [:]          // folder photo → catalog (said to be a copy)
         for t in twins where t.copy { for id in t.ids { copyOf[id] = t.catalog } }
@@ -61,6 +64,7 @@ enum Coverage {
         var loose: [String: [String: Folder]] = [:]
         for (sid, m) in cat.photos {
             guard let s = cat.sources[sid], s.kind == .folder else { continue }
+            var mine: [String: Folder] = [:]
             for (k, p) in m {
                 let id = Catalog.id(sid, k)
                 if discarded(id) { continue }
@@ -75,12 +79,13 @@ enum Coverage {
                 if !all.isEmpty { catalogued += 1; if all.count == 1 { one += 1 }; continue }
                 if p.sent != nil { catalogued += 1; one += 1; sent += 1; continue }
                 if copyOf[id] != nil { catalogued += 1; one += 1; copies += 1; continue }
-                let dir = (k as NSString).deletingLastPathComponent
-                var f = loose[sid, default: [:]][dir] ?? Folder(dir: dir, photos: 0, videos: 0, bytes: 0, unhashed: 0, ids: [], namesakes: twinsAt[sid + "|" + dir] ?? [])
+                let dir = k.utf8.lastIndex(of: 47).map { String(k[..<$0]) } ?? ""
+                var f = mine[dir] ?? Folder(dir: dir, photos: 0, videos: 0, bytes: 0, unhashed: 0, ids: [], namesakes: twinsAt[sid + "|" + dir] ?? [])
                 f.photos += 1; f.bytes += p.size ?? 0; f.ids.append(id)
                 if p.video == true { f.videos += 1 } else if p.hash == nil { f.unhashed += 1 }
-                loose[sid, default: [:]][dir] = f
+                mine[dir] = f
             }
+            if !mine.isEmpty { loose[sid] = mine }
         }
         let out = loose.compactMap { sid, dirs -> Loose? in
             guard let s = cat.sources[sid] else { return nil }
