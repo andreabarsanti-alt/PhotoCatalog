@@ -41,6 +41,12 @@ Requires macOS 13 or later; runs on Apple silicon and Intel Macs (universal).
     A picture is never taken out of the last catalog it is in.
 - **Are all photos in a catalog?** The folders in none, to add to a local catalog, copy to Photos or import in Lightroom.
 
+### Explore
+
+Find photos in all the catalogs at once, or in those you choose: by file name or folder (any words, in any order) and by date
+(from, to; a year or a month is enough). Each photo shows the catalogs it is in. Drives need not be connected. Until a photo is
+prepared (see Duplicates) and its capture date known, its file's date is used.
+
 ### Duplicates
 
 In all the catalogs, or those chosen under **Look in**. Photos in no catalog take no part.

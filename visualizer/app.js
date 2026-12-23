@@ -50,6 +50,8 @@ let SH = null, TREE = {}, TOPEN = new Set(), SHOW_TREE = false, SHOW_COPIES = fa
 let CATS = [], OPEN = null, CT = { dir: "", kids: {}, open: new Set(), filter: "", page: null, limit: 120, pick: new Set() };
 // the catalogs Duplicates works on (none chosen: all)
 let SCOPE = [];
+// Explore: what can be searched (from the app), what is asked, the photos found
+let XF = null, XQ = { filters: {}, catalogs: [], sort: "newest" }, XR = null, XERR = "", XSEQ = 0, XTIMER = null;
 let VID = null, VOPT = { place: "", find: "", settled: false, limit: 100 }, VORDER = null;
 let S = null, JOB = null, ERR = "", MSG = "", UPDATE = null, POLL = null;
 let FIELDS = [];
@@ -81,6 +83,7 @@ async function load() {
     if (route() === "clean") PENDING = null;
     if (route() === "catalogs") { FOUND = await get("found"); SH = await post("shared/view"); COVER = null; }
     if (route() === "catalog") await loadCatalog();
+    if (route() === "explore") { XF = XF || await get("explore"); XQ.catalogs = XQ.catalogs.filter(id => CATS.some(c => c.id === id)); await explore(false, true); }
     if (route() === "videos") VID = await post("videos", { ...VOPT, catalogs: SCOPE });
     if (route() === "find") READY = await post("readiness", { catalogs: SCOPE });
     ERR = "";
@@ -128,7 +131,7 @@ function header() {
         <button onclick="actions.discardLocal()" ${S?.busy ? "disabled" : ""} title="Drop this Mac's changes not synced and take GitHub's version">Discard this Mac's changes…</button></div>
     </div>
     ${UPDATE?.newer ? `<div class="job">PhotoCatalog ${esc(UPDATE.latest)} is available (you have ${esc(UPDATE.current)}). <button class="primary" onclick="actions.installUpdate()">Download & Install</button></div>` : ""}
-    <nav class="tabs">${tab("catalogs", "Catalogs")}${tab("find", "Duplicates")}${tab("help", "Help")}</nav>
+    <nav class="tabs">${tab("catalogs", "Catalogs")}${tab("explore", "Explore")}${tab("find", "Duplicates")}${tab("help", "Help")}</nav>
     ${ERR ? `<div class="msg">${esc(ERR)}</div>` : ""}${MSG ? `<div class="job">${esc(MSG)} <a href="javascript:void(0)" onclick="MSG='';render()">✕</a></div>` : ""}
     <div id="jobbox">${jobBlock()}</div></div>`;
 }
@@ -154,9 +157,12 @@ function renderJob() { const b = $("jobbox"); if (b) b.innerHTML = jobBlock(); }
 function render() {
   const r = route();
   document.body.classList.toggle("review", r === "review");
-  const page = !S ? "" : r === "find" ? findPage() : r === "review" ? reviewPage() : r === "videos" ? videosPage() : r === "clean" ? cleanPage() : r === "help" ? helpPage() : r === "catalog" ? catalogPage() : catalogsPage();
+  const page = !S ? "" : r === "find" ? findPage() : r === "review" ? reviewPage() : r === "videos" ? videosPage() : r === "clean" ? cleanPage() : r === "help" ? helpPage() : r === "catalog" ? catalogPage() : r === "explore" ? explorePage() : catalogsPage();
   const body = S && DUP.includes(r) ? stepsBar(r) + (r === "find" || r === "videos" ? scopeBar() : "") + page : page;
+  // drawing the page again (a task ended, a Sync) does not interrupt typing
+  const el = document.activeElement, typing = $("app").contains(el) && el.id && el.matches("input[type=text], input[type=search]") ? [el.id, el.selectionStart, el.selectionEnd] : null;
   $("app").innerHTML = header() + body;
+  if (typing && $(typing[0])) { $(typing[0]).focus(); $(typing[0]).setSelectionRange(typing[1], typing[2]); }
   if (r === "review") afterReview();
   document.querySelectorAll("[data-part='1']").forEach(c => { c.indeterminate = true; });
 }
@@ -165,11 +171,22 @@ function render() {
 
 const J = x => esc(JSON.stringify(x)), OFF = () => S.busy ? "disabled" : "";
 
-// The catalogs Duplicates works on: all, or those chosen.
-function scopeBar() {
+// The catalogs Duplicates (or Explore) works on: all, or those chosen.
+function scopeBar(chosen = SCOPE, action = "scope") {
   if (CATS.length < 2) return "";
-  return `<div class="btns scope"><span class="sub">Look in</span><span class="sf ${SCOPE.length ? "" : "on"}" onclick="actions.scope(null)">All catalogs</span>
-    ${CATS.map(c => `<span class="sf ${SCOPE.includes(c.id) ? "on" : ""}" title="${esc(KIND[c.kind])}" onclick="actions.scope(${J(c.id)})">${esc(c.name)}</span>`).join("")}</div>`;
+  return `<div class="btns scope"><span class="sub">Look in</span><span class="sf ${chosen.length ? "" : "on"}" onclick="actions.${action}(null)">All catalogs</span>
+    ${CATS.map(c => `<span class="sf ${chosen.includes(c.id) ? "on" : ""}" title="${esc(KIND[c.kind])}" onclick="actions.${action}(${J(c.id)})">${esc(c.name)}</span>`).join("")}</div>`;
+}
+const toggleScope = (l, id) => { const n = id == null ? [] : l.includes(id) ? l.filter(x => x !== id) : [...l, id]; return n.length === CATS.length ? [] : n; };
+
+// A photo in a grid (Catalogs, Explore). `pick`: chosen by a click; `date`, `more`: html to show instead of the date taken, and below.
+function photoCard(x, { pick = false, date, more = "" } = {}) {
+  const key = x.entry || x.id, on = pick && CT.pick.has(key);
+  const tags = [x.status === "missing" ? `<span class="pill bad">missing</span>` : x.status === "unknown" ? `<span class="pill warn">not found</span>` : x.status === "unlisted" ? `<span class="pill warn">not listed</span>` : "",
+    x.decision === "discard" ? `<span class="pill bad">discarded</span>` : "", x.others.length ? `<span class="pill" title="Also in ${esc(x.others.join(", "))}">+ ${esc(x.others.join(", "))}</span>` : "", more].join(" ");
+  return `<div class="ph ${on ? "on" : ""}" title="${esc(x.path || x.name)}" ${pick ? `onclick="actions.pickPhoto(${J(key)})"` : ""}>
+      <div class="im">${x.here ? `<img loading="lazy" src="photo://preview/${encodeURIComponent(x.id)}" onerror="this.parentNode.textContent='No preview'">` : `<span>${["missing", "unknown"].includes(x.status) ? "Not found" : "Not here now"}</span>`}${pick ? `<input type="checkbox" ${on ? "checked" : ""} tabindex="-1">` : ""}</div>
+      <div class="fn">${esc(x.name)}</div><div class="sub">${[date ?? esc((x.taken || "").slice(0, 10)), x.video ? "video" : "", x.here && ["folder", "lightroom"].includes(x.kind) ? `<a href="javascript:void(0)" onclick="event.stopPropagation(); actions.reveal(${J(x.id)})">Finder</a>` : ""].filter(Boolean).join(" · ")}</div>${tags}</div>`;
 }
 
 // The first tab: every catalog, what needs attention in each, and the photos in none.
@@ -246,16 +263,10 @@ function photosPane() {
         <button class="primary" ${CT.pick.size && c.here && !S.busy ? "" : "disabled"} onclick="actions.takeOut()">Take ${CT.pick.size ? num(CT.pick.size) + " " : ""}out of ${esc(c.name)}…</button></div></div>`
     : CT.filter === "leaving" ? `<div class="card sub" style="margin-bottom:10px">${c.kind === "lightroom" ? `Waiting in ${where} in Lightroom: open it, select all, remove them from the catalog (not from disk), then <b>Read again</b> here. To keep one, take it out of the collection.`
         : `Waiting in ${where} in Photos: delete them there, then <b>Read again</b> here. <button class="small" ${OFF()} onclick="actions.stay()">Keep them all after all</button>`}</div>` : "";
-  const cell = x => { const key = x.entry || x.id;
-    const tags = [x.status === "missing" ? `<span class="pill bad">missing</span>` : x.status === "unknown" ? `<span class="pill warn">not found</span>` : x.status === "unlisted" ? `<span class="pill warn">not listed</span>` : "",
-      x.decision === "discard" ? `<span class="pill bad">discarded</span>` : "", x.others.length ? `<span class="pill" title="Also in ${esc(x.others.join(", "))}">+ ${esc(x.others.join(", "))}</span>` : ""].join(" ");
-    return `<div class="ph ${CT.pick.has(key) ? "on" : ""}" title="${esc(x.path || x.name)}" ${multi ? `onclick="actions.pickPhoto(${J(key)})"` : ""}>
-      <div class="im">${x.here ? `<img loading="lazy" src="photo://preview/${encodeURIComponent(x.id)}" onerror="this.parentNode.textContent='No preview'">` : `<span>${["missing", "unknown"].includes(x.status) ? "Not found" : "Not here now"}</span>`}${multi ? `<input type="checkbox" ${CT.pick.has(key) ? "checked" : ""} tabindex="-1">` : ""}</div>
-      <div class="fn">${esc(x.name)}</div><div class="sub">${[esc((x.taken || "").slice(0, 10)), x.video ? "video" : "", x.here && ["folder", "lightroom"].includes(x.kind) ? `<a href="javascript:void(0)" onclick="event.stopPropagation(); actions.reveal(${J(x.id)})">Finder</a>` : ""].filter(Boolean).join(" · ")}</div>${tags}</div>`; };
   return `<div class="cp"><div class="tw folders"><div class="fo ${CT.dir ? "" : "on"}" onclick="actions.dir('')"><span class="tw1"></span><span class="fn"><b>All</b></span><span class="num sub">${num(c.photos)}</span></div>
       ${(CT.kids[""] || []).map(d => row(d, 0)).join("")}</div>
     <div style="min-width:0">${bar}${p ? `<div class="sub" style="margin-bottom:8px">${plural(p.total, "photo")}${CT.dir ? ` in <span class="mono">${esc(CT.dir)}</span>` : ""}</div>
-      <div class="phs">${p.photos.map(cell).join("")}</div>${p.total > p.photos.length ? `<div class="btns"><button onclick="actions.more()">Show more (${num(p.total - p.photos.length)} left)</button></div>` : ""}` : ""}</div></div>`;
+      <div class="phs">${p.photos.map(x => photoCard(x, { pick: multi })).join("")}</div>${p.total > p.photos.length ? `<div class="btns"><button onclick="actions.more()">Show more (${num(p.total - p.photos.length)} left)</button></div>` : ""}` : ""}</div></div>`;
 }
 
 // What the catalog lists and is not there: say where it is now, or list it.
@@ -336,6 +347,46 @@ function foundTable(kind) {
   return `<div class="hd" style="margin:14px 0 8px"><div class="sub">${`<b>${num(list.length)}</b> ${what} found in Backup Manager's lists, not read yet. Reading takes the ${kind === "lightroom" ? "list of photos, ratings and keywords" : "list of photos and their details"}; nothing in them is changed.`}</div>
       ${here.length > 1 ? `<button class="primary" ${S.busy ? "disabled" : ""} onclick="actions.readFound(null, '${kind}')">Read the ${num(here.length)} connected</button>` : ""}</div>
     ${list.length ? table(list) : ""}${backups.length ? `<details style="margin-top:8px"><summary>${num(backups.length)} in backup folders</summary>${table(backups)}</details>` : ""}`;
+}
+
+// ---------- explore ----------
+
+// How each kind of filter is asked for; the filters themselves come from the app (Explore.filters).
+const XFILTER = {
+  text: f => `<input type="search" id="xf-${f.id}" placeholder="${esc(f.hint)}" value="${esc(XQ.filters[f.id] || "")}" oninput="actions.xSet('${f.id}', this.value)" style="width:280px">`,
+  date: f => ["from", "to"].map(k => `<span class="sub">${k}</span> <input type="text" id="xf-${f.id}-${k}" title="${esc(f.hint)}" placeholder="YYYY-MM-DD" value="${esc(XQ.filters[f.id]?.[k] || "")}"
+      oninput="actions.xSet('${f.id}', { ...XQ.filters['${f.id}'], ${k}: this.value })" style="width:115px">`).join(" "),
+};
+const xAsked = () => Object.values(XQ.filters).some(v => typeof v === "string" ? v.trim() : Object.values(v || {}).some(x => x.trim()));
+
+// Asks for the photos; `more`: those after the ones shown; `again`: as many as are shown. An answer that comes after a newer question is dropped.
+async function explore(more, again) {
+  const n = ++XSEQ, shown = XR?.photos.length || 0;
+  try {
+    const r = await post("explore", { ...XQ, offset: more ? shown : 0, limit: more ? 240 : again ? Math.min(1000, Math.max(120, shown)) : 120 });
+    if (n !== XSEQ) return;
+    XR = more ? { ...r, photos: [...XR.photos, ...r.photos] } : r; XERR = "";
+  } catch (e) { if (n === XSEQ) XERR = e.message; }
+}
+
+function explorePage() {
+  if (!CATS.length) return `<div class="empty">No catalogs yet: add one in <a href="#/">Catalogs</a>.</div>`;
+  if (!XF) return `<p class="sub">Loading…</p>`;
+  return `<div class="card" style="margin-top:14px"><div class="btns" style="margin:0;gap:8px 18px">${XF.filters.map(f => `<span class="btns" style="margin:0"><b>${esc(f.label)}</b> ${XFILTER[f.kind](f)}</span>`).join("")}
+      <select style="width:auto;margin-left:auto" onchange="actions.xSort(this.value)">${XF.sorts.map(s => `<option value="${s.id}" ${XQ.sort === s.id ? "selected" : ""}>${esc(s.label)}</option>`).join("")}</select></div>
+      ${scopeBar(XQ.catalogs, "xScope")}</div><div id="xres">${exploreResults()}</div>`;
+}
+
+function exploreResults() {
+  if (XERR) return `<p class="warnt">${esc(XERR)}</p>`;
+  if (!XR) return `<p class="sub">Loading…</p>`;
+  const card = h => photoCard(h.photo, {
+    date: !h.date ? "no date" : h.file_date ? `<span title="The file's date: when it was taken is not known (Prepare, in Duplicates, reads it)">file ${esc(h.date.slice(0, 10))}</span>` : esc(h.date.slice(0, 10)),
+    more: h.catalogs.map(c => `<a class="pill" href="#/catalog/${c.id}" title="Open ${esc(c.name)}">${esc(c.name)}</a>`).join(" ") });
+  const left = XR.total - XR.photos.length, asked = xAsked() || XQ.catalogs.length;
+  return `<div class="hd" style="margin:12px 0 8px"><span class="sub">${plural(XR.total, "photo")}${asked ? " found" : ""}</span>${asked ? `<button class="small" onclick="actions.xClear()">Clear</button>` : ""}</div>
+    ${XR.total ? `<div class="phs">${XR.photos.map(card).join("")}</div>` : `<div class="empty">${asked ? "No photos found." : "The catalogs have no photos yet."}</div>`}
+    ${left > 0 ? `<div class="btns"><button onclick="actions.xMore()">Show more (${num(left)} left)</button></div>` : ""}`;
 }
 
 // ---------- videos ----------
@@ -711,6 +762,7 @@ function helpPage() {
     <p><b>Catalogs.</b> Photos belong to catalogs. A <b>Lightroom catalog</b> (only the .lrcat is read, not the drives) and a <b>Photos library</b> hold what they list. A <b>local catalog</b> is made here, of the folders you add.
     Open one to see its photos by folder (a Photos library: by month) and what needs attention: photos missing (say where the folder is now, and the Lightroom catalog is changed to point there), and photos also in another catalog (take them out of one).
     A Lightroom catalog is changed only with Lightroom closed, after a backup.</p>
+    <p><b>Explore.</b> Finds photos in all the catalogs, or those you choose, by name, folder and date, on drives not connected too. A photo whose capture date is not known is found by its file's date.</p>
     <p><b>Backup Manager keeps the files.</b> Its drives and Mac folders are where a local catalog's folders are chosen, connected or not, and where the files of the catalogs are looked up. What PhotoCatalog moves is reported to it. After moving files in Finder, scan there, or Refresh a catalog here.
     Its folders are in PhotoCatalog only once a catalog has them.</p>
     <p><b>Videos.</b> Duplicates → Videos lists videos of exactly the same size. Clean compares their content before it moves one. Videos in Final Cut libraries are only shown.</p>
@@ -740,8 +792,15 @@ window.actions = {
     if (!d.value) return null;
     try { ERR = ""; return (await post("catalog/new", { name: d.input })).id; } catch (e) { ERR = e.message; render(); return null; }
   },
-  scope: id => { SCOPE = id == null ? [] : SCOPE.includes(id) ? SCOPE.filter(x => x !== id) : [...SCOPE, id]; if (SCOPE.length === CATS.length) SCOPE = []; VORDER = null; saveFlow(); load(); },
+  scope: id => { SCOPE = toggleScope(SCOPE, id); VORDER = null; saveFlow(); load(); },
   duplicatesIn: id => { SCOPE = CATS.length > 1 ? [id] : []; VORDER = null; saveFlow(); location.hash = "#/find"; },
+  // Explore: only the photos are drawn again while typing
+  xRun: async more => { await explore(more); const b = $("xres"); if (b) b.innerHTML = exploreResults(); },
+  xSet: (id, v) => { XQ.filters[id] = v; clearTimeout(XTIMER); XTIMER = setTimeout(() => actions.xRun(), 250); },
+  xSort: s => { XQ.sort = s; actions.xRun(); },
+  xScope: id => { XQ.catalogs = toggleScope(XQ.catalogs, id); render(); actions.xRun(); },
+  xMore: () => actions.xRun(true),
+  xClear: () => { clearTimeout(XTIMER); XQ.filters = {}; XQ.catalogs = []; render(); actions.xRun(); },
   // the open catalog
   filter: async f => { CT.filter = f; CT.limit = 120; CT.pick = new Set(); await loadPage().catch(e => { ERR = e.message; }); render(); },
   dir: async d => { CT.dir = d; CT.limit = 120; CT.pick = new Set(); await loadPage().catch(e => { ERR = e.message; }); actions.redraw(); },

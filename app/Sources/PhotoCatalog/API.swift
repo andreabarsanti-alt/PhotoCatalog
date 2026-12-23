@@ -189,6 +189,7 @@ final class API: @unchecked Sendable {
                              "stats": stats()])
         case ("GET", "catalogs"): return try JSON.string(catalogRows())
         case ("POST", "catalog"): return try catalogRequest(parts.dropFirst().first ?? "", body)
+        case (_, "explore"): return try exploreRequest(method, body)
         case ("GET", "job"): return try JSON.string(jobView())
         case ("POST", "job"): // cancel
             jobLock.lock(); job?.lock.lock(); job?.cancelled = true; job?.lock.unlock(); jobLock.unlock()

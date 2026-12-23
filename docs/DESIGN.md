@@ -10,6 +10,7 @@
 | `API.swift` | requests from the page (`window.webkit.messageHandlers.api`); one background job at a time, committed when it ends |
 | `Catalogs.swift` | which photos are in which catalog (`Catalog.catalogs(of:)`), local catalogs (`LocalCatalog`, `Marks`), a catalog's content by folder and its missing files (`Content`, `FileFinder`) |
 | `CatalogsAPI.swift` | requests of the Catalogs tab: list, folders, photos, missing folders and where they are now, taking photos out |
+| `Explore.swift` | the Explore tab: the index of every photo in a catalog, what can be searched, its requests |
 | `Catalog.swift` | everything in memory and its files; `Place`: where a photo is and whether this Mac can reach it |
 | `BackupManager.swift` | Backup Manager's data (read only): its drives, Mac folders, file lists and checksums; requests to its app |
 | `Shared.swift` | its folders as sources: following the lists, what is left out (`Exclusions`), changes waiting to be reported |
@@ -69,6 +70,18 @@ what is known and decided of its photos, but nothing is done with them; groups l
 - **Taking out**: Lightroom collection or Photos album `Lightroom.takeOut`; the entry gets `leaving` and counts as out. Reading
   the Lightroom catalog sets it again from the collection; for Photos it stays until the photo is gone or the user takes it back.
 - `Content` is cached until `Catalog.version` or the connected drives change.
+
+## Explore
+
+Finds photos in all the catalogs. `Catalog.explore()` is an index made from the catalogs' `Content`, so missing Lightroom photos and
+drives not connected are in it, with the details Lightroom knows; one row per photo, whatever the catalogs that have it. It is kept as long as
+`Content` is (`contentStamp`); nothing is stored. The date is the date taken or, when not known (not prepared), the file's oldest date (`file_date`).
+
+- `Explore.filters` says what can be searched: `id`, `label`, `kind` and `make`, which turns what was typed into a test of a row.
+  The page asks for that list (`GET explore`) and draws each by its kind (`XFILTER` in `app.js`: `text`, `date`). A new filter on what
+  `Photo` holds is one entry there; a new kind also needs its control in `XFILTER`.
+- `POST explore`: `filters` (id → value; all must pass), `catalogs` (none: all), `sort` (`Explore.sorts`), `offset`, `limit` → `total` and one page.
+  Rows are tested in parallel; each order is sorted once per index.
 
 ## Machines
 

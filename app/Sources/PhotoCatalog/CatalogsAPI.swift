@@ -165,6 +165,14 @@ extension API {
     struct ItemView: Encodable { var id: String; var entry: String?; var name: String; var path: String; var taken: String?; var size: Int64?; var video: Bool; var here: Bool
         var status: String; var leaving: Bool; var others: [String]; var decision: String?; var kind: String }
 
+    /// A photo as the page shows it (Catalogs, Explore).
+    func itemView(_ i: Content.Item, others: [String]) -> ItemView {
+        let x = cat.photo(i.id), s = x?.0, p = x?.1
+        return ItemView(id: i.id, entry: i.entry, name: i.name, path: s.flatMap { s in p.flatMap { Place.file(s, $0) } } ?? "", taken: p?.taken, size: p?.size, video: p?.video == true,
+                        here: s != nil && p != nil && Place.here(s!, p!), status: i.status.rawValue, leaving: i.leaving, others: others,
+                        decision: cat.decisions[i.id]?.action, kind: s?.kind.rawValue ?? "")
+    }
+
     /// The photos of a catalog under a folder. `filter`: missing, multi (in another catalog too), leaving.
     private func photosView(_ id: String, _ c: Content, _ body: [String: Any]) throws -> String {
         let dir = body["dir"] as? String ?? "", filter = body["filter"] as? String ?? ""
@@ -175,12 +183,7 @@ extension API {
             guard dir.isEmpty || i.dir == dir || i.dir.hasPrefix(dir + "/") else { return false }
             switch filter { case "missing": return isMissing(i.status); case "multi": return !others(i).isEmpty; case "leaving": return i.leaving; default: return true }
         }
-        let page = list.dropFirst(offset).prefix(limit).map { i -> ItemView in
-            let x = cat.photo(i.id), s = x?.0, p = x?.1
-            return ItemView(id: i.id, entry: i.entry, name: i.name, path: s.flatMap { s in p.flatMap { Place.file(s, $0) } } ?? "", taken: p?.taken, size: p?.size, video: p?.video == true,
-                            here: s != nil && p != nil && Place.here(s!, p!), status: i.status.rawValue, leaving: i.leaving, others: others(i).map(cat.catalogName),
-                            decision: cat.decisions[i.id]?.action, kind: s?.kind.rawValue ?? "")
-        }
+        let page = list.dropFirst(offset).prefix(limit).map { itemView($0, others: others($0).map(cat.catalogName)) }
         struct Page: Encodable { var total: Int; var photos: [ItemView]; var ids: [String]? }
         // to choose all of them, not only those shown
         return try JSON.string(Page(total: list.count, photos: Array(page), ids: filter == "multi" ? list.map { $0.entry ?? $0.id } : nil))

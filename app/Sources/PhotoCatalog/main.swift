@@ -414,7 +414,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
             item("Select All", #selector(NSText.selectAll(_:)), "a"),
         ])
         sub("View", [
-            route("Catalogs", "#/", "1"), route("Find Duplicates", "#/find", "2"), route("Review", "#/review", "3"),
+            route("Catalogs", "#/", "1"), route("Explore", "#/explore", "f"), route("Find Duplicates", "#/find", "2"), route("Review", "#/review", "3"),
             route("Clean & Export", "#/clean", "4"), route("Help", "#/help", "?"),
             .separator(),
             item("Reload", #selector(reload(_:)), "r"),

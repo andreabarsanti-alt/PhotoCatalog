@@ -231,6 +231,7 @@ final class Catalog: @unchecked Sendable {
     private(set) var version = 0
     var marksCache: [String: [(String, Marks)]] = [:], dirCache: [String: [String: [String]]] = [:]
     var contentCache: [String: Content] = [:], contentStamp = ""
+    var exploreCache: Explore?                                    // Explore.swift
     private var sharedCache: [String: [String]]?
     /// Lightroom entry → the entries of other catalogs that are the same file.
     var sharedEntries: [String: [String]] { lock.lock(); defer { lock.unlock() }; if sharedCache == nil { index() }; return sharedCache! }
