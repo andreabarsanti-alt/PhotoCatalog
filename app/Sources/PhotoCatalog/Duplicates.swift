@@ -381,7 +381,7 @@ enum Fields {
         ("type", "Type"), ("size", "Size"), ("dims", "Dimensions"), ("taken", "Date taken"), ("added", "Date added"),
         ("modified", "Date modified"), ("make", "Make"), ("model", "Model"), ("lens", "Lens"), ("focal", "Focal length"),
         ("fnum", "Aperture"), ("iso", "ISO"), ("exposure", "Shutter"), ("gps", "Location"), ("caption", "Caption"),
-        ("keywords", "Keywords"), ("edited", "Edited"), ("favorite", "Favorite"), ("live", "Live photo"), ("burst", "Burst"),
+        ("keywords", "Keywords"), ("tags", "Tags"), ("edited", "Edited"), ("favorite", "Favorite"), ("live", "Live photo"), ("burst", "Burst"),
         ("rating", "LR rating"), ("pick", "LR pick"), ("color", "LR color"), ("wb", "White balance"), ("gray", "Grayscale"),
         ("lightroom", "In Lightroom"), ("catalogs", "In catalogs"), ("hash", "pHash"),
     ]
@@ -505,6 +505,7 @@ enum Fields {
         case "gps": return p.lat.flatMap { la in p.lon.map { "\(num(la, 5)), \(num($0, 5))" } }
         case "caption": return p.caption
         case "keywords": return p.keywords?.joined(separator: ", ")
+        case "tags": return p.tags?.joined(separator: ", ")
         case "edited": return b(p.edited)
         case "favorite": return b(p.favorite)
         case "live": return b(p.live)

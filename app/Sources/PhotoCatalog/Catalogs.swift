@@ -181,10 +181,11 @@ extension Catalog {
             m[nk] = x; n += 1
             let a = Self.id(old.0, k), b = Self.id(new.0, nk)
             if let d = decisions[a], d.done == nil, decisions[b] == nil { decisions[b] = Decision(id: b, action: d.action, at: d.at, done: nil, by: d.by); decisions[a] = nil }
+            if let t = tags[a], tags[b] == nil { tags[b] = Tagged(id: b, tags: t.tags, at: t.at); tags[a] = nil }
         }
         guard n > 0 else { return 0 }
         setPhotos(new.0, m)
-        try savePhotos(new.0); try saveDecisions()
+        try savePhotos(new.0); try saveDecisions(); try saveTags()
         return n
     }
 

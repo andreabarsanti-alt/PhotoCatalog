@@ -11,6 +11,7 @@
 | `Catalogs.swift` | which photos are in which catalog (`Catalog.catalogs(of:)`), local catalogs (`LocalCatalog`, `Marks`), a catalog's content by folder and its missing files (`Content`, `FileFinder`) |
 | `CatalogsAPI.swift` | requests of the Catalogs tab: list, folders, photos, missing folders and where they are now, taking photos out |
 | `Explore.swift` | the Explore tab: the index of every photo in a catalog, what can be searched, its requests |
+| `ExploreActions.swift`, `Tags.swift` | what is done with the photos chosen in Explore; PhotoCatalog's own tags |
 | `Catalog.swift` | everything in memory and its files; `Place`: where a photo is and whether this Mac can reach it |
 | `BackupManager.swift` | Backup Manager's data (read only): its drives, Mac folders, file lists and checksums; requests to its app |
 | `Shared.swift` | its folders as sources: following the lists, what is left out (`Exclusions`), changes waiting to be reported |
@@ -41,6 +42,7 @@ All text, one record per line, sorted:
 | `catalogs.jsonl` | local catalogs: `id`, `name`, `folders` (marks: `source`, `dir`, `out`), `changed` (the newest wins after a Sync), `deleted` |
 | `searches.jsonl` | the last Find duplicates: `at`, `signals`, `and`, `catalogs` (none: all) |
 | `decisions.jsonl` | `id` (`<source>/<key>`), `action` (keep / discard), `at`, `done` (what was done with a discard), `by` ("rule" when a rule made it; none: by hand) |
+| `tags.jsonl` | the tags given in Explore: `id` (photo), `tags`, `at` (the newest wins after a Sync); an empty list is kept, so a Sync does not bring them back |
 | `presets.jsonl` | Review flows: `name`, `at`, `steps` (`action`, `field`, `op`, `value`, `negate`), `signals`, `video`, `here`, `replace`, `finish`; a sequence has `presets` (names, run in order) instead of steps; `deleted` marks a deleted one, so a Sync does not bring it back |
 | `groups.jsonl` | `id`, `score`, `signals` (all eight), `photos` |
 | `accepted.jsonl` | **Keep all for good**: `photos` (sorted ids) accepted as not duplicates of each other, `at`; `deleted` marks an undone one, so a Sync does not bring it back. A group made only of such photos (`Catalog.isAccepted`) is hidden in Review and skipped by rules; Find duplicates still forms it, so a new copy joining it shows the group again. Its photos are kept by hand, and Clear decisions leaves them kept |
@@ -78,10 +80,16 @@ drives not connected are in it, with the details Lightroom knows; one row per ph
 `Content` is (`contentStamp`); nothing is stored. The date is the date taken or, when not known (not prepared), the file's oldest date (`file_date`).
 
 - `Explore.filters` says what can be searched: `id`, `label`, `kind` and `make`, which turns what was typed into a test of a row.
-  The page asks for that list (`GET explore`) and draws each by its kind (`XFILTER` in `app.js`: `text`, `date`). A new filter on what
+  The page asks for that list (`GET explore`) and draws each by its kind (`XFILTER` in `app.js`: `text`, `date`, `details`). A new filter on what
   `Photo` holds is one entry there; a new kind also needs its control in `XFILTER`.
 - `POST explore`: `filters` (id → value; all must pass), `catalogs` (none: all), `sort` (`Explore.sorts`), `offset`, `limit` → `total` and one page.
   Rows are tested in parallel; each order is sorted once per index.
+- `details`: conditions on any field of `Fields` (`Explore.details`, `Explore.ops` by kind), so a field added there can be searched.
+  `POST explore/values` gives what to suggest for a field (`suggested`; `tags`: tags and keywords).
+- **Tags** (`Tags.swift`) belong to the photo, not the record: `tags(of:)` joins those of every id that is the same file. They follow
+  a folder that moves (`carry`) and go with a photo that is forgotten. The index reads them live (`tagStamp`) and is not made again.
+- `POST explore/<action>` takes the photos chosen: `ids`, or `all` with the search and `except`. `selection` (what can be done with them),
+  `tag`, `untag`, `lightroom` (keyword or collection, in every catalog here that lists them), `album`, `catalog`, `copy`. None moves or deletes.
 
 ## Machines
 
@@ -165,6 +173,7 @@ Only when asked, with Lightroom closed (`pgrep` and the `.lock` file) and after 
 - Moved… of a folder: `Lightroom.moveFolder` repoints the root folders at or inside the old place
   (`AgLibraryRootFolder.absolutePath`), or gives the folders inside a root a new root folder at the new place
   (`AgLibraryFolder.rootFolder`, `pathFromRoot`), as Lightroom's Find Missing Folder does; then the catalog is read.
+A keyword goes under the catalog's root keyword (the one without a name, parent of all the top ones), or is the only one of that name anywhere.
 Rows are written with only the columns the catalog's version has (`Lightroom.insert`; version 13 has no
 `id_global` in collections), dates as Lightroom writes them (seconds since 2001).
 

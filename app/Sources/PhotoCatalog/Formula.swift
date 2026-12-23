@@ -41,7 +41,7 @@ final class Formula {
 
     static let variables = ["name", "orig", "path", "type", "size", "w", "h", "dims", "taken", "added", "modified", "make", "model",
                             "lens", "focal", "fnum", "iso", "exposure", "lat", "lon", "caption", "keywords", "edited", "favorite",
-                            "live", "burst", "video", "gray", "rating", "pick", "color", "wb", "source", "kind", "here", "lightroom", "catalogs"]
+                            "live", "burst", "video", "gray", "rating", "pick", "color", "wb", "source", "kind", "here", "lightroom", "catalogs", "tags"]
 
     static func clean(_ s: String) -> String { s.replacingOccurrences(of: "SyntaxError: ", with: "") }
 
@@ -57,7 +57,7 @@ final class Formula {
         put("iso", p.iso); put("exposure", p.exposure); put("lat", p.lat); put("lon", p.lon); put("caption", p.caption)
         put("keywords", p.keywords); put("edited", p.edited); put("favorite", p.favorite); put("live", p.live)
         put("burst", p.burst); put("gray", p.gray); put("rating", p.rating); put("pick", p.pick); put("color", p.color); put("wb", p.wb)
-        put("lightroom", p.lightroom); put("catalogs", p.catalogs)
+        put("lightroom", p.lightroom); put("catalogs", p.catalogs); put("tags", p.tags)
         return o
     }
 

@@ -6,7 +6,9 @@ import Foundation
 
 final class Explore: @unchecked Sendable {
     struct Row {
+        var n: Int                  // its place in `rows`
         var item: Content.Item
+        var source: Int             // in `sources`
         var photo: Photo            // with what Lightroom knows of it
         var catalogs: [String]
         var date: String?           // when it was taken; if not known, the file's oldest date (`fileDate`)
@@ -16,14 +18,21 @@ final class Explore: @unchecked Sendable {
     }
     private(set) var rows: [Row] = []
     private(set) var folders: [[UInt8]] = [[]]
+    private(set) var sources: [Source] = []
+    private var at: [String: Int] = [:]      // photo or Lightroom entry id → row
+    /// PhotoCatalog's tags, by row: they change without the index being made again.
+    private var tagged: (stamp: Int, rows: [Int: [String]]) = (-1, [:])
     let stamp: String
 
     // MARK: filters
 
-    typealias Test = (Row, Explore) -> Bool
+    /// What a test looks a row up in.
+    struct Look { var folders: [[UInt8]]; var sources: [Source]; var tags: [Int: [String]] }
+    typealias Test = (Row, Look) -> Bool
     struct Filter {
         var id: String, label: String, hint: String
-        var kind: String                            // how the page asks for it: "text" (a string), "date" ({from, to})
+        var kind: String                            // how the page asks for it: "text" (a string), "date" ({from, to}), "details" ([{field, op, value}])
+        var suggest: String? = nil                  // the field whose values are suggested while typing
         var make: (Any) throws -> Test?             // the test for what was typed; nil: nothing to test
     }
 
@@ -51,7 +60,74 @@ final class Explore: @unchecked Sendable {
                 return (from.map { t.prefix($0.count) >= $0 } ?? true) && (to.map { t.prefix($0.count) <= $0 } ?? true)
             }
         },
+        Filter(id: "tags", label: "Tag or keyword", hint: "One, or several with commas", kind: "text", suggest: "tags") { v in
+            let words = list(v as? String ?? "").map(fold)
+            if words.isEmpty { return nil }
+            return { r, x in
+                let have = ((x.tags[r.n] ?? []) + (r.photo.keywords ?? [])).map(fold)
+                return words.allSatisfy { w in have.contains { has($0, w) } }
+            }
+        },
+        Filter(id: "details", label: "Details", hint: "", kind: "details") { v in
+            let tests = try (v as? [[String: Any]] ?? []).compactMap { try condition($0["field"] as? String ?? "", $0["op"] as? String ?? "", $0["value"] as? String ?? "") }
+            return tests.isEmpty ? nil : { r, x in tests.allSatisfy { $0(r, x) } }
+        },
     ]
+
+    /// The details a condition can be on: those of `Fields`, but what has a filter of its own or means nothing to people.
+    static let details = Fields.list.filter { !["source", "name", "orig", "taken", "keywords", "tags", "catalogs", "hash"].contains($0.0) }
+    /// Those with few different values, suggested while typing.
+    static let suggested: Set<String> = ["where", "type", "make", "model", "lens", "color", "wb", "lightroom"]
+    static func ops(_ kind: String) -> [(String, String)] {
+        let any = [("set", "is known"), ("unset", "is not known")]
+        switch kind {
+        case "number": return [("min", "at least"), ("max", "at most"), ("equal", "is")] + any
+        case "date": return [("after", "after"), ("before", "before"), ("on", "in or on")] + any
+        case "flag": return [("yes", "yes"), ("no", "no")]
+        default: return [("has", "contains"), ("not", "does not contain")] + any
+        }
+    }
+
+    /// One condition on a detail; nil while its value is not typed yet.
+    private static func condition(_ f: String, _ op: String, _ value: String) throws -> Test? {
+        let kind = Fields.kind(f), value = value.trimmingCharacters(in: .whitespaces)
+        guard details.contains(where: { $0.0 == f }), ops(kind).contains(where: { $0.0 == op }) else { throw AppError("Unknown condition on \(f).") }
+        func on(_ t: @escaping (Source, Photo) -> Bool) -> Test { { r, x in t(x.sources[r.source], r.photo) } }
+        switch op {
+        case "set": return on { Fields.test(f, "set", nil, $0, $1) }
+        case "unset": return on { !Fields.test(f, "set", nil, $0, $1) }
+        case "yes", "no": return on { Fields.test(f, op, nil, $0, $1) }
+        default: break
+        }
+        if value.isEmpty { return nil }
+        if kind == "text" {
+            let w = fold(value), want = op == "has"
+            return on { s, p in has(fold(Fields.value(f, s, p) ?? ""), w) == want }
+        }
+        let rule = op == "min" ? "less" : op == "max" ? "more" : op
+        try Fields.check(f, rule, value)
+        if rule == op { return on { Fields.test(f, op, value, $0, $1) } }
+        return on { Fields.number(f, $1) != nil && !Fields.test(f, rule, value, $0, $1) }
+    }
+
+    /// The values a detail has in the photos, the most used first ("tags": tags and keywords).
+    func values(_ f: String, tags: [Int: [String]]) -> [String] {
+        guard f == "tags" || Self.suggested.contains(f) else { return [] }
+        let parts = Catalog.inParts(rows.count) { part -> [String: Int] in
+            var n: [String: Int] = [:]
+            for r in self.rows[part] {
+                if f == "tags" { for t in Set((tags[r.n] ?? []) + (r.photo.keywords ?? [])) { n[t, default: 0] += 1 } }
+                else if f == "lightroom" { for t in r.photo.lightroom ?? [] { n[t, default: 0] += 1 } }
+                else if let v = Fields.value(f, self.sources[r.source], r.photo), !v.isEmpty { n[v, default: 0] += 1 }
+            }
+            return n
+        }
+        let all = parts.reduce(into: [String: Int]()) { $0.merge($1, uniquingKeysWith: +) }
+        return all.sorted { ($1.value, $0.key) < ($0.value, $1.key) }.prefix(500).map(\.key)
+    }
+
+    /// "a, b" → its parts.
+    static func list(_ s: String) -> [String] { s.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
 
     /// Any case, any accent.
     static func fold(_ s: String) -> [UInt8] { Array((s.utf8.allSatisfy { $0 < 128 } ? s.lowercased() : s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)).utf8) }
@@ -88,20 +164,32 @@ final class Explore: @unchecked Sendable {
     }
 
     /// The rows that pass every filter (`values`: filter id → what was typed) and are in one of these catalogs (none: any).
-    func find(_ values: [String: Any], catalogs: [String], sort: String) throws -> [Int] {
+    func find(_ values: [String: Any], catalogs: [String], sort: String, tags: [Int: [String]]) throws -> [Int] {
         var tests = try Self.filters.compactMap { f in try values[f.id].flatMap(f.make) }
         if !catalogs.isEmpty { let s = Set(catalogs); tests.append { r, _ in r.catalogs.contains(where: s.contains) } }
-        let o = order(sort)
+        let o = order(sort), look = Look(folders: folders, sources: sources, tags: tags)
         if tests.isEmpty { return o }
-        return Catalog.inParts(o.count) { part in o[part].filter { i in tests.allSatisfy { $0(self.rows[i], self) } } }.flatMap { $0 }
+        return Catalog.inParts(o.count) { part in o[part].filter { i in tests.allSatisfy { $0(self.rows[i], look) } } }.flatMap { $0 }
     }
 
     // MARK: index
 
+    func row(_ id: String) -> Row? { at[id].map { rows[$0] } }
+
+    func tags(_ cat: Catalog) -> [Int: [String]] {
+        lock.lock(); defer { lock.unlock() }
+        if tagged.stamp != cat.tagStamp {
+            var m: [Int: [String]] = [:]
+            for t in cat.tags.values where !t.tags.isEmpty { if let i = at[t.id] { m[i] = Tagged.join(m[i] ?? [], t.tags) } }
+            tagged = (cat.tagStamp, m)
+        }
+        return tagged.rows
+    }
+
     init(_ cat: Catalog, stamp: String) {
         self.stamp = stamp
         let twins = cat.twins, shared = cat.sharedEntries, listed = cat.lightroom.folder
-        var at: [String: Int] = [:], folderAt: [String: Int] = ["": 0]
+        var folderAt: [String: Int] = ["": 0], sourceAt: [String: Int] = [:]
         for cid in cat.catalogIds {
             guard let c = cat.content(cid) else { continue }
             let byMonth = cat.sources[cid].map { $0.kind == .library || $0.kind == .photos } ?? false
@@ -109,17 +197,19 @@ final class Explore: @unchecked Sendable {
                 // the same file in two sources, or listed by two Lightroom catalogs, is one photo
                 let same = twins[item.id] ?? shared[item.id] ?? []
                 let key = same.isEmpty ? item.id : min(item.id, same.min()!)
-                if let i = at[key] { if !rows[i].catalogs.contains(cid) { rows[i].catalogs.append(cid) }; continue }
+                if let i = at[key] { at[item.id] = i; if let e = item.entry { at[e] = i }; if !rows[i].catalogs.contains(cid) { rows[i].catalogs.append(cid) }; continue }
                 let (sid, k) = Catalog.split(item.id)
-                guard var p = cat.photos[sid]?[k] else { continue }
+                guard var p = cat.photos[sid]?[k], let s = cat.sources[sid] else { continue }
+                let source = sourceAt[sid] ?? { sources.append(s); sourceAt[sid] = sources.count - 1; return sources.count - 1 }()
                 if listed[item.id] != nil { p = Catalog.withLightroom(p, cat.lightroomEntries(item.id)) }
                 // a library's folders are months, not places
                 let dir = byMonth ? "" : item.dir
                 let folder = folderAt[dir] ?? { folders.append(Self.fold(dir)); folderAt[dir] = folders.count - 1; return folders.count - 1 }()
                 var names = Self.fold(item.name)
                 if let o = p.orig, o != item.name { names += [10] + Self.fold(o) }
-                at[key] = rows.count
-                rows.append(Row(item: item, photo: p, catalogs: [cid], date: p.taken ?? [p.added, p.modified].compactMap { $0 }.min(), fileDate: p.taken == nil, names: names, folder: folder))
+                at[key] = rows.count; at[item.id] = rows.count
+                if let e = item.entry { at[e] = rows.count }
+                rows.append(Row(n: rows.count, item: item, source: source, photo: p, catalogs: [cid], date: p.taken ?? [p.added, p.modified].compactMap { $0 }.min(), fileDate: p.taken == nil, names: names, folder: folder))
             }
         }
     }
@@ -138,22 +228,33 @@ extension Catalog {
 }
 
 extension API {
-    /// GET explore: what can be searched. POST explore: `filters` (id → value), `catalogs`, `sort`, `offset`, `limit`.
-    func exploreRequest(_ method: String, _ body: [String: Any]) throws -> String {
+    /// GET explore: what can be searched. POST explore: `filters` (id → value), `catalogs`, `sort`, `offset`, `limit`;
+    /// explore/values: what to suggest for a `field`; the others do something with the photos chosen (ExploreActions.swift).
+    func exploreRequest(_ method: String, _ what: String, _ body: [String: Any]) throws -> String {
         if method == "GET" {
-            return try json(["filters": Explore.filters.map { ["id": $0.id, "label": $0.label, "hint": $0.hint, "kind": $0.kind] },
-                             "sorts": Explore.sorts.map { ["id": $0.id, "label": $0.label] }])
+            return try json(["filters": Explore.filters.map { ["id": $0.id, "label": $0.label, "hint": $0.hint, "kind": $0.kind, "suggest": $0.suggest as Any] },
+                             "sorts": Explore.sorts.map { ["id": $0.id, "label": $0.label] },
+                             "details": Explore.details.map { ["id": $0.0, "label": $0.1, "kind": Fields.kind($0.0), "suggest": Explore.suggested.contains($0.0)] },
+                             "ops": Dictionary(uniqueKeysWithValues: ["number", "date", "flag", "text"].map { k in (k, Explore.ops(k).map { ["id": $0.0, "label": $0.1] }) })])
         }
+        if what == "values" { let x = cat.explore(); return try json(x.values(body["field"] as? String ?? "", tags: exploreTags(x))) }
+        if !what.isEmpty { return try exploreAction(what, body) }
         let offset = max(0, body["offset"] as? Int ?? 0), limit = min(max(1, body["limit"] as? Int ?? 120), 1000)
-        let x = cat.explore()
-        let found = try x.find(body["filters"] as? [String: Any] ?? [:], catalogs: body["catalogs"] as? [String] ?? [], sort: body["sort"] as? String ?? "newest")
+        let x = cat.explore(), tags = exploreTags(x), found = try exploreFind(x, body, tags)
         struct Ref: Encodable { var id: String; var name: String }
-        struct Hit: Encodable { var photo: ItemView; var catalogs: [Ref]; var date: String?; var fileDate: Bool }
+        struct Hit: Encodable { var photo: ItemView; var catalogs: [Ref]; var date: String?; var fileDate: Bool; var tags: [String]; var keywords: [String] }
         struct Page: Encodable { var total: Int; var photos: [Hit] }
         cat.lock.lock(); defer { cat.lock.unlock() }
         return try JSON.string(Page(total: found.count, photos: found.dropFirst(offset).prefix(limit).map { i in
             let r = x.rows[i]
-            return Hit(photo: itemView(r.item, others: []), catalogs: r.catalogs.map { Ref(id: $0, name: cat.catalogName($0)) }, date: r.date, fileDate: r.fileDate)
+            return Hit(photo: itemView(r.item, others: []), catalogs: r.catalogs.map { Ref(id: $0, name: cat.catalogName($0)) }, date: r.date, fileDate: r.fileDate,
+                       tags: tags[i] ?? [], keywords: r.photo.keywords ?? [])
         }))
+    }
+
+    func exploreTags(_ x: Explore) -> [Int: [String]] { cat.lock.lock(); defer { cat.lock.unlock() }; return x.tags(cat) }
+
+    func exploreFind(_ x: Explore, _ body: [String: Any], _ tags: [Int: [String]]) throws -> [Int] {
+        try x.find(body["filters"] as? [String: Any] ?? [:], catalogs: body["catalogs"] as? [String] ?? [], sort: body["sort"] as? String ?? "newest", tags: tags)
     }
 }

@@ -115,12 +115,17 @@ enum Lightroom {
             // rows as Lightroom writes them; only the columns this catalog's version has (they change between versions)
             let now = Date().timeIntervalSinceReferenceDate
             if keyword {
-                var kw: Int?
-                try db.query("SELECT id_local FROM AgLibraryKeyword WHERE name = ? AND parent IS NULL", [name]) { kw = $0.int(0) }
+                // every keyword is inside a root one without a name; one of this name there, else the only one of this name anywhere
+                var kw: Int?, root: Int?, rootPath = "", nested: [Int] = []
+                try db.query("SELECT id_local, genealogy FROM AgLibraryKeyword WHERE name IS NULL AND parent IS NULL") { root = $0.int(0); rootPath = $0.text(1) ?? "" }
+                try db.query("SELECT id_local, parent FROM AgLibraryKeyword WHERE lc_name = ?", [name.lowercased()]) { r in
+                    if r.int(1) == root { kw = r.int(0) } else if r.int(1) != nil, let i = r.int(0) { nested.append(i) }
+                }
+                if kw == nil, nested.count == 1 { kw = nested[0] }
                 if kw == nil {
                     kw = try insert(db, "AgLibraryKeyword", [("id_global", UUID().uuidString), ("dateCreated", now), ("genealogy", ""), ("imageCountCache", -1),
-                                                             ("lastApplied", now), ("lc_name", name.lowercased()), ("name", name), ("parent", nil)])
-                    try db.query("UPDATE AgLibraryKeyword SET genealogy = ? WHERE id_local = ?", [genealogy(kw!), kw!])
+                                                             ("lastApplied", now), ("lc_name", name.lowercased()), ("name", name), ("parent", root)])
+                    try db.query("UPDATE AgLibraryKeyword SET genealogy = ? WHERE id_local = ?", [rootPath + genealogy(kw!), kw!])
                 }
                 var already = Set<Int>()
                 try db.query("SELECT image FROM AgLibraryKeywordImage WHERE tag = ?", [kw!]) { if let i = $0.int(0) { already.insert(i) } }

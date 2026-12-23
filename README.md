@@ -43,9 +43,16 @@ Requires macOS 13 or later; runs on Apple silicon and Intel Macs (universal).
 
 ### Explore
 
-Find photos in all the catalogs at once, or in those you choose: by file name or folder (any words, in any order) and by date
-(from, to; a year or a month is enough). Each photo shows the catalogs it is in. Drives need not be connected. Until a photo is
+Find photos in all the catalogs at once, or in those you choose: by file name or folder (any words, in any order), date
+(from, to; a year or a month is enough), tag or keyword, and any other detail: camera, lens, rating, type, size, location… Each photo shows the catalogs it is in. Drives need not be connected. Until a photo is
 prepared (see Duplicates) and its capture date known, its file's date is used.
+
+Choose some of the photos found, or all, and:
+
+- give them **tags**: PhotoCatalog's own, on any photo, synced to your Macs; nothing is written in the photos or their catalogs;
+- add a **Lightroom keyword**, or put them in a **collection** (Lightroom closed, backed up first);
+- put them in a **Photos album** (a library must be the System Photo Library then);
+- add them to a **local catalog**, or **copy** them to a folder by date.
 
 ### Duplicates
 

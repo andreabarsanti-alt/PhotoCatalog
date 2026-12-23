@@ -25,7 +25,7 @@ function dialog({ title, html, input, select, buttons }) {
     const box = document.createElement("div");
     box.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:50";
     box.innerHTML = `<div class="card" style="max-width:560px;width:90%;box-shadow:0 10px 40px rgba(0,0,0,.35)"><h2 style="margin:0 0 8px">${esc(title)}</h2>
-      <div>${html}</div>${input ? `<div style="margin-top:10px"><label class="sub">${esc(input.label)}</label><input id="dlgin" style="width:100%;margin-top:4px" value="${esc(input.value || "")}"></div>` : ""}
+      <div>${html}</div>${input ? `<div style="margin-top:10px"><label class="sub">${esc(input.label)}</label><input type="text" id="dlgin" style="width:100%;margin-top:4px" value="${esc(input.value || "")}" list="dlglist"><datalist id="dlglist">${(input.suggest || []).map(v => `<option value="${esc(v)}">`).join("")}</datalist></div>` : ""}
       ${select ? `<div style="margin-top:10px"><label class="sub">${esc(select.label)}</label><select id="dlgsel" style="width:100%;margin-top:4px">${select.options.map(o => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join("")}</select></div>` : ""}
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">${buttons.map((b, i) => `<button data-i="${i}" class="${b.primary ? "primary" : ""}">${esc(b.label)}</button>`).join("")}</div></div>`;
     const close = v => { const t = box.querySelector("#dlgin")?.value?.trim() ?? "", sel = box.querySelector("#dlgsel")?.value ?? ""; box.remove(); done({ value: v, input: t, select: sel }); };
@@ -83,7 +83,7 @@ async function load() {
     if (route() === "clean") PENDING = null;
     if (route() === "catalogs") { FOUND = await get("found"); SH = await post("shared/view"); COVER = null; }
     if (route() === "catalog") await loadCatalog();
-    if (route() === "explore") { XF = XF || await get("explore"); XQ.catalogs = XQ.catalogs.filter(id => CATS.some(c => c.id === id)); await explore(false, true); }
+    if (route() === "explore") { XF = XF || await get("explore"); XQ.catalogs = XQ.catalogs.filter(id => CATS.some(c => c.id === id)); XV = {}; await Promise.all([explore(false, true), xSuggest()]); }
     if (route() === "videos") VID = await post("videos", { ...VOPT, catalogs: SCOPE });
     if (route() === "find") READY = await post("readiness", { catalogs: SCOPE });
     ERR = "";
@@ -108,8 +108,8 @@ function watchJob() {
 
 async function act(fn, ok) {
   try { ERR = ""; const r = await fn(); if (ok) MSG = typeof ok === "function" ? ok(r) : ok; return r; }
-  catch (e) { ERR = e.message; render(); }
-  finally { await load(); }
+  catch (e) { ERR = e.message; }
+  finally { const err = ERR; await load(); if (err && !ERR) { ERR = err; render(); } }      // reading everything again does not hide what went wrong
 }
 
 // ---------- frame ----------
@@ -179,12 +179,12 @@ function scopeBar(chosen = SCOPE, action = "scope") {
 }
 const toggleScope = (l, id) => { const n = id == null ? [] : l.includes(id) ? l.filter(x => x !== id) : [...l, id]; return n.length === CATS.length ? [] : n; };
 
-// A photo in a grid (Catalogs, Explore). `pick`: chosen by a click; `date`, `more`: html to show instead of the date taken, and below.
-function photoCard(x, { pick = false, date, more = "" } = {}) {
-  const key = x.entry || x.id, on = pick && CT.pick.has(key);
+// A photo in a grid (Catalogs, Explore). `pick`: chosen by a click ({ on, click }); `date`, `more`: html to show instead of the date taken, and below; `tip`: shown over it.
+function photoCard(x, { pick, date, more = "", tip = "" } = {}) {
+  const on = pick?.on;
   const tags = [x.status === "missing" ? `<span class="pill bad">missing</span>` : x.status === "unknown" ? `<span class="pill warn">not found</span>` : x.status === "unlisted" ? `<span class="pill warn">not listed</span>` : "",
     x.decision === "discard" ? `<span class="pill bad">discarded</span>` : "", x.others.length ? `<span class="pill" title="Also in ${esc(x.others.join(", "))}">+ ${esc(x.others.join(", "))}</span>` : "", more].join(" ");
-  return `<div class="ph ${on ? "on" : ""}" title="${esc(x.path || x.name)}" ${pick ? `onclick="actions.pickPhoto(${J(key)})"` : ""}>
+  return `<div class="ph ${on ? "on" : ""}" title="${esc([x.path || x.name, tip].filter(Boolean).join("\n"))}" ${pick ? `onclick="${pick.click}"` : ""}>
       <div class="im">${x.here ? `<img loading="lazy" src="photo://preview/${encodeURIComponent(x.id)}" onerror="this.parentNode.textContent='No preview'">` : `<span>${["missing", "unknown"].includes(x.status) ? "Not found" : "Not here now"}</span>`}${pick ? `<input type="checkbox" ${on ? "checked" : ""} tabindex="-1">` : ""}</div>
       <div class="fn">${esc(x.name)}</div><div class="sub">${[date ?? esc((x.taken || "").slice(0, 10)), x.video ? "video" : "", x.here && ["folder", "lightroom"].includes(x.kind) ? `<a href="javascript:void(0)" onclick="event.stopPropagation(); actions.reveal(${J(x.id)})">Finder</a>` : ""].filter(Boolean).join(" · ")}</div>${tags}</div>`;
 }
@@ -266,7 +266,7 @@ function photosPane() {
   return `<div class="cp"><div class="tw folders"><div class="fo ${CT.dir ? "" : "on"}" onclick="actions.dir('')"><span class="tw1"></span><span class="fn"><b>All</b></span><span class="num sub">${num(c.photos)}</span></div>
       ${(CT.kids[""] || []).map(d => row(d, 0)).join("")}</div>
     <div style="min-width:0">${bar}${p ? `<div class="sub" style="margin-bottom:8px">${plural(p.total, "photo")}${CT.dir ? ` in <span class="mono">${esc(CT.dir)}</span>` : ""}</div>
-      <div class="phs">${p.photos.map(x => photoCard(x, { pick: multi })).join("")}</div>${p.total > p.photos.length ? `<div class="btns"><button onclick="actions.more()">Show more (${num(p.total - p.photos.length)} left)</button></div>` : ""}` : ""}</div></div>`;
+      <div class="phs">${p.photos.map(x => photoCard(x, { pick: multi && { on: CT.pick.has(x.entry || x.id), click: `actions.pickPhoto(${J(x.entry || x.id)})` } })).join("")}</div>${p.total > p.photos.length ? `<div class="btns"><button onclick="actions.more()">Show more (${num(p.total - p.photos.length)} left)</button></div>` : ""}` : ""}</div></div>`;
 }
 
 // What the catalog lists and is not there: say where it is now, or list it.
@@ -298,7 +298,7 @@ function foldersBox() {
   const tree = SHOW_TREE ? `<div class="tw tree" style="margin-top:8px">${main.map(row).join("")}
       ${copies.length ? `<div class="tr"><a href="javascript:void(0)" onclick="SHOW_COPIES=!SHOW_COPIES; render()">${SHOW_COPIES ? "▾" : "▸"} ${num(copies.length)} backup copies</a></div>${SHOW_COPIES ? copies.map(row).join("") : ""}` : ""}</div>
       <p class="sub">Tick the folders of this catalog. A folder inside one can be left out.</p>` : "";
-  return `<div class="card" style="margin-top:12px"><div class="hd"><b>${plural(fs.length, "folder")}</b><div class="btns" style="margin:0">
+  return `<div class="card" style="margin-top:12px"><div class="hd"><b>${plural(fs.length, "folder")}${OPEN.single ? ` and ${plural(OPEN.single, "photo")} added one by one` : ""}</b><div class="btns" style="margin:0">
       ${main.length ? `<button class="${fs.length || SHOW_TREE ? "" : "primary"}" onclick="actions.showTree()">${SHOW_TREE ? "Close" : "Choose from the drives…"}</button>` : ""}<button class="${main.length || fs.length ? "" : "primary"}" ${OFF()} onclick="actions.addFolder()">Add folder…</button></div></div>
       ${!SH?.folder ? `<div class="sub">With Backup Manager, folders can be chosen on drives not connected too. <a href="javascript:void(0)" onclick="actions.chooseBM()">Choose its data folder…</a></div>` : ""}
       ${rows && !SHOW_TREE ? (fs.length > 6 ? `<details><summary>Show them</summary>${rows}</details>` : rows) : ""}${tree}</div>`;
@@ -353,39 +353,70 @@ function foundTable(kind) {
 
 // How each kind of filter is asked for; the filters themselves come from the app (Explore.filters).
 const XFILTER = {
-  text: f => `<input type="search" id="xf-${f.id}" placeholder="${esc(f.hint)}" value="${esc(XQ.filters[f.id] || "")}" oninput="actions.xSet('${f.id}', this.value)" style="width:280px">`,
+  text: f => `<input type="search" id="xf-${f.id}" placeholder="${esc(f.hint)}" value="${esc(XQ.filters[f.id] || "")}" ${f.suggest ? `list="xv-${f.suggest}"` : ""} oninput="actions.xSet('${f.id}', this.value)" style="width:240px">`,
   date: f => ["from", "to"].map(k => `<span class="sub">${k}</span> <input type="text" id="xf-${f.id}-${k}" title="${esc(f.hint)}" placeholder="YYYY-MM-DD" value="${esc(XQ.filters[f.id]?.[k] || "")}"
       oninput="actions.xSet('${f.id}', { ...XQ.filters['${f.id}'], ${k}: this.value })" style="width:115px">`).join(" "),
+  // any detail of the photos: a list of conditions
+  details: f => (XQ.filters[f.id] || []).map((c, i) => {
+    const d = XF.details.find(x => x.id === c.field), pick = (l, v, k) => `<select style="width:auto" onchange="actions.xCond(${i}, '${k}', this.value)">${l.map(o => `<option value="${o.id}" ${o.id === v ? "selected" : ""}>${esc(o.label)}</option>`).join("")}</select>`;
+    return `<span class="btns xcond">${pick(XF.details, c.field, "field")}${pick(XF.ops[d.kind], c.op, "op")}${XNOVAL.includes(c.op) ? "" : `<input type="text" id="xc-${i}" value="${esc(c.value)}" placeholder="${esc(XHINT[c.field] || (d.kind === "date" ? "YYYY-MM-DD" : ""))}" ${d.suggest ? `list="xv-${d.id}"` : ""}
+        oninput="actions.xCond(${i}, 'value', this.value)" style="width:150px">`}<a href="javascript:void(0)" title="Remove" onclick="actions.xCond(${i})">✕</a></span>`; }).join("")
+    + `<button class="small" onclick="actions.xCond(-1)">+ Camera, rating, size…</button>`,
 };
-const xAsked = () => Object.values(XQ.filters).some(v => typeof v === "string" ? v.trim() : Object.values(v || {}).some(x => x.trim()));
+const XNOVAL = ["set", "unset", "yes", "no"], XHINT = { size: "MB", dims: "longer side, pixels", exposure: "1/250", iso: "400", focal: "mm", fnum: "2.8", rating: "0 to 5", type: "JPEG" };
+const xGiven = v => typeof v === "string" ? v.trim() : Array.isArray(v) ? v.some(c => XNOVAL.includes(c.op) || c.value.trim()) : Object.values(v || {}).some(x => x.trim());
+const xAsked = () => Object.values(XQ.filters).some(xGiven);
+
+// The photos chosen: those in `ids`, or (`all`) all that were found but those.
+const xNone = () => ({ all: false, ids: new Set(), last: null });
+let XP = xNone(), XV = {};
+const xOn = id => XP.all !== XP.ids.has(id), xCount = () => XP.all ? (XR?.total || 0) - XP.ids.size : XP.ids.size;
+const xChosen = () => XP.all ? { ...XR.asked, all: true, except: [...XP.ids] } : { ids: [...XP.ids] };
 
 // Asks for the photos; `more`: those after the ones shown; `again`: as many as are shown. An answer that comes after a newer question is dropped.
 async function explore(more, again) {
-  const n = ++XSEQ, shown = XR?.photos.length || 0;
+  const n = ++XSEQ, shown = XR?.photos.length || 0, asked = JSON.parse(JSON.stringify(XQ));
   try {
-    const r = await post("explore", { ...XQ, offset: more ? shown : 0, limit: more ? 240 : again ? Math.min(1000, Math.max(120, shown)) : 120 });
+    const r = await post("explore", { ...asked, offset: more ? shown : 0, limit: more ? 240 : again ? Math.min(1000, Math.max(120, shown)) : 120 });
     if (n !== XSEQ) return;
-    XR = more ? { ...r, photos: [...XR.photos, ...r.photos] } : r; XERR = "";
+    XR = { ...r, asked, photos: more ? [...XR.photos, ...r.photos] : r.photos }; XERR = "";
   } catch (e) { if (n === XSEQ) XERR = e.message; }
 }
+// The values to suggest for the filters shown.
+async function xSuggest() {
+  const want = [...XF.filters.map(f => f.suggest), ...(XQ.filters.details || []).map(c => c.field).filter(f => XF.details.find(d => d.id === f)?.suggest)].filter(f => f && !XV[f]);
+  for (const f of new Set(want)) { XV[f] = await post("explore/values", { field: f }).catch(() => []); }
+  if (want.length && $("xlists")) $("xlists").innerHTML = xLists();
+}
+const xLists = () => Object.entries(XV).map(([f, l]) => `<datalist id="xv-${f}">${l.map(v => `<option value="${esc(v)}">`).join("")}</datalist>`).join("");
 
 function explorePage() {
   if (!CATS.length) return `<div class="empty">No catalogs yet: add one in <a href="#/">Catalogs</a>.</div>`;
   if (!XF) return `<p class="sub">Loading…</p>`;
-  return `<div class="card" style="margin-top:14px"><div class="btns" style="margin:0;gap:8px 18px">${XF.filters.map(f => `<span class="btns" style="margin:0"><b>${esc(f.label)}</b> ${XFILTER[f.kind](f)}</span>`).join("")}
-      <select style="width:auto;margin-left:auto" onchange="actions.xSort(this.value)">${XF.sorts.map(s => `<option value="${s.id}" ${XQ.sort === s.id ? "selected" : ""}>${esc(s.label)}</option>`).join("")}</select></div>
-      ${scopeBar(XQ.catalogs, "xScope")}</div><div id="xres">${exploreResults()}</div>`;
+  return `<div class="card" style="margin-top:14px"><div class="btns" style="margin:0;gap:8px 18px">${XF.filters.map(f => `<span class="btns" style="margin:0;${f.kind === "details" ? "flex-basis:100%" : ""}"><b>${esc(f.label)}</b> ${XFILTER[f.kind](f)}</span>`).join("")}</div>
+      <div class="btns" style="margin-top:8px">${scopeBar(XQ.catalogs, "xScope")}<select style="width:auto;margin-left:auto" onchange="actions.xSort(this.value)">${XF.sorts.map(s => `<option value="${s.id}" ${XQ.sort === s.id ? "selected" : ""}>${esc(s.label)}</option>`).join("")}</select></div></div>
+    <div id="xlists">${xLists()}</div><div id="xbar">${xBar()}</div><div id="xres">${exploreResults()}</div>`;
+}
+
+// How many photos, and what to do with those chosen.
+function xBar() {
+  if (XERR || !XR) return "";
+  const n = xCount(), asked = xAsked() || XQ.catalogs.length, b = (f, t, tip) => `<button class="small" title="${esc(tip)}" ${f === "xTag" ? "" : OFF()} onclick="actions.${f}()">${t}</button>`;
+  return `<div class="hd"><span class="sub">${plural(XR.total, "photo")}${asked ? " found" : ""}${n ? ` · <b style="color:var(--ink)">${num(n)} chosen</b>` : XR.total ? " · click photos to choose them, ⇧ click for all those between" : ""}</span>
+      <span class="btns" style="margin:0">${XR.total && n < XR.total ? `<button class="small" onclick="actions.xAll()">Choose all ${num(XR.total)}</button>` : ""}${n ? `<button class="small" onclick="actions.xNone()">Choose none</button>` : ""}
+      ${asked ? `<button class="small" onclick="actions.xClear()">Clear search</button>` : ""}</span></div>
+    ${n ? `<div class="btns">${b("xTag", "Tags…", "Give them tags, or take them away. Kept in PhotoCatalog, on all your Macs")}${b("xLightroom", "Lightroom keyword or collection…", "Those that a Lightroom catalog lists")}
+      ${b("xAlbum", "Photos album…", "Those in a Photos library")}${b("xCatalog", "Add to a local catalog…", "The files stay where they are")}${b("xCopy", "Copy to a folder…", "By date; the photos stay where they are")}</div>` : ""}`;
 }
 
 function exploreResults() {
   if (XERR) return `<p class="warnt">${esc(XERR)}</p>`;
   if (!XR) return `<p class="sub">Loading…</p>`;
-  const card = h => photoCard(h.photo, {
+  const card = (h, i) => photoCard(h.photo, { pick: { on: xOn(h.photo.id), click: `actions.xPick(${i}, event.shiftKey)` }, tip: h.keywords.length ? "Keywords: " + h.keywords.join(", ") : "",
     date: !h.date ? "no date" : h.file_date ? `<span title="The file's date: when it was taken is not known (Prepare, in Duplicates, reads it)">file ${esc(h.date.slice(0, 10))}</span>` : esc(h.date.slice(0, 10)),
-    more: h.catalogs.map(c => `<a class="pill" href="#/catalog/${c.id}" title="Open ${esc(c.name)}">${esc(c.name)}</a>`).join(" ") });
-  const left = XR.total - XR.photos.length, asked = xAsked() || XQ.catalogs.length;
-  return `<div class="hd" style="margin:12px 0 8px"><span class="sub">${plural(XR.total, "photo")}${asked ? " found" : ""}</span>${asked ? `<button class="small" onclick="actions.xClear()">Clear</button>` : ""}</div>
-    ${XR.total ? `<div class="phs">${XR.photos.map(card).join("")}</div>` : `<div class="empty">${asked ? "No photos found." : "The catalogs have no photos yet."}</div>`}
+    more: h.catalogs.map(c => `<a class="pill" href="#/catalog/${c.id}" title="Open ${esc(c.name)}" onclick="event.stopPropagation()">${esc(c.name)}</a>`).join(" ") + h.tags.map(t => ` <span class="pill ok" title="Tag">${esc(t)}</span>`).join("") });
+  const left = XR.total - XR.photos.length;
+  return `${XR.total ? `<div class="phs" id="xphs">${XR.photos.map(card).join("")}</div>` : `<div class="empty">${xAsked() || XQ.catalogs.length ? "No photos found." : "The catalogs have no photos yet."}</div>`}
     ${left > 0 ? `<div class="btns"><button onclick="actions.xMore()">Show more (${num(left)} left)</button></div>` : ""}`;
 }
 
@@ -762,7 +793,8 @@ function helpPage() {
     <p><b>Catalogs.</b> Photos belong to catalogs. A <b>Lightroom catalog</b> (only the .lrcat is read, not the drives) and a <b>Photos library</b> hold what they list. A <b>local catalog</b> is made here, of the folders you add.
     Open one to see its photos by folder (a Photos library: by month) and what needs attention: photos missing (say where the folder is now, and the Lightroom catalog is changed to point there), and photos also in another catalog (take them out of one).
     A Lightroom catalog is changed only with Lightroom closed, after a backup.</p>
-    <p><b>Explore.</b> Finds photos in all the catalogs, or those you choose, by name, folder and date, on drives not connected too. A photo whose capture date is not known is found by its file's date.</p>
+    <p><b>Explore.</b> Finds photos in all the catalogs, or those you choose, by name, folder, date, tag, keyword and any other detail (camera, rating, size…), on drives not connected too. A photo whose capture date is not known is found by its file's date.
+    Click photos to choose them, then give them <b>tags</b> (PhotoCatalog's own), a <b>Lightroom</b> keyword or collection, put them in a <b>Photos</b> album or a local catalog, or copy them to a folder. Details of files are known after Prepare; those of Lightroom and Photos at once.</p>
     <p><b>Backup Manager keeps the files.</b> Its drives and Mac folders are where a local catalog's folders are chosen, connected or not, and where the files of the catalogs are looked up. What PhotoCatalog moves is reported to it. After moving files in Finder, scan there, or Refresh a catalog here.
     Its folders are in PhotoCatalog only once a catalog has them.</p>
     <p><b>Videos.</b> Duplicates → Videos lists videos of exactly the same size. Clean compares their content before it moves one. Videos in Final Cut libraries are only shown.</p>
@@ -794,13 +826,75 @@ window.actions = {
   },
   scope: id => { SCOPE = toggleScope(SCOPE, id); VORDER = null; saveFlow(); load(); },
   duplicatesIn: id => { SCOPE = CATS.length > 1 ? [id] : []; VORDER = null; saveFlow(); location.hash = "#/find"; },
-  // Explore: only the photos are drawn again while typing
-  xRun: async more => { await explore(more); const b = $("xres"); if (b) b.innerHTML = exploreResults(); },
-  xSet: (id, v) => { XQ.filters[id] = v; clearTimeout(XTIMER); XTIMER = setTimeout(() => actions.xRun(), 250); },
+  // Explore: only the photos are drawn again while typing. Another search chooses none.
+  xRun: async more => { await explore(more); if ($("xres")) { $("xres").innerHTML = exploreResults(); $("xbar").innerHTML = xBar(); } },
+  xSoon: () => { XP = xNone(); clearTimeout(XTIMER); XTIMER = setTimeout(() => actions.xRun(), 250); },
+  xSet: (id, v) => { XQ.filters[id] = v; actions.xSoon(); },
+  // a condition: -1 a new one; no `key`: removed
+  xCond: (i, key, v) => {
+    const l = XQ.filters.details = [...(XQ.filters.details || [])], kind = f => XF.details.find(d => d.id === f).kind;
+    if (i < 0) l.push({ field: "model", op: XF.ops[kind("model")][0].id, value: "" });
+    else if (!key) l.splice(i, 1);
+    else { l[i] = { ...l[i], [key]: v }; if (key === "field") { l[i].op = XF.ops[kind(v)][0].id; l[i].value = ""; } }
+    if (key !== "value") { render(); xSuggest(); if (key || i < 0) $("xc-" + (i < 0 ? l.length - 1 : i))?.focus(); }
+    actions.xSoon();
+  },
   xSort: s => { XQ.sort = s; actions.xRun(); },
-  xScope: id => { XQ.catalogs = toggleScope(XQ.catalogs, id); render(); actions.xRun(); },
+  xScope: id => { XQ.catalogs = toggleScope(XQ.catalogs, id); render(); actions.xSoon(); },
   xMore: () => actions.xRun(true),
-  xClear: () => { clearTimeout(XTIMER); XQ.filters = {}; XQ.catalogs = []; render(); actions.xRun(); },
+  xClear: () => { XQ.filters = {}; XQ.catalogs = []; render(); actions.xSoon(); },
+  // choosing photos: only the cards that change are touched, so the previews stay
+  xPick: (i, range) => {
+    const id = k => XR.photos[k].photo.id, on = !xOn(id(i)), from = range && XP.last != null && XP.last < XR.photos.length ? XP.last : i;
+    for (let k = Math.min(from, i); k <= Math.max(from, i); k++) if (xOn(id(k)) !== on) XP.ids.has(id(k)) ? XP.ids.delete(id(k)) : XP.ids.add(id(k));
+    XP.last = i; actions.xMark();
+  },
+  xAll: () => { XP = { ...xNone(), all: true }; actions.xMark(); },
+  xNone: () => { XP = xNone(); actions.xMark(); },
+  xMark: () => {
+    [...($("xphs")?.children || [])].forEach((c, i) => { const on = xOn(XR.photos[i].photo.id); c.classList.toggle("on", on); c.querySelector("input").checked = on; });
+    $("xbar").innerHTML = xBar();
+  },
+  // what is chosen, said by the app; null when it can't
+  xLook: async () => { try { ERR = ""; return await post("explore/selection", xChosen()); } catch (e) { ERR = e.message; render(); return null; } },
+  // the photos stay chosen when it was cancelled or failed
+  xDo: (what, body) => { const sel = xChosen(); return act(async () => { const r = await post("explore/" + what, { ...sel, ...body }); if (!r.cancelled) XP = xNone(); return r; }, r => r.message || ""); },
+  xTag: async () => {
+    const v = await actions.xLook(); if (!v) return;
+    const d = await dialog({ title: `Tags of ${plural(v.total, "photo")}`, html: `<p class="sub">Tags are PhotoCatalog's own: they are not written in the photos or in their catalogs, and Sync takes them to your other Macs.</p>
+        ${v.tags.length ? `<div>They have: ${v.tags.map(t => `<span class="pill ok">${esc(t.name)}${t.photos < v.total ? ` · ${num(t.photos)}` : ""}</span>`).join(" ")}</div>` : ""}`,
+      input: { label: "Tags, with commas between them", suggest: XV.tags }, buttons: [{ label: "Cancel", value: null }, ...(v.tags.length ? [{ label: "Remove", value: "untag" }] : []), { label: "Add", value: "tag", primary: true }] });
+    if (d.value && d.input) actions.xDo(d.value, { name: d.input });
+  },
+  xLightroom: async () => {
+    const v = await actions.xLook(); if (!v) return;
+    const here = v.lightroom.filter(l => l.here), away = v.lightroom.filter(l => !l.here), names = l => l.map(x => `${num(x.photos)} in <b>${esc(x.name)}</b>`).join(", ");
+    if (!here.length) return void dialog({ title: "Lightroom", html: `<p>${away.length ? `These photos are in ${names(away)}, which can't be changed from here now.` : "None of these photos is in a Lightroom catalog."}</p><p class="sub">Tags work on any photo.</p>`, buttons: [{ label: "OK", value: null, primary: true }] });
+    const d = await dialog({ title: "Lightroom keyword or collection", html: `<p>${names(here)}, of the ${plural(v.total, "photo")} chosen. ${away.length ? `<span class="warnt">Not here now, not changed: ${names(away)}.</span>` : ""}</p>
+        <p class="sub">Only the catalog is changed. A keyword or collection of this name is used if there is one.</p>`,
+      input: { label: "Name", suggest: XV.tags }, buttons: [{ label: "Cancel", value: null }, { label: "Put in a collection", value: "collection" }, { label: "Add the keyword", value: "keyword", primary: true }] });
+    if (!d.value || !d.input) return;
+    const keyword = d.value === "keyword", backup = await askBackup(here.map(l => l.name), `the photos ${keyword ? "get the keyword" : "are put in the collection"} “${esc(d.input)}”.`);
+    if (backup != null) actions.xDo("lightroom", { name: d.input, keyword, backup });
+  },
+  xAlbum: async () => {
+    const v = await actions.xLook(); if (!v) return;
+    const here = v.libraries.filter(l => l.here), n = here.reduce((a, l) => a + l.photos, 0);
+    if (!n) return void dialog({ title: "Photos album", html: `<p>${v.libraries.length ? "The Photos library of these photos can't be changed from here now." : "None of these photos is in a Photos library."}</p>`, buttons: [{ label: "OK", value: null, primary: true }] });
+    const d = await dialog({ title: "Photos album", html: `<p>${here.map(l => `${num(l.photos)} in <b>${esc(l.name)}</b>`).join(", ")}, of the ${plural(v.total, "photo")} chosen.</p><p class="sub">A library must be the System Photo Library while this runs. The album is made if there is none of this name.</p>`,
+      input: { label: "Album" }, buttons: [{ label: "Cancel", value: null }, { label: "Add to the album", value: "go", primary: true }] });
+    if (d.value && d.input) actions.xDo("album", { name: d.input });
+  },
+  xCatalog: async () => {
+    const v = await actions.xLook(); if (!v) return;
+    const d = await dialog({ title: "Add to a local catalog", html: `<p>${v.files === v.total ? plural(v.total, "photo") : `${num(v.files)} of the ${plural(v.total, "photo")} chosen: the others are in a Photos library, or in no folder listed`}. The files stay where they are.</p>`,
+      select: { label: "Catalog", options: [...CATS.filter(c => c.kind === "local").map(c => ({ value: c.id, label: c.name })), { value: "", label: "New local catalog…" }] },
+      buttons: [{ label: "Cancel", value: null }, { label: "Add", value: "go", primary: true }] });
+    if (!d.value) return;
+    const id = d.select || await actions.makeCatalog();
+    if (id) actions.xDo("catalog", { catalog: id });
+  },
+  xCopy: () => actions.xDo("copy", {}),
   // the open catalog
   filter: async f => { CT.filter = f; CT.limit = 120; CT.pick = new Set(); await loadPage().catch(e => { ERR = e.message; }); render(); },
   dir: async d => { CT.dir = d; CT.limit = 120; CT.pick = new Set(); await loadPage().catch(e => { ERR = e.message; }); actions.redraw(); },

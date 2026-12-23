@@ -26,7 +26,7 @@ extension API {
             let fs = folderRows(l)
             var r = row(l.id, "local", l.name, c)
             r.folders = fs.count; r.broken = fs.filter { $0.state == "gone" }.count
-            r.here = fs.contains { $0.state == "ok" }
+            r.here = fs.isEmpty || fs.contains { $0.state == "ok" }      // none: photos added one by one
             r.place = Set(fs.map(\.place)).sorted().joined(separator: ", ")
             return r
         } + cat.sources.values.filter { $0.kind != .folder }.sorted { $0.name < $1.name }.compactMap { s in
@@ -225,7 +225,7 @@ extension API {
             cat.lock.lock(); defer { cat.lock.unlock() }
             let c = try content()
             struct Unlisted: Encodable { var dir: String; var photos: Int }
-            struct Open: Encodable { var row: CatalogRow; var folders: [FolderRow]?; var missing: [MissingRow]; var unlisted: [Unlisted]; var left: Int; var takeOut: String }
+            struct Open: Encodable { var row: CatalogRow; var folders: [FolderRow]?; var single: Int; var missing: [MissingRow]; var unlisted: [Unlisted]; var left: Int; var takeOut: String }
             guard let row = catalogRows().first(where: { $0.id == id }) else { throw AppError("Unknown catalog.") }
             var folders = cat.catalogs[id].map(folderRows)
             if folders != nil {
@@ -237,7 +237,7 @@ extension API {
                 }
             }
             let s = cat.sources[id]
-            return try JSON.string(Open(row: row, folders: folders, missing: s?.kind == .lightroom ? missingRows(s!, c) : [],
+            return try JSON.string(Open(row: row, folders: folders, single: cat.catalogs[id]?.folders.filter { $0.out != true && cat.photos[$0.source]?[$0.dir] != nil }.count ?? 0, missing: s?.kind == .lightroom ? missingRows(s!, c) : [],
                                         unlisted: rows(c) { $0.status == .unlisted }.map { Unlisted(dir: $0.dir, photos: $0.chosen) }, left: c.count(.out), takeOut: Lightroom.takeOut))
         case "folders":
             cat.lock.lock(); defer { cat.lock.unlock() }

@@ -245,7 +245,13 @@ enum Actions {
             guard cat.isMember(x.0) else { return false }
             let d = cat.decisions[x.0]?.action
             return keptOnly ? d == "keep" : d != "discard"
-        }.sorted { ($0.2.taken ?? "") < ($1.2.taken ?? "") }
+        }
+        return try copy(cat, all, to: dest, job: job)
+    }
+
+    /// Copies these photos, those this Mac can reach, into `dest` (YYYY/MM/DD).
+    static func copy(_ cat: Catalog, _ list: [(String, Source, Photo)], to dest: URL, job: Job) throws -> String {
+        let all = list.sorted { ($0.2.taken ?? "") < ($1.2.taken ?? "") }
         let fm = FileManager.default
         var copied = 0, skipped = 0, failed = 0, seen = Set<String>()
         for (i, (_, s, p)) in all.enumerated() {
