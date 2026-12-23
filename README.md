@@ -7,7 +7,8 @@ A macOS app (Swift, AppKit + WebKit, like BackupManager and RunLog). It reads yo
 groups photos that look like copies of each other, shows each group side by side so you can keep or discard,
 and then moves the discards out of the way — it never deletes anything.
 
-Version 2 replaced the Python app (1.x, still in this repository's history). Version 3 makes Lightroom catalogs an index of the folders (catalogs written by 2.x are converted when 3.0 opens them: update every Mac).
+Version 2 replaced the Python app (1.x, still in this repository's history). Version 3 makes Lightroom catalogs an index
+of the folders; data written by 2.x is converted when 3.0 opens it, so update every Mac.
 
 ## Install
 
@@ -16,7 +17,7 @@ Version 2 replaced the Python app (1.x, still in this repository's history). Ver
    (System Settings → Privacy & Security → Open Anyway). The 1.x app installs version 2 by itself from its update banner.
 2. At first launch the app asks for **this Mac's name** (shared with BackupManager, see below) and for the catalog's
    data folder: **Clone from GitHub…** your private data repository (branch `photocatalog`) or choose an existing checkout
-   (`~/Pictures/PhotoCatalogs`).
+   (`~/Pictures/PhotoCatalogs` unless you put it elsewhere).
 3. The app checks for new releases at launch (**PhotoCatalog → Check for Updates…**) and installs them with
    **Download & Install**.
 
@@ -24,11 +25,38 @@ Requires macOS 13 or later; runs on Apple silicon and Intel Macs (universal).
 
 ## Use
 
-| Tab | What it does |
-|---|---|
-| **Photos** | With [Backup Manager](https://github.com/andreabarsanti-alt/BackupManager) on the Mac, its drives and Mac folders are here by themselves, with the files it listed; **Choose what to include…** leaves folders out. Photos and Final Cut libraries in them are found too (Final Cut: only shown). Otherwise add folders and Photos libraries by hand (`.photoslibrary`, on a drive too, read without Photos; this account's System Photos library). **Add** lists the photos at once (names, sizes, dates; no picture opened) and shows what the Lightroom catalogs have of them. **Refresh** lists again; **Moved…** follows a folder or library that was moved (and can repoint the Lightroom catalogs that list it) |
-| **Lightroom** | Lightroom Classic catalogs (`.lrcat`): those in Backup Manager's lists are found, **Read** one or all connected; or add one by hand. A catalog is read, not imported: it lists photos the folders hold (matched by path, no drive needed) and gives them Lightroom's rating, pick, label, keywords and edits. Photos it lists in folders that are no source, with **Add this folder**. Then: are all folder photos in a catalog — in none (by folder, with **Add to Photos** or the paths to add in Lightroom), in one, or in more than one (copies to review, or one file several catalogs list) |
-| **Duplicates** | **1 Prepare & find**: Prepare opens each photo once (details, fingerprints; stop and continue any time), Find groups photos by any of eight signals. **2 Review**: groups side by side, keep or discard by hand or with flows of rules. **Videos**: videos of exactly the same size, whatever their names; choose which place keeps its copy, no drive needed. **Clean & export**: a discarded video is moved only after its content was compared with the copy that stays. Folder discards are moved to a folder you choose (by date); those a Lightroom catalog lists are first put in a collection or keyword there (Lightroom closed, backed up first), so you remove them in Lightroom. Photos discards are added to an album (a library must be the System Photo Library then). Export copies the photos you keep into one folder by date |
+### Photos
+
+- With [Backup Manager](https://github.com/andreabarsanti-alt/BackupManager) on the Mac, its drives and Mac folders are
+  here by themselves, with the files it listed; **Choose what to include…** leaves folders out. Photos and Final Cut
+  libraries in them are found too (Final Cut: only shown).
+- Otherwise add by hand folders and Photos libraries: a `.photoslibrary` (on a drive too, read without Photos) or this
+  account's System Photos library.
+- **Add** lists the photos at once (names, sizes, dates; no picture opened) and shows what the Lightroom catalogs have
+  of them. **Refresh** lists again. **Moved…** follows a folder or library that was moved, and can repoint the Lightroom
+  catalogs that list it.
+
+### Lightroom
+
+- Lightroom Classic catalogs (`.lrcat`) in Backup Manager's lists are found; **Read** one or all connected, or add one by hand.
+- A catalog is read, not imported: it lists photos the folders hold (matched by path, no drive needed) and gives them
+  Lightroom's rating, pick, label, keywords and edits. Photos it lists in folders that are no source are shown, with
+  **Add this folder**.
+- Are all folder photos in a catalog? In none (by folder, with **Add to Photos** or the paths to add in Lightroom), in
+  one, or in more than one (copies to review, or one file several catalogs list).
+
+### Duplicates
+
+- **1 Prepare & find**: Prepare opens each photo once (details, fingerprints; stop and continue any time), Find groups
+  photos by any of eight signals.
+- **2 Review**: groups side by side; keep or discard by hand or with flows of rules.
+- **Videos**: videos of exactly the same size, whatever their names; choose which place keeps its copy, no drive needed.
+- **Clean & export**:
+  - Folder discards are moved to a folder you choose (by date). Those a Lightroom catalog lists are first put in a
+    collection or keyword there (Lightroom closed, backed up first), so you remove them in Lightroom.
+  - Photos discards are added to an album (a library must be the System Photo Library then).
+  - A discarded video is moved only after its content was compared with the copy that stays.
+  - Export copies the photos you keep into one folder by date.
 
 ## Backup Manager
 
@@ -51,7 +79,7 @@ The same path on two Macs is two different sources.
 
 ```bash
 scripts/build-app.sh                  # build/PhotoCatalog.app, .zip and .dmg (Command Line Tools are enough)
-scripts/release.sh 2.1.0 "notes"      # version, build, tag, push, GitHub release
+scripts/release.sh <version> "notes"  # version, build, tag, push, GitHub release
 ```
 
 Design and data format: [docs/DESIGN.md](docs/DESIGN.md).

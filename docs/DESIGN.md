@@ -26,14 +26,15 @@
 
 ## Data
 
-The data folder (`~/Pictures/PhotoCatalogs`) is a checkout of the `photocatalog` branch of the private data
-repository (a setting: **Data Repository…**). All text, one record per line, sorted:
+The data folder is a checkout of the `photocatalog` branch of the private data repository. Both are settings of each
+installation: the folder (`dataRoot`, `~/Pictures/PhotoCatalogs` when not set) and the repository (**Data Repository…**).
+All text, one record per line, sorted:
 
 | File | Record |
 |---|---|
-| `sources.jsonl` | `id`, `kind` (folder / lightroom / library / photos), `path`, `name`, `machine` (none for an external drive), `user`, `added`, `imported`, `photos` |
+| `sources.jsonl` | `id`, `kind` (folder / lightroom / library / photos), `path`, `name`, `machine` (none for an external drive), `user`, `added`, `imported`, `photos`; `roots` (Lightroom); `copies` (folders that are copies of a catalog's); `bm`, `excluded`, `useCopy`, `changed` (Backup Manager's folders) |
 | `photos/<source>.jsonl` | one photo: `key` (path relative to the folder, absolute path for Lightroom, UUID in a library, Photos identifier) and its details (`file`: the original inside a library); `hash` (256-bit pHash), `hash8` (64-bit); `size` + `mtime` to notice changes; `sent`: added to Photos by PhotoCatalog (counts as catalogued). Records of one file in several folder sources (folders inside one another) are found by `Place.fileKey` (`Catalog.twins`); a Lightroom catalog's records are its index (see below) |
-| `photos/*.jsonl` `v` | details version (`Media.detailsVersion`): files read by an older version (or 1.x) get their details read again on import, hashes kept; folder `added` is the file's creation date (when it arrived) |
+| `v` in `photos/<source>.jsonl` | details version (`Media.detailsVersion`): files read by an older version (or 1.x) get their details read again on import, hashes kept; folder `added` is the file's creation date (when it arrived) |
 | `decisions.jsonl` | `id` (`<source>/<key>`), `action` (keep / discard), `at`, `done` (what was done with a discard), `by` ("rule" when a rule made it; none: by hand) |
 | `presets.jsonl` | Review flows: `name`, `at`, `steps` (`action`, `field`, `op`, `value`, `negate`), `signals`, `video`, `here`, `replace`, `finish`; a sequence has `presets` (names, run in order) instead of steps; `deleted` marks a deleted one, so a Sync does not bring it back |
 | `groups.jsonl` | `id`, `score`, `signals` (all eight), `photos` |
@@ -42,6 +43,19 @@ repository (a setting: **Data Repository…**). All text, one record per line, s
 `.gitattributes` merges `*.jsonl` with `merge=union`: two Macs changing the catalog at the same time keep both
 sides' lines, and the app keeps one record per id (decisions: the newest `at`), then rewrites the files
 (commit "Tidy after Sync"). A deleted line can come back if the other Mac changed the same place.
+
+Long imports write the source's photos at most once a minute (`Catalog.saveEvery`).
+
+## Machines
+
+`/Users/Shared/.machine-name` (one line, mode 664) names this Mac for every app and account; BackupManager uses the
+same file. A source's `machine` is the name of the Mac it was added on, or none when its path is on an external
+drive (`/Volumes/NAME/…`). `Place.here`: a photo can be shown and acted on when it is on this Mac (and, for a
+Photos library, this account) or on a connected drive, and its file exists. Discards elsewhere are listed, never
+forgotten. Renaming this Mac renames its sources' `machine`; a Mac that takes another Mac's name takes its sources.
+**Moved…** (`API.relocate`) points a folder or Photos library source at its new place (another folder, drive or Mac):
+only `path`, `machine` and a name made from the old place change; photo keys are relative to the source, so ids,
+hashes, decisions and groups stay. Refused when none of a sample of up to 300 of its photos is found there.
 
 ## Backup Manager's folders (one source for files)
 
@@ -62,14 +76,6 @@ after Sync; it reads only lists whose files changed.
 - Find refuses to run while a folder in use has no list on this Mac: its photos would drop out of the groups.
 - `.lrcat`, `.photoslibrary` and `.fcpbundle` in the lists are offered to read (`foundView`); Final Cut is only shown.
 
-## Videos
-
-Not in Find: videos of exactly the same size are a set (`Videos.sets`), whatever their names; empty files are ignored, one
-file in several sources counts once. It needs only the lists. One copy outside Final Cut always stays. **Keep the first**
-decides by an order of places (`by: rule`), never over a decision by hand. Before Clean moves a discarded video,
-`Videos.Checker` compares it byte by byte with a copy that stays, or its SHA-256 with Backup Manager's when that copy is not
-connected: the same: moved; different: kept, and said; can't be compared: left for later. A hard link is not a copy.
-
 ## Listing and preparing
 
 Adding a folder or Photos library lists it at once (`Importer.listFolder`, `Library.importLibrary`,
@@ -81,37 +87,12 @@ photo whose `v` is the current details version (set also when the file can't be 
 photo with a hash or `v`. A file changed since it was listed is listed again (to prepare again). Data of 2.x counts as
 prepared. Name, size and type signals work on listed photos; the others need Prepare.
 
-## Machines
-
-`/Users/Shared/.machine-name` (one line, mode 664) names this Mac for every app and account; BackupManager uses the
-same file. A source's `machine` is the name of the Mac it was added on, or none when its path is on an external
-drive (`/Volumes/NAME/…`). `Place.here`: a photo can be shown and acted on when it is on this Mac (and, for a
-Photos library, this account) or on a connected drive, and its file exists. Discards elsewhere are listed, never
-forgotten. Renaming this Mac renames its sources' `machine`; a Mac that takes another Mac's name takes its sources.
-**Moved…** (`API.relocate`) points a folder or Photos library source at its new place (another folder, drive or Mac):
-only `path`, `machine` and a name made from the old place change; photo keys are relative to the source, so ids,
-hashes, decisions and groups stay. Refused when none of a sample of up to 300 of its photos is found there.
-
-## Duplicates
-
-pHash exactly as 1.x computed it (Python imagehash on a Pillow image), so 1.x hashes stay valid: the full picture
-as stored (Pillow ignores EXIF orientation; pillow-heif turns HEIC upright, so HEIC is turned upright here too), grey
-as Pillow's `convert("L")` (16-bit fixed point), Pillow's LANCZOS resize to (4n)² (8-bit fixed-point coefficients,
-horizontal pass first), 2-D DCT, n×n lowest frequencies above their median (n = 16 and 8). Camera raw files (which
-Pillow could not open) are hashed from an upright 1024-px rendering. Checked on samples of the 1.x catalog: 97–100%
-within 4 bits of the 1.x hash, most equal; HEIC differs by a few bits because Apple's decoder and libheif differ.
-So `phash` (the same picture) is 256-bit hashes within 4 bits (`sameDistance`), found through 5 slices of the hash.
-Signals and scores as in 1.x: score = 10 + others when the 256-bit hashes match, else the number of matching signals; `fuzzy` = 64-bit
-hashes within 10 bits (pairs sharing one of 8 bytes are checked); `blank` = fewer than 10 bits set. "Keep settled
-groups" leaves groups with exactly one kept photo as they are.
-
 ## Photos library at a path (`library`)
 
 Read without Photos, never written: SQLite rewrites a WAL database's `-shm` index even to read it, so
 `database/Photos.sqlite` and its `-wal` are copied to `~/Library/Caches/com.andreabarsanti.photocatalog/libraries/`
 and read there; the copy is used again while the library's database and journal keep their size and date (a big
-library is copied once). Columns are looked up, so older and newer databases both work. Long imports write the
-source's photos at most once a minute (`Catalog.saveEvery`). Listed as 1.x (osxphotos) listed them:
+library is copied once). Columns are looked up, so older and newer databases both work. Listed as 1.x (osxphotos) listed them:
 not trashed (`ZTRASHEDSTATE = 0`), visible (`ZVISIBILITYSTATE = 0`: not the hidden frames of a burst), the library's
 own (`ZBUNDLESCOPE = 0`: not shared-album photos). Key = `ZUUID`; `file` = `originals/<ZDIRECTORY>/<ZFILENAME>` when
 the original is in the library, else (only in iCloud) Photos' largest rendering in `resources/derivatives/` is used
@@ -119,6 +100,13 @@ for the hash and the preview. Details from the database (`ZADDITIONALASSETATTRIB
 keywords, description); the capture time in the photo's own time zone. A photo already in the catalog with the same
 original (name and size) keeps its hashes: originals do not change in Photos. Discards go to an album through
 PhotoKit (identifier `<UUID>/L0/001`), so the library must be the System Photo Library at that moment.
+
+## System Photos library (`photos`)
+
+PhotoKit (permission asked once; ad-hoc signed builds may ask again after an update). Only the system library of the
+account. Details: original file name, type, size (`PHAssetResource.fileSize`, private, checked before use), pixel size,
+dates, location, favorite, burst, live, edited. No camera details, caption or keywords (PhotoKit has none). Hashes come
+from Photos' own previews (original version), so photos kept only in iCloud are compared too when a preview is local.
 
 ## Lightroom catalogs (`lightroom`)
 
@@ -130,7 +118,9 @@ photos by `Place.fileKey`; `Catalog.photo` gives a folder photo the catalogs' de
 own details first; the highest rating, picked if one picked it, edited if one edited it, every keyword, the first
 label) and `lightroom` (the catalogs' names: field "In Lightroom", rule `prefer_in_lightroom`).
 
-Writing, only when asked, with Lightroom closed (`pgrep` and the `.lock` file) and after the user chose to back up
+### Writing
+
+Only when asked, with Lightroom closed (`pgrep` and the `.lock` file) and after the user chose to back up
 (`Lightroom.backup`: a copy in `PhotoCatalog Backups` next to the catalog) or said they have a backup:
 - Clean of a folder: the discards a catalog lists are put in a collection (or keyword) there first, then moved;
   the entries get `marked`, so they are not listed as "in no folder". A catalog this Mac can't reach: those stay.
@@ -140,18 +130,7 @@ Writing, only when asked, with Lightroom closed (`pgrep` and the `.lock` file) a
 Rows are written with only the columns the catalog's version has (`Lightroom.insert`; version 13 has no
 `id_global` in collections), dates as Lightroom writes them (seconds since 2001).
 
-2.x data: when 3.0 opens it (`Catalog.migrateLightroom`, also after a Sync) the entries lose their hashes, groups
-lose them, and decisions on them go to the folder photos that are their files (`adoptLightroomDecisions`, again
-after every import). A 2.x Mac must not Sync with it: update every Mac.
-
-## System Photos library (`photos`)
-
-PhotoKit (permission asked once; ad-hoc signed builds may ask again after an update). Only the system library of the
-account. Details: original file name, type, size (`PHAssetResource.fileSize`, private, checked before use), pixel size,
-dates, location, favorite, burst, live, edited. No camera details, caption or keywords (PhotoKit has none). Hashes come
-from Photos' own previews (original version), so photos kept only in iCloud are compared too when a preview is local.
-
-## Lightroom folders found by name
+### Folders found by name
 
 A catalog may list a folder at a place where it no longer is (moved), or at a place that still has it while a folder
 source holds a copy. `Lightroom.namesakes` matches a folder source's subfolder whose photos no catalog lists by path
@@ -159,3 +138,31 @@ with a catalog folder of the same name holding the same file names (at least 80%
 catalog folder's when 10 or more). The Photos tab and the Lightroom tab offer **It's a copy** (stored in the source's
 `copies`; those photos count as catalogued, nothing is written to the catalog) and **Lightroom's folder moved here**
 (`lightroom-move` with `new`: the catalog folder is repointed, after a backup).
+
+### Data of 2.x
+
+When 3.0 opens it (`Catalog.migrateLightroom`, also after a Sync) the entries lose their hashes, groups
+lose them, and decisions on them go to the folder photos that are their files (`adoptLightroomDecisions`, again
+after every import). A 2.x Mac must not Sync with it: update every Mac.
+
+## Duplicates
+
+pHash exactly as 1.x computed it (Python imagehash on a Pillow image), so 1.x hashes stay valid: the full picture
+as stored (Pillow ignores EXIF orientation; pillow-heif turns HEIC upright, so HEIC is turned upright here too), grey
+as Pillow's `convert("L")` (16-bit fixed point), Pillow's LANCZOS resize to (4n)² (8-bit fixed-point coefficients,
+horizontal pass first), 2-D DCT, n×n lowest frequencies above their median (n = 16 and 8). Camera raw files (which
+Pillow could not open) are hashed from an upright 1024-px rendering. Checked on samples of the 1.x catalog: 97–100%
+within 4 bits of the 1.x hash, most equal; HEIC differs by a few bits because Apple's decoder and libheif differ.
+So `phash` (the same picture) is 256-bit hashes within 4 bits (`sameDistance`), found through 5 slices of the hash.
+Signals (`Duplicates.signals`): `phash`, `fuzzy`, `dims`, `date`, `type`, `size`, `name`, `blank`; they and the scores are
+as in 1.x: score = 10 + others when the 256-bit hashes match, else the number of matching signals; `fuzzy` = 64-bit
+hashes within 10 bits (pairs sharing one of 8 bytes are checked); `blank` = fewer than 10 bits set. "Keep settled
+groups" leaves groups with exactly one kept photo as they are.
+
+## Videos
+
+Not in Find: videos of exactly the same size are a set (`Videos.sets`), whatever their names; empty files are ignored, one
+file in several sources counts once. It needs only the lists. One copy outside Final Cut always stays. **Keep the first**
+decides by an order of places (`by: rule`), never over a decision by hand. Before Clean moves a discarded video,
+`Videos.Checker` compares it byte by byte with a copy that stays, or its SHA-256 with Backup Manager's when that copy is not
+connected: the same: moved; different: kept, and said; can't be compared: left for later. A hard link is not a copy.
