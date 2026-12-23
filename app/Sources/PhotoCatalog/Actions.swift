@@ -17,7 +17,7 @@ enum Actions {
     /// A folder discard whose file another folder source (one around it) still keeps: moving it would take it
     /// away from that source. The source's name, or nil. (Lightroom catalogs list files, they do not keep them.)
     static func keptElsewhere(_ cat: Catalog, _ id: String, _ twins: [String: [String]]) -> String? {
-        for t in twins[id] ?? [] where cat.decisions[t]?.action != "discard" {
+        for t in twins[id] ?? [] where cat.decisions[t]?.action != "discard" && cat.isMember(t) {
             if let (s, _) = cat.photo(t) { return s.name }
         }
         return nil
@@ -29,7 +29,7 @@ enum Actions {
         var out: [String: Pending] = [:]
         let twins = cat.twins
         for d in cat.decisions.values where d.action == "discard" {
-            guard let (s, p) = cat.photo(d.id) else { continue }
+            guard let (s, p) = cat.photo(d.id), s.kind == .lightroom || cat.isMember(d.id) else { continue }
             var x = out[s.id] ?? Pending(source: s.id, name: s.name, kind: s.kind.rawValue, place: Place.label(s, nil), here: 0, hereBytes: 0, elsewhere: 0, missing: 0, done: 0, shared: 0, lightroom: [:])
             if d.done != nil { x.done += 1 }
             else if s.kind == .folder, keptElsewhere(cat, d.id, twins) != nil { x.shared += 1 }
@@ -44,10 +44,10 @@ enum Actions {
         return out.values.sorted { $0.name < $1.name }
     }
 
-    /// The discards of a source that can be handled here now.
+    /// The discards of a source that can be handled here now. A photo in no catalog any more is left alone.
     static func discardsHere(_ cat: Catalog, _ sid: String) -> [(String, Source, Photo)] {
         cat.lock.lock(); defer { cat.lock.unlock() }
-        return cat.decisions.values.filter { $0.action == "discard" && $0.done == nil && $0.id.hasPrefix(sid + "/") }
+        return cat.decisions.values.filter { $0.action == "discard" && $0.done == nil && $0.id.hasPrefix(sid + "/") && (cat.sources[sid]?.kind == .lightroom || cat.isMember($0.id)) }
             .compactMap { d in cat.photo(d.id).flatMap { Place.here($0.0, $0.1) ? (d.id, $0.0, $0.1) : nil } }
             .sorted { $0.0 < $1.0 }
     }
@@ -175,11 +175,22 @@ enum Actions {
         try Importer.photosAccess(write: true)
         let (list, videos) = try checkedVideos(cat, discardsHere(cat, sid), bm, job)
         let library = cat.sources[sid]?.kind == .library
-        let byId = Dictionary(list.map { (library ? $0.2.key + "/L0/001" : $0.2.key, $0.0) }, uniquingKeysWith: { a, _ in a })
-        let assets = PHAsset.fetchAssets(withLocalIdentifiers: Array(byId.keys), options: nil)
+        let byKey = Dictionary(list.map { ($0.2.key, $0.0) }, uniquingKeysWith: { a, _ in a })
+        let keys = try putInAlbum(cat.sources[sid]!, keys: Array(byKey.keys), library: library, album: album, job: job)
+        let done = keys.compactMap { byKey[$0] }
+        try markDone(cat, done, "album \(album)")
+        let missing = job.isCancelled ? 0 : list.count - done.count
+        return "Added \(done.count) photos to the album “\(album)” in Photos" + (missing > 0 ? "; \(missing) are no longer in the library" : "")
+            + videos + ". Review the album in Photos and delete them there."
+    }
+
+    /// Adds a library's photos to an album. Returns the keys of those added (the others are no longer in the library).
+    static func putInAlbum(_ s: Source, keys: [String], library: Bool, album: String, job: Job) throws -> [String] {
+        try Importer.photosAccess(write: true)
+        let byId = Dictionary(keys.map { (library ? $0 + "/L0/001" : $0, $0) }, uniquingKeysWith: { a, _ in a })
         var found: [PHAsset] = []
-        assets.enumerateObjects { a, _, _ in found.append(a) }
-        if library, found.isEmpty, !list.isEmpty, let s = cat.sources[sid] {
+        PHAsset.fetchAssets(withLocalIdentifiers: Array(byId.keys), options: nil).enumerateObjects { a, _, _ in found.append(a) }
+        if library, found.isEmpty, !keys.isEmpty {
             throw AppError("Photos can only change its System Photo Library, and \((s.path as NSString).lastPathComponent) is not it now. "
                 + "Open it in Photos (hold ⌥ while opening Photos), make it the System Photo Library (Photos → Settings → General → "
                 + "Use as System Photo Library), then do this again. You can switch back afterwards.")
@@ -196,10 +207,7 @@ enum Actions {
             done += part.compactMap { byId[$0.localIdentifier] }
             job.step(done.count, found.count, album)
         }
-        try markDone(cat, done, "album \(album)")
-        let missing = list.count - found.count
-        return "Added \(done.count) photos to the album “\(album)” in Photos" + (missing > 0 ? "; \(missing) are no longer in the library" : "")
-            + videos + ". Review the album in Photos and delete them there."
+        return done
     }
 
     /// The album of that name in the System Photo Library, created if needed.
@@ -234,6 +242,7 @@ enum Actions {
     /// Copies the photos not discarded (or only those kept) that this Mac can reach into `dest` (YYYY/MM/DD).
     static func export(_ cat: Catalog, keptOnly: Bool, to dest: URL, job: Job) throws -> String {
         let all = cat.all().filter { x in
+            guard cat.isMember(x.0) else { return false }
             let d = cat.decisions[x.0]?.action
             return keptOnly ? d == "keep" : d != "discard"
         }.sorted { ($0.2.taken ?? "") < ($1.2.taken ?? "") }

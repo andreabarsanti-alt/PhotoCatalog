@@ -173,9 +173,9 @@ enum Importer {
         return r
     }
 
-    /// Reads the details and makes the fingerprints of a folder's photos not prepared yet.
-    static func prepareFolder(_ s: Source, cat: Catalog, task: Job) -> ImportResult {
-        let items = (cat.photos[s.id] ?? [:]).values.filter { !prepared(s, $0) }
+    /// Reads the details and makes the fingerprints of a folder's photos not prepared yet (`only`: those of the catalogs asked for).
+    static func prepareFolder(_ s: Source, cat: Catalog, task: Job, only: (String) -> Bool) -> ImportResult {
+        let items = (cat.photos[s.id] ?? [:]).values.filter { !prepared(s, $0) && only(Catalog.id(s.id, $0.key)) }
             .map { ((s.path as NSString).appendingPathComponent($0.key), $0.key) }.sorted { $0.1 < $1.1 }
         guard !items.isEmpty else { return ImportResult() }
         return readFiles(items, into: cat, source: s.id, task: task)
@@ -235,7 +235,7 @@ enum Importer {
                     p.w = a.pixelWidth; p.h = a.pixelHeight
                     p.taken = a.creationDate.map(Media.local)
                     p.modified = a.modificationDate.map(Media.local)
-                    p.mtime = mod
+                    p.mtime = mod; p.leaving = old?.leaving
                     if let l = a.location { p.lat = l.coordinate.latitude; p.lon = l.coordinate.longitude }
                     p.favorite = a.isFavorite ? true : nil
                     p.burst = a.representsBurst ? true : nil

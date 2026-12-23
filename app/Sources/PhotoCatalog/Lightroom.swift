@@ -5,6 +5,9 @@ import Foundation
 /// folder photos by path (`Place.fileKey`) and give them Lightroom's details (`Catalog.withLightroom`).
 /// Writing (marking discards, folders moved) needs Lightroom closed, and the user is asked to back the catalog up.
 enum Lightroom {
+    /// The collection (and the album in Photos) of the photos to take out of a catalog.
+    static let takeOut = "PhotoCatalog: take out"
+
     static let query = """
         SELECT rf.absolutePath || f.pathFromRoot || lf.baseName || '.' || lf.extension,
                i.fileWidth, i.fileHeight, i.captureTime, i.rating, i.colorLabels, i.pick,
@@ -45,14 +48,21 @@ enum Lightroom {
             p.wb = r.text(16); p.gray = r.int(17).map { $0 != 0 }; p.edited = r.int(18).map { $0 != 0 }
             m[path] = p
         }
+        // those put in the "take out" collection and still there: they count as out of this catalog
+        try? db.query("""
+            SELECT rf.absolutePath || f.pathFromRoot || lf.baseName || '.' || lf.extension FROM AgLibraryCollection c
+            JOIN AgLibraryCollectionImage ci ON ci.collection = c.id_local JOIN Adobe_images i ON i.id_local = ci.image
+            JOIN AgLibraryFile lf ON i.rootFile = lf.id_local JOIN AgLibraryFolder f ON lf.folder = f.id_local
+            JOIN AgLibraryRootFolder rf ON f.rootFolder = rf.id_local WHERE c.name = ?
+            """, [takeOut]) { r in if let p = r.text(0) { m[p]?.leaving = isoNow() } }
         var roots: [String] = []
         try db.query("SELECT absolutePath FROM AgLibraryRootFolder ORDER BY absolutePath") { if let p = $0.text(0) { roots.append(p) } }
         try cat.setLightroom(s.id, m, roots: roots)
         let matched = m.keys.filter { cat.lightroom.entry[Catalog.id(s.id, $0)] != nil }.count
         let adopted = cat.adoptLightroomDecisions()
         if adopted > 0 { try cat.saveDecisions() }
-        return "\(m.count) photos in the catalog, \(matched) of them in folder sources"
-            + (m.count > matched ? "; \(m.count - matched) in no folder source" : "")
+        return "\(m.count) photos in the catalog, \(matched) of them in the files listed"
+            + (m.count > matched ? "; \(m.count - matched) not found there" : "")
             + (adopted > 0 ? "; \(adopted) earlier decisions moved to their folder photos" : "")
     }
 
@@ -211,31 +221,6 @@ enum Lightroom {
         }.sorted { $0.0.name < $1.0.name }
     }
 
-    /// `entriesInside` (marked discards left out) of every folder source at once, by catalog name: each entry is looked
-    /// up by the folders above it, so many folders cost no more than one.
-    static func insideCounts(_ cat: Catalog) -> [String: [String: Int]] {
-        cat.lock.lock(); defer { cat.lock.unlock() }
-        var folders: [String: [String]] = [:]       // folder path (as fileKey writes it) → sources
-        for s in cat.sources.values where s.kind == .folder { if let k = Place.fileKey(s, Photo(key: "x")) { folders[String(k.dropLast(2)), default: []].append(s.id) } }
-        var out: [String: [String: Int]] = [:]
-        guard !folders.isEmpty else { return out }
-        for l in cat.sources.values where l.kind == .lightroom {
-            var byDir: [String: Int] = [:]
-            for p in (cat.photos[l.id] ?? [:]).values where p.marked == nil {
-                if let k = Place.fileKey(l, p), let i = k.lastIndex(of: "/") { byDir[String(k[..<i]), default: 0] += 1 }
-            }
-            for (dir, n) in byDir {
-                var d = Substring(dir)
-                while !d.isEmpty {
-                    for s in folders[String(d)] ?? [] { out[s, default: [:]][l.name, default: 0] += n }
-                    guard let i = d.lastIndex(of: "/") else { break }
-                    d = d[..<i]
-                }
-            }
-        }
-        return out
-    }
-
     /// A folder's subfolder whose files a catalog lists at another place, matched by folder name and file names:
     /// a copy, or the place Lightroom's folder was moved to. `copy`: the user said it is a copy.
     struct Namesake: Encodable { var source: String; var dir: String; var folder: String; var catalog: String; var name: String
@@ -297,30 +282,5 @@ enum Lightroom {
             if !mine.isEmpty { found.lock(); out[s.id] = mine; found.unlock() }
         }
         return out.mapValues { $0.sorted { ($0.dir, $0.name) < ($1.dir, $1.name) } }
-    }
-
-    /// Per catalog: its entries no folder source has, by root folder (marked discards left out).
-    struct Missing: Encodable { var root: String; var photos: Int; var exists: Bool; var source: String? }
-    static func missing(_ cat: Catalog, _ l: Source) -> (missing: [Missing], marked: Int, inFolders: Int) {
-        cat.lock.lock(); defer { cat.lock.unlock() }
-        let entry = cat.lightroom.entry
-        var by: [String: Int] = [:], marked = 0, inFolders = 0
-        let roots = (l.roots ?? []).sorted { $0.count > $1.count }
-        for (k, p) in cat.photos[l.id] ?? [:] {
-            if p.marked != nil { marked += 1; continue }
-            if entry[Catalog.id(l.id, k)] != nil { inFolders += 1; continue }
-            let root = roots.first { k.hasPrefix($0) } ?? ((k as NSString).deletingLastPathComponent + "/")
-            by[root, default: 0] += 1
-        }
-        let reachable = l.machine == Machine.name
-        let out = by.map { root, n -> Missing in
-            let r = trim(root)
-            let onDrive = Place.volume(r) != nil
-            let exists = (onDrive || reachable) && FileManager.default.fileExists(atPath: r)
-            // a folder source that holds that place already (its files are gone, or not imported yet)
-            let src = cat.sources.values.first { s in s.kind == .folder && (r == s.path || r.hasPrefix(s.path + "/")) && (onDrive || s.machine == l.machine) }
-            return Missing(root: r, photos: n, exists: exists, source: src?.name)
-        }.sorted { $0.photos > $1.photos }
-        return (out, marked, inFolders)
     }
 }

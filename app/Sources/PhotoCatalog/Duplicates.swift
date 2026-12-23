@@ -159,11 +159,13 @@ enum Duplicates {
     }
 
     /// Replaces the groups. `keepResolved`: settled groups stay as they are and their photos are left out.
-    static func find(_ cat: Catalog, signals sigs: [String], and: Bool, keepResolved: Bool, job: Job) throws -> (groups: Int, photos: Int) {
+    static func find(_ cat: Catalog, signals sigs: [String], and: Bool, keepResolved: Bool, catalogs: [String]? = nil, job: Job) throws -> (groups: Int, photos: Int) {
         cat.lock.lock(); defer { cat.lock.unlock() }
         let excluded = keepResolved ? resolved(cat) : []
+        try cat.pruneGroups()
+        let inScope = cat.inScope(catalogs)
         // videos have their own, simpler way (Videos.swift)
-        let items = cat.all().filter { $0.2.video != true && !excluded.contains($0.0) }.map { Item(id: $0.0, p: $0.2) }
+        let items = cat.all().filter { $0.2.video != true && !excluded.contains($0.0) && inScope($0.0) }.map { Item(id: $0.0, p: $0.2) }
         job.say("\(items.count) photos compared" + (excluded.isEmpty ? "" : "; \(excluded.count) in settled groups kept as they are"))
         let raw = and ? groupAnd(items, sigs) : groupOr(items, sigs)
         var scored: [(Int, [String: Bool], [String])] = []
@@ -179,6 +181,7 @@ enum Duplicates {
         for (s, sg, ids) in scored { groups.append(Group(id: next, score: s, signals: sg, photos: ids)); next += 1 }
         cat.groups = groups
         try cat.saveGroups()
+        try cat.saveSearch(Search(at: isoNow(), signals: sigs, and: and, catalogs: catalogs?.isEmpty == false ? catalogs : nil))
         return (scored.count, scored.reduce(0) { $0 + $1.2.count })
     }
 
@@ -380,7 +383,7 @@ enum Fields {
         ("fnum", "Aperture"), ("iso", "ISO"), ("exposure", "Shutter"), ("gps", "Location"), ("caption", "Caption"),
         ("keywords", "Keywords"), ("edited", "Edited"), ("favorite", "Favorite"), ("live", "Live photo"), ("burst", "Burst"),
         ("rating", "LR rating"), ("pick", "LR pick"), ("color", "LR color"), ("wb", "White balance"), ("gray", "Grayscale"),
-        ("lightroom", "In Lightroom"), ("hash", "pHash"),
+        ("lightroom", "In Lightroom"), ("catalogs", "In catalogs"), ("hash", "pHash"),
     ]
 
     static func label(_ f: String) -> String { f == "orig_or_name" ? "file name" : (list.first { $0.0 == f }?.1 ?? f).lowercased() }
@@ -512,6 +515,7 @@ enum Fields {
         case "wb": return p.wb
         case "gray": return b(p.gray)
         case "lightroom": return p.lightroom?.joined(separator: ", ")
+        case "catalogs": return p.catalogs?.joined(separator: ", ")
         case "hash": return p.hash.map { String($0.prefix(16)) + "…" }
         default: return nil
         }

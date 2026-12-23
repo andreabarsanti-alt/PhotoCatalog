@@ -71,6 +71,17 @@ input[type=search] { font: inherit; font-size: 13px; padding: 5px 10px; border: 
 pre { white-space: pre-wrap; font: 11px/1.4 ui-monospace, Menlo, monospace; background: var(--bg); padding: 8px; border-radius: 8px; max-height: 240px; overflow: auto; margin: 6px 0 0; }
 details summary { cursor: pointer; color: var(--mu); font-size: 12px; }
 
+/* a catalog: its folders beside its photos */
+.scope .sf { padding: 2px 12px; }
+.cp { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 14px; margin-top: 10px; align-items: start; }
+.folders { max-height: calc(100vh - 40px); overflow: auto; position: sticky; top: 10px; padding: 4px 0; }
+.fo { display: flex; gap: 6px; align-items: baseline; padding: 3px 10px 3px 6px; font-size: 13px; cursor: pointer; } .fo:hover { background: var(--bg); }
+.fo.on { background: color-mix(in srgb, var(--accent) 14%, transparent); } .fn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phs { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.ph { background: var(--s); border: 1px solid var(--ln); border-radius: 10px; padding: 6px; font-size: 12px; min-width: 0; } .ph.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.ph .im { height: 120px; display: flex; align-items: center; justify-content: center; color: var(--mu); background: var(--bg); border-radius: 6px; overflow: hidden; margin-bottom: 4px; position: relative; }
+.ph .im img { max-width: 100%; max-height: 120px; } .ph .im input { position: absolute; top: 6px; left: 6px; pointer-events: none; } .ph .pill { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+
 /* folder tree, videos */
 .tr { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--ln); font-size: 13px; } .tr:last-child { border-bottom: 0; }
 .tw1 { width: 14px; flex-shrink: 0; text-align: center; } .tree { max-height: 60vh; overflow-y: auto; }

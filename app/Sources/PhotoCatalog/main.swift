@@ -278,7 +278,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         guard !new.isEmpty, new != Machine.chosenName else { return }
         if let cat = api?.cat, cat.sources.values.contains(where: { $0.machine == new }) {
             let w = NSAlert()
-            w.messageText = "The catalog already has sources on a Mac named “\(new)”"
+            w.messageText = "PhotoCatalog already has catalogs or folders on a Mac named “\(new)”"
             w.informativeText = "Use this name only if this Mac replaces that one: its folders and libraries will then count as on this Mac."
             w.addButton(withTitle: "Use the Name"); w.addButton(withTitle: "Cancel")
             guard w.runModal() == .alertFirstButtonReturn else { return firstRun ? askMachineName(firstRun: true) : () }
@@ -414,7 +414,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
             item("Select All", #selector(NSText.selectAll(_:)), "a"),
         ])
         sub("View", [
-            route("Sources", "#/", "1"), route("Find Duplicates", "#/find", "2"), route("Review", "#/review", "3"),
+            route("Catalogs", "#/", "1"), route("Find Duplicates", "#/find", "2"), route("Review", "#/review", "3"),
             route("Clean & Export", "#/clean", "4"), route("Help", "#/help", "?"),
             .separator(),
             item("Reload", #selector(reload(_:)), "r"),

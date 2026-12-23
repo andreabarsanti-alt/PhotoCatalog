@@ -1,12 +1,12 @@
 import Foundation
 import Photos
 
-/// Catalog hygiene: which folder photos are in no Lightroom catalog or Photos library, which are in one, and which
-/// pictures are in more than one. A folder photo is catalogued when a Lightroom catalog lists its file, when it is in
-/// a duplicate group of the same picture (pHash) with a Photos library photo (not discarded), or when PhotoCatalog
-/// added it to Photos.
+/// Catalog hygiene: which listed photos are in no catalog, which are in one, and which pictures are in more than one. A
+/// folder photo is catalogued when a local catalog takes it, a Lightroom catalog lists its file, it is in a duplicate group
+/// of the same picture (pHash) with a photo of a catalog (not discarded), or PhotoCatalog added it to Photos.
 enum Coverage {
-    struct Folder: Encodable { var dir: String; var photos: Int; var videos: Int; var bytes: Int64; var unhashed: Int
+    struct Folder: Encodable { var dir: String      // "x/.": only the files directly in x
+         var photos: Int; var videos: Int; var bytes: Int64; var unhashed: Int
         var ids: [String]               // kept in the app: the page asks by folder
         var namesakes: [Lightroom.Namesake] = []    // a catalog lists the same files at another place
         enum CodingKeys: String, CodingKey { case dir, photos, videos, bytes, unhashed, namesakes } }
@@ -14,23 +14,22 @@ enum Coverage {
         var photos: Int; var bytes: Int64; var folders: [Folder] }
     struct Combo: Encodable { var catalogs: [String]; var groups: Int; var files: Int; var paths: [String] }
     struct Report: Encodable {
-        var catalogs: Int               // Lightroom catalogs and Photos libraries in the catalog
+        var catalogs: Int
         var folderPhotos: Int           // photos of folder sources, discards left out
         var catalogued: Int             // of those, in a catalog or library
         var one: Int                    // of those, in exactly one
-        var inLightroom: Int            // of those, listed by a Lightroom catalog
         var sent: Int                   // of those, added to Photos by PhotoCatalog
         var copies: Int                 // of those, copies of files a Lightroom catalog lists at another place
         var loose: [Loose]              // the others, by source and folder
         var multi: [Combo]              // pictures in more than one catalog or library
         var multiGroups: Int            // duplicate groups among them (copies)
-        var multiFiles: Int             // files that several Lightroom catalogs list
+        var multiFiles: Int             // files that several catalogs have
         var stale: Bool                 // a source was imported after the last Find duplicates
     }
 
-    static func report(_ cat: Catalog, groupsSaved: Date?) -> Report {
-        guard cat.sources.values.contains(where: { $0.kind != .folder }) else {     // no catalog or library yet: nothing to say
-            return Report(catalogs: 0, folderPhotos: 0, catalogued: 0, one: 0, inLightroom: 0, sent: 0, copies: 0, loose: [], multi: [], multiGroups: 0, multiFiles: 0, stale: false)
+    static func report(_ cat: Catalog, groupsSaved: String?) -> Report {
+        guard !cat.catalogIds.isEmpty else {     // no catalog yet: nothing to say
+            return Report(catalogs: 0, folderPhotos: 0, catalogued: 0, one: 0, sent: 0, copies: 0, loose: [], multi: [], multiGroups: 0, multiFiles: 0, stale: false)
         }
         let twins = Lightroom.namesakes(cat).values.flatMap { $0 }
         var copyOf: [String: String] = [:]          // folder photo → catalog (said to be a copy)
@@ -38,16 +37,10 @@ enum Coverage {
         var twinsAt: [String: [Lightroom.Namesake]] = [:]       // "<source>|<dir>" → suggestions
         for t in twins where !t.copy { twinsAt[t.source + "|" + t.dir, default: []].append(t) }
         cat.lock.lock(); defer { cat.lock.unlock() }
-        let lr = cat.lightroom.folder
         let discarded: (String) -> Bool = { cat.decisions[$0]?.action == "discard" }
-        let library: (String) -> String? = { id in cat.sources[Catalog.split(id).0].flatMap { $0.kind == .library || $0.kind == .photos ? $0.id : nil } }
-        // the catalogs and libraries a photo is in (by id)
-        func cats(_ id: String) -> Set<String> {
-            var c = Set((lr[id] ?? []).map { Catalog.split($0).0 })
-            if let l = library(id) { c.insert(l) }
-            return c
-        }
-        func names(_ c: Set<String>) -> [String] { c.compactMap { cat.sources[$0]?.name }.sorted() }
+        // the catalogs a photo is in (by id)
+        func cats(_ id: String) -> Set<String> { Set(cat.catalogs(of: id)) }
+        func names(_ c: Set<String>) -> [String] { c.map(cat.catalogName).sorted() }
         var groupCats: [String: Set<String>] = [:]      // folder photo → catalogs of its group (same picture)
         var combos: [[String]: Combo] = [:]
         var multiGroups = 0, inMultiGroup = Set<String>()
@@ -60,17 +53,18 @@ enum Coverage {
                 multiGroups += 1; inMultiGroup.formUnion(g.photos)
             }
         }
-        var total = 0, catalogued = 0, one = 0, inLR = 0, sent = 0, copies = 0, multiFiles = 0
-        var loose: [String: [String: Folder]] = [:]
+        var total = 0, catalogued = 0, one = 0, sent = 0, copies = 0, multiFiles = 0
+        var loose: [String: [Folder]] = [:]
         for (sid, m) in cat.photos {
             guard let s = cat.sources[sid], s.kind == .folder else { continue }
-            var mine: [String: Folder] = [:]
+            var mine: [String: Folder] = [:], files: [String: (total: Int, chosen: Int)] = [:]
             for (k, p) in m {
                 let id = Catalog.id(sid, k)
                 if discarded(id) { continue }
                 total += 1
+                let dir = Marks.parent(k)
+                files[dir, default: (0, 0)].total += 1
                 let own = cats(id), all = own.union(groupCats[id] ?? [])
-                if !own.isEmpty { inLR += 1 }
                 if own.count > 1 && !inMultiGroup.contains(id) {     // one file that several catalogs list
                     let kk = names(own); var c = combos[kk] ?? Combo(catalogs: kk, groups: 0, files: 0, paths: [])
                     c.files += 1; if c.paths.count < 300 { c.paths.append(Place.file(s, p) ?? k) }; combos[kk] = c
@@ -79,24 +73,30 @@ enum Coverage {
                 if !all.isEmpty { catalogued += 1; if all.count == 1 { one += 1 }; continue }
                 if p.sent != nil { catalogued += 1; one += 1; sent += 1; continue }
                 if copyOf[id] != nil { catalogued += 1; one += 1; copies += 1; continue }
-                let dir = k.utf8.lastIndex(of: 47).map { String(k[..<$0]) } ?? ""
+                files[dir]!.chosen += 1
                 var f = mine[dir] ?? Folder(dir: dir, photos: 0, videos: 0, bytes: 0, unhashed: 0, ids: [], namesakes: twinsAt[sid + "|" + dir] ?? [])
                 f.photos += 1; f.bytes += p.size ?? 0; f.ids.append(id)
                 if p.video == true { f.videos += 1 } else if p.hash == nil { f.unhashed += 1 }
                 mine[dir] = f
             }
-            if !mine.isEmpty { loose[sid] = mine }
+            guard !mine.isEmpty else { continue }
+            // a folder with nothing in a catalog is one row, not its subfolders
+            loose[sid] = Whole.rows(files, parent: Whole.relative).map { r in
+                if r.own { var f = mine[r.dir]!; f.dir = Exclusions.own(r.dir); return f }
+                let parts = mine.filter { r.dir.isEmpty || $0.key == r.dir || $0.key.hasPrefix(r.dir + "/") }.values
+                return Folder(dir: r.dir, photos: parts.reduce(0) { $0 + $1.photos }, videos: parts.reduce(0) { $0 + $1.videos }, bytes: parts.reduce(0) { $0 + $1.bytes },
+                              unhashed: parts.reduce(0) { $0 + $1.unhashed }, ids: parts.flatMap(\.ids), namesakes: Array(parts.flatMap(\.namesakes).prefix(5)))
+            }
         }
-        let out = loose.compactMap { sid, dirs -> Loose? in
+        let out = loose.compactMap { sid, fs -> Loose? in
             guard let s = cat.sources[sid] else { return nil }
-            let fs = dirs.values.sorted { $0.dir.localizedStandardCompare($1.dir) == .orderedAscending }
             return Loose(source: sid, name: s.name, place: Place.label(s, nil), here: Place.sourceHere(s), root: s.path,
                          photos: fs.reduce(0) { $0 + $1.photos }, bytes: fs.reduce(0) { $0 + $1.bytes }, folders: fs)
         }.sorted { $0.name < $1.name }
         let lastImport = cat.sources.values.filter { $0.kind != .lightroom }.compactMap(\.imported).max()   // a catalog read needs no new search
-        let stale = groupsSaved.map { saved in lastImport.map { $0 > isoString(saved) } ?? false } ?? !cat.photos.isEmpty
-        return Report(catalogs: cat.sources.values.filter { $0.kind != .folder }.count, folderPhotos: total, catalogued: catalogued,
-                      one: one, inLightroom: inLR, sent: sent, copies: copies, loose: out,
+        let stale = groupsSaved.map { saved in lastImport.map { $0 > saved } ?? false } ?? !cat.photos.isEmpty
+        return Report(catalogs: cat.catalogIds.count, folderPhotos: total, catalogued: catalogued,
+                      one: one, sent: sent, copies: copies, loose: out,
                       multi: combos.values.sorted { $0.groups + $0.files > $1.groups + $1.files },
                       multiGroups: multiGroups, multiFiles: multiFiles, stale: stale)
     }

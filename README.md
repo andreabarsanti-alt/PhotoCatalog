@@ -1,14 +1,14 @@
 # PhotoCatalog
 
-**Find and safely remove duplicate photos across folders, Lightroom Classic catalogs and Photos libraries,
-on all your Macs.**
+**Your photo catalogs in one place (Lightroom Classic, Photos, and local ones made of folders), what is missing or doubled in
+them, and a safe way to remove duplicates, on all your Macs.**
 
-A macOS app (Swift, AppKit + WebKit, like BackupManager and RunLog). It reads your sources into one catalog,
-groups photos that look like copies of each other, shows each group side by side so you can keep or discard,
-and then moves the discards out of the way — it never deletes anything.
+A macOS app (Swift, AppKit + WebKit, like BackupManager and RunLog). Photos belong to catalogs. It checks each one, groups the
+photos of one, some or all catalogs that look like copies of each other, shows each group side by side so you can keep or
+discard, and then moves the discards out of the way. It never deletes anything.
 
-Version 2 replaced the Python app (1.x, still in this repository's history). Version 3 makes Lightroom catalogs an index
-of the folders; data written by 2.x is converted when 3.0 opens it, so update every Mac.
+Data written by 2.x and 3.x is converted when this version opens it (folders added by hand go to a local catalog named
+"Folders"; Backup Manager's drives are no longer in by themselves: add their folders to a catalog), so update every Mac.
 
 ## Install
 
@@ -25,27 +25,25 @@ Requires macOS 13 or later; runs on Apple silicon and Intel Macs (universal).
 
 ## Use
 
-### Photos
+### Catalogs
 
-- With [Backup Manager](https://github.com/andreabarsanti-alt/BackupManager) on the Mac, its drives and Mac folders are
-  here by themselves, with the files it listed; **Choose what to include…** leaves folders out. Photos and Final Cut
-  libraries in them are found too (Final Cut: only shown).
-- Otherwise add by hand folders and Photos libraries: a `.photoslibrary` (on a drive too, read without Photos) or this
-  account's System Photos library.
-- **Add** lists the photos at once (names, sizes, dates; no picture opened) and shows what the Lightroom catalogs have
-  of them. **Refresh** lists again. **Moved…** follows a folder or library that was moved, and can repoint the Lightroom
-  catalogs that list it.
-
-### Lightroom
-
-- Lightroom Classic catalogs (`.lrcat`) in Backup Manager's lists are found; **Read** one or all connected, or add one by hand.
-- A catalog is read, not imported: it lists photos the folders hold (matched by path, no drive needed) and gives them
-  Lightroom's rating, pick, label, keywords and edits. Photos it lists in folders that are no source are shown, with
-  **Add this folder**.
-- Are all folder photos in a catalog? In none (by folder, with **Add to Photos** or the paths to add in Lightroom), in
-  one, or in more than one (copies to review, or one file several catalogs list).
+- **Lightroom Classic** catalogs (`.lrcat`) and **Photos libraries** (`.photoslibrary`, on a drive too, or this account's System
+  Photos library): add them, or **Read** those found in Backup Manager's lists. A Lightroom catalog is only read, without the
+  drives its photos are on: its photos, ratings, labels, keywords and edits.
+- **Local catalogs** are made here: give one a name and add folders, from Backup Manager's drives (connected or not) or
+  from Finder. A folder inside one can be left out.
+- Open a catalog to see its photos by folder (a Photos library: by month), and what to fix:
+  - **Missing photos**: folders that are not where the catalog says, or on a drive nobody knows. PhotoCatalog looks for the same
+    files elsewhere and proposes the place, or you choose it; the Lightroom catalog is then changed to point there
+    (Lightroom closed, backed up first).
+  - **Also in another catalog**: the same file, or a copy. Choose photos and take them out of this one: a local catalog
+    leaves them out; in Lightroom they go to the collection "PhotoCatalog: take out" (in Photos, an album), for you to remove there.
+    A picture is never taken out of the last catalog it is in.
+- **Are all photos in a catalog?** The folders in none, to add to a local catalog, copy to Photos or import in Lightroom.
 
 ### Duplicates
+
+In all the catalogs, or those chosen under **Look in**. Photos in no catalog take no part.
 
 - **1 Prepare & find**: Prepare opens each photo once (details, fingerprints; stop and continue any time), Find groups
   photos by any of eight signals.
@@ -70,7 +68,7 @@ everything works with folders added by hand.
 
 The catalog is a branch of your own private data repository; **Sync** (⌘S) commits, pulls and pushes. Each Mac has a
 name you choose (**PhotoCatalog → This Mac's Name…**), stored in `/Users/Shared/.machine-name` — shared with your
-other apps and every account on the Mac, never synced. Every source belongs to the Mac it was added on, or to an
+other apps and every account on the Mac, never synced. Every catalog and folder belongs to the Mac it was added on, or to an
 external drive (`/Volumes/…`), which any Mac can read when it is connected. Photos on another Mac are shown with
 where they are and can be decided on anywhere; only their own Mac imports them, shows their previews and moves them.
 The same path on two Macs is two different sources.

@@ -5,8 +5,8 @@ import CryptoKit
 /// from the lists, so no video is opened and no drive is needed. Before a discard is moved its content is compared with a
 /// copy that stays (`check`): only the very same file is ever moved.
 enum Videos {
-    /// One file. `ids`: its records in the catalog (a file in two folder sources has two); none when only listed: inside a
-    /// Final Cut library, or a Photos library not read yet.
+    /// One file. `ids`: its records in the catalog (a file in two folder sources has two); none when only listed, inside a
+    /// Final Cut library.
     struct Copy { var ids: [String]; var place: String; var size: Int64; var mtime: Int64?; var path: String; var name: String; var kind: String
         var machine: String?; var bm: (id: String, rel: String)? = nil
         /// The file can be reached now.
@@ -15,18 +15,19 @@ enum Videos {
         var manageable: Bool { !ids.isEmpty }
         var finalcut: Bool { kind == "finalcut" } }
 
-    /// Every set: size → its files (two or more, one at least outside Final Cut).
-    static func sets(_ cat: Catalog) -> [Int64: [Copy]] {
+    /// Every set: size → its files (two or more, one at least outside Final Cut). `scope`: the catalogs to look in (none: all).
+    static func sets(_ cat: Catalog, _ scope: [String]? = nil) -> [Int64: [Copy]] {
         cat.lock.lock(); defer { cat.lock.unlock() }
         var by: [Int64: [Copy]] = [:]
         let twins = cat.twins
-        var libraries = Set<String>()       // read ones
+        let inScope = cat.inScope(scope)
         for (sid, m) in cat.photos {
             guard let s = cat.sources[sid], s.kind == .folder || s.kind == .library else { continue }
-            if s.kind == .library { libraries.insert(libraryKey(s.machine, s.path)) }
             for (k, p) in m where p.video == true {
                 guard let size = p.size, size > 0, let f = Place.file(s, p) else { continue }       // no file: only in iCloud
-                let id = Catalog.id(sid, k), same = [id] + (twins[id] ?? [])
+                let id = Catalog.id(sid, k)
+                guard inScope(id) else { continue }
+                let same = ([id] + (twins[id] ?? [])).filter(inScope)
                 guard same.min() == id else { continue }
                 by[size, default: []].append(Copy(ids: same.sorted(), place: sid, size: size, mtime: s.kind == .folder ? p.mtime : nil, path: f,
                                                   name: p.orig ?? (f as NSString).lastPathComponent, kind: s.kind.rawValue, machine: s.machine, bm: s.bm.map { ($0, k) }))
@@ -35,12 +36,10 @@ enum Videos {
         for (sid, f) in cat.shared {
             guard let s = cat.sources[sid], cat.inUse(s) else { continue }
             let ex = Exclusions(s)
-            for l in f.found where !l.videos.isEmpty && !ex.hasFiles(in: (l.path as NSString).deletingLastPathComponent) {
-                let lib = s.path + "/" + l.path
-                if l.kind == .library, libraries.contains(libraryKey(s.machine, lib)) { continue }
+            for l in f.found where l.kind == .finalcut && !l.videos.isEmpty && !ex.hasFiles(in: (l.path as NSString).deletingLastPathComponent) {
                 for v in l.videos where v.size > 0 {
                     by[v.size, default: []].append(Copy(ids: [], place: "lib:" + sid + "/" + l.path, size: v.size, mtime: v.mtime, path: s.path + "/" + v.path, name: (v.path as NSString).lastPathComponent,
-                                                        kind: l.kind == .finalcut ? "finalcut" : "unread", machine: s.machine, bm: s.bm.map { ($0, v.path) }))
+                                                        kind: "finalcut", machine: s.machine, bm: s.bm.map { ($0, v.path) }))
                 }
             }
         }
@@ -73,11 +72,11 @@ enum Videos {
 
     /// In every set, keeps the copy in the first of `order` (places) and discards the others not decided by hand. Decisions of
     /// earlier rules are made again.
-    static func keepFirst(_ cat: Catalog, _ order: [String]) throws -> (kept: Int, discarded: Int, bytes: Int64) {
+    static func keepFirst(_ cat: Catalog, _ order: [String], _ scope: [String]? = nil) throws -> (kept: Int, discarded: Int, bytes: Int64) {
         cat.lock.lock(); defer { cat.lock.unlock() }
         let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
         var kept = 0, out = 0, bytes: Int64 = 0
-        for set in sets(cat).values {
+        for set in sets(cat, scope).values {
             func byHand(_ c: Copy) -> String? { decision(cat, c).flatMap { $0.by == "rule" && $0.done == nil ? nil : $0.action } }
             let open = set.filter { !$0.finalcut && byHand($0) != "discard" }
             guard open.count > 1 else { continue }
@@ -95,10 +94,10 @@ enum Videos {
         return (kept, out, bytes)
     }
 
-    static func clearRules(_ cat: Catalog) throws -> Int {
+    static func clearRules(_ cat: Catalog, _ scope: [String]? = nil) throws -> Int {
         cat.lock.lock(); defer { cat.lock.unlock() }
         var n = 0
-        for set in sets(cat).values { for c in set { for i in c.ids where cat.decisions[i]?.by == "rule" && cat.decisions[i]?.done == nil { cat.decisions[i] = nil; n += 1 } } }
+        for set in sets(cat, scope).values { for c in set { for i in c.ids where cat.decisions[i]?.by == "rule" && cat.decisions[i]?.done == nil { cat.decisions[i] = nil; n += 1 } } }
         try cat.saveDecisions()
         return n
     }
@@ -210,15 +209,15 @@ extension API {
     struct CopyView: Encodable { var id: String?; var name: String; var path: String; var place: String; var placeName: String; var kind: String; var here: Bool; var decision: String?; var done: String? }
     struct SetView: Encodable { var size: Int64; var copies: [CopyView] }
     struct PlaceView: Encodable { var place: String; var name: String; var kind: String; var videos: Int; var `where`: String }
-    struct VideosView: Encodable { var videos: Int; var sets: [SetView]; var total: Int; var matching: Int; var extra: Int64; var discards: Int; var discardBytes: Int64; var places: [PlaceView]; var unread: Int }
+    struct VideosView: Encodable { var videos: Int; var sets: [SetView]; var total: Int; var matching: Int; var extra: Int64; var discards: Int; var discardBytes: Int64; var places: [PlaceView] }
 
     func videosView(_ body: [String: Any]) -> VideosView {
         cat.lock.lock(); defer { cat.lock.unlock() }
         let only = (body["place"] as? String).flatMap { $0.isEmpty ? nil : $0 }, all = body["settled"] as? Bool ?? false
         let limit = min(body["limit"] as? Int ?? 100, 2000), find = (body["find"] as? String ?? "").lowercased()
-        let sets = Videos.sets(cat)
+        let scope = body["catalogs"] as? [String], inScope = cat.inScope(scope), sets = Videos.sets(cat, scope)
         var places: [String: PlaceView] = [:], names: [String: String] = [:]
-        var extra: Int64 = 0, discards = 0, discardBytes: Int64 = 0, open: [(Int64, Int64, [Videos.Copy])] = [], unread = 0
+        var extra: Int64 = 0, discards = 0, discardBytes: Int64 = 0, open: [(Int64, Int64, [Videos.Copy])] = []
         for (size, set) in sets {
             for c in set {
                 if places[c.place] == nil {
@@ -228,7 +227,6 @@ extension API {
                     places[c.place] = PlaceView(place: c.place, name: name, kind: c.kind, videos: 0, where: s.map { Place.label($0, nil) } ?? "")
                 }
                 places[c.place]!.videos += 1
-                if c.kind == "unread" { unread += 1 }
                 if let d = Videos.decision(cat, c), d.action == "discard", d.done == nil { discards += 1; discardBytes += size }
             }
             let staying = set.filter { Videos.stays(cat, $0) }
@@ -248,13 +246,13 @@ extension API {
                 return CopyView(id: c.ids.first, name: c.name, path: c.path, place: c.place, placeName: names[c.place] ?? "", kind: c.kind, here: c.here, decision: d?.action, done: d?.done)
             })
         }
-        let videos = cat.photos.values.reduce(0) { $0 + $1.values.lazy.filter { $0.video == true }.count }
+        let videos = cat.all().filter { $0.2.video == true && inScope($0.0) }.count
         // the order chosen before, then drives, Macs, libraries
         let saved = UserDefaults.standard.stringArray(forKey: "videoPlaces") ?? [], rank = Dictionary(saved.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
         let order = places.values.filter { $0.kind != "finalcut" }.sorted {
-            (rank[$0.place] ?? .max, ["library": 0, "unread": 0, "folder": 1][$0.kind] ?? 2, $0.where, $0.name) < (rank[$1.place] ?? .max, ["library": 0, "unread": 0, "folder": 1][$1.kind] ?? 2, $1.where, $1.name) }
+            (rank[$0.place] ?? .max, ["library": 0, "folder": 1][$0.kind] ?? 2, $0.where, $0.name) < (rank[$1.place] ?? .max, ["library": 0, "folder": 1][$1.kind] ?? 2, $1.where, $1.name) }
         return VideosView(videos: videos, sets: Array(shown), total: sets.count, matching: open.count, extra: extra, discards: discards, discardBytes: discardBytes,
-                          places: order + places.values.filter { $0.kind == "finalcut" }.sorted { $0.name < $1.name }, unread: unread)
+                          places: order + places.values.filter { $0.kind == "finalcut" }.sorted { $0.name < $1.name })
     }
 
     func videosRequest(_ what: String, _ body: [String: Any]) throws -> String {
@@ -268,11 +266,11 @@ extension API {
         case "keep-first":
             let order = body["order"] as? [String] ?? []
             UserDefaults.standard.set(order, forKey: "videoPlaces")
-            let r = try Videos.keepFirst(cat, order)
+            let r = try Videos.keepFirst(cat, order, body["catalogs"] as? [String])
             git.commit("Videos: \(r.kept) kept, \(r.discarded) discarded")
             return try json(["kept": r.kept, "discarded": r.discarded, "bytes": r.bytes])
         case "clear":
-            let n = try Videos.clearRules(cat)
+            let n = try Videos.clearRules(cat, body["catalogs"] as? [String])
             git.commit("Videos: \(n) decisions of rules cleared")
             return try json(["cleared": n])
         default: throw AppError("Unknown request videos/\(what)")

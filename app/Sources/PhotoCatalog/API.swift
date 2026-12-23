@@ -18,6 +18,7 @@ final class API: @unchecked Sendable {
     private var commitTimer: DispatchWorkItem?
     var bm: BackupManager?          // Shared.swift
     let tellLock = NSLock()
+    private var photoCounted = (version: -1, n: 0)
 
     /// `bm`: Backup Manager's data folder (its drives and folders are followed; `now`: before anything else).
     init(root: URL, bm: URL? = nil, now: Bool = false) {
@@ -28,11 +29,14 @@ final class API: @unchecked Sendable {
         if now, let b = self.bm { do { if try cat.follow(b) { migrate(); git.commit("Folders of Backup Manager") } } catch { cat.waiting.error = error.localizedDescription } }
     }
 
-    /// Data written by 2.x (here, or brought by a Sync): Lightroom catalogs become an index of the folders.
+    /// Data written by 2.x (here, or brought by a Sync): Lightroom catalogs become an index of the folders. By 3.x: folders
+    /// added by hand go to a local catalog.
     func migrate() {
-        guard cat.migrateLightroom() else { return }
-        _ = try? cat.normalize()
-        git.commit("PhotoCatalog 3.0: Lightroom catalogs list the folders' photos")
+        if cat.migrateLightroom() {
+            _ = try? cat.normalize()
+            git.commit("PhotoCatalog 3.0: Lightroom catalogs list the folders' photos")
+        }
+        if (try? cat.startCatalogs()) == true { git.commit("PhotoCatalog 4.0: photos belong to catalogs") }
     }
 
     // MARK: jobs
@@ -90,49 +94,15 @@ final class API: @unchecked Sendable {
 
     // MARK: views
 
-    struct SourceView: Encodable {
-        var source: Source; var place: String; var here: Bool; var onThisMac: Bool
-        var photos: Int; var hashed: Int; var videos: Int
-        var prepared: Int               // ready for Find duplicates (details read, fingerprints made)
-        var lightroom: [String: Int]    // folder: catalog name → photos it lists inside the folder (known before importing)
-        var inLightroom: Int            // folder: its photos a catalog lists
-        var shared: Bool                // Backup Manager keeps its files
-        var listed: Bool                // its list is on this Mac
-        var partly: Bool                // some of its folders are left out
-        var namesakes: [Lightroom.Namesake]     // folder: subfolders a catalog lists at another place (same names)
-    }
-
-    func sourcesView() -> [SourceView] {
-        let twins = Lightroom.namesakes(cat)
-        cat.lock.lock(); defer { cat.lock.unlock() }
-        let lr = cat.lightroom.folder, insides = Lightroom.insideCounts(cat)
-        return cat.sources.values.filter { cat.inUse($0) }.map { s in
-            let m = cat.photos[s.id] ?? [:]
-            let inside = insides[s.id] ?? [:]
-            return SourceView(source: s, place: Place.label(s, nil), here: Place.sourceHere(s),
-                              onThisMac: s.machine == Machine.name && (s.kind != .photos || s.user == Machine.user),
-                              photos: m.count, hashed: m.values.filter { $0.hash != nil }.count, videos: m.values.filter { $0.video == true }.count,
-                              prepared: m.values.filter { Importer.prepared(s, $0) }.count, lightroom: inside, inLightroom: s.kind == .folder ? m.keys.filter { lr[Catalog.id(s.id, $0)] != nil }.count : 0,
-                              shared: s.bm != nil, listed: s.bm == nil || cat.shared[s.id] != nil, partly: s.excluded?.isEmpty == false,
-                              namesakes: twins[s.id] ?? [])
-        }.sorted { ($0.onThisMac ? 0 : 1, $0.source.name) < ($1.onThisMac ? 0 : 1, $1.source.name) }
-    }
-
     struct GroupRow: Encodable { var id: Int; var n: Int; var discards: Int; var label: String; var score: Int; var signals: [String: Bool]; var video: Bool; var here: Int; var disks: Int
         var left: Int           // different files not discarded (the same file in several sources counts once)
-        var catalogs: Int       // Lightroom catalogs and Photos libraries with a photo of it not discarded
+        var catalogs: Int       // catalogs with a photo of it not discarded
         var accepted: Bool      // accepted as not duplicates (all kept, for good)
     }
 
-    /// The Lightroom catalogs and Photos libraries these photos are in.
+    /// How many catalogs these photos are in.
     func catalogCount(_ ids: [String]) -> Int {
-        let lr = cat.lightroom.folder
-        var c = Set<String>()
-        for id in ids {
-            if let s = cat.sources[Catalog.split(id).0], s.kind != .folder { c.insert(s.id) }
-            for e in lr[id] ?? [] { c.insert(Catalog.split(e).0) }
-        }
-        return c.count
+        Set(ids.flatMap(cat.catalogs(of:))).count
     }
 
     func groupsView() -> [GroupRow] {
@@ -182,19 +152,23 @@ final class API: @unchecked Sendable {
         cat.lock.lock(); defer { cat.lock.unlock() }
         var k = 0, d = 0, db: Int64 = 0, outside = 0
         let grouped = Set(cat.groups.flatMap(\.photos))
-        for x in cat.decisions.values where cat.photo(x.id) != nil {
+        for x in cat.decisions.values where cat.photo(x.id) != nil && cat.isMember(x.id) {
             if x.action == "keep" { k += 1 } else if x.action == "discard" { d += 1; db += cat.photo(x.id)?.1.size ?? 0 }
             if x.action == "discard", x.done == nil, !grouped.contains(x.id) { outside += 1 }
         }
         return ["keep": k, "discard": d, "discard_bytes": db, "discard_outside": outside, "groups": cat.groups.count,
-                "photos": cat.photos.filter { cat.sources[$0.key]?.kind != .lightroom }.values.reduce(0) { $0 + $1.count }, "sources": cat.sources.values.filter(cat.inUse).count]
+                "photos": photoCount()]
+    }
+
+    /// Photos in the catalogs, each once.
+    private func photoCount() -> Int {
+        if photoCounted.version != cat.version { photoCounted = (cat.version, cat.all().reduce(0) { $0 + (cat.isMember($1.0) ? 1 : 0) }) }
+        return photoCounted.n
     }
 
     func coverage() -> Coverage.Report {
-        // when Find duplicates last ran, on any Mac (Sync rewrites the file, so its date says little)
-        let found = (try? git.run("log", "-1", "--format=%ct", "--grep=^Find duplicates", "--", "groups.jsonl"))
-            .flatMap { Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }.map { Date(timeIntervalSince1970: $0) }
-        let saved = found ?? (cat.groups.isEmpty ? nil : (try? FileManager.default.attributesOfItem(atPath: cat.groupsFile.path))?[.modificationDate] as? Date)
+        let file = (try? FileManager.default.attributesOfItem(atPath: cat.groupsFile.path))?[.modificationDate] as? Date
+        let saved = cat.search?.at ?? (cat.groups.isEmpty ? nil : file.map(Coverage.isoString))
         return Coverage.report(cat, groupsSaved: saved)
     }
 
@@ -211,8 +185,10 @@ final class API: @unchecked Sendable {
             return try json(["machine": Machine.name, "machine_chosen": Machine.chosenName != nil, "user": Machine.user,
                              "data_folder": root.path, "version": Update.currentVersion, "busy": busy,
                              "sync": ["repo": st.repo, "changes": st.changes, "ahead": st.ahead, "behind": st.behind, "branch": st.branch as Any],
+                             "search": cat.search.map { ["at": $0.at, "catalogs": ($0.catalogs ?? []).map(cat.catalogName)] as [String: Any] } as Any,
                              "stats": stats()])
-        case ("GET", "sources"): return try JSON.string(sourcesView())
+        case ("GET", "catalogs"): return try JSON.string(catalogRows())
+        case ("POST", "catalog"): return try catalogRequest(parts.dropFirst().first ?? "", body)
         case ("GET", "job"): return try JSON.string(jobView())
         case ("POST", "job"): // cancel
             jobLock.lock(); job?.lock.lock(); job?.cancelled = true; job?.lock.unlock(); jobLock.unlock()
@@ -243,7 +219,6 @@ final class API: @unchecked Sendable {
         case ("POST", "found"): return try readFound(body["paths"] as? [String] ?? [])
         case ("POST", "videos"): return try videosRequest(parts.dropFirst().first ?? "", body)
         case (_, "shared"): return try sharedRequest(method, parts.dropFirst().first ?? "", body)
-        case ("GET", "lightroom"): return try JSON.string(lightroomView())
         case ("POST", "lightroom-move"): return try lightroomMove(body)
         case ("POST", "lightroom-copy"):
             guard let sid = body["source"] as? String, cat.sources[sid]?.kind == .folder, let dir = body["dir"] as? String,
@@ -260,14 +235,15 @@ final class API: @unchecked Sendable {
             return s.bm != nil ? try scan(s) : try startImport(sid)
         case ("POST", "prepare"):
             return try start("Preparing for duplicates", commit: { "Prepare for duplicates: \($0)" }) { [self] job in
-                try prepare(job, only: body["source"] as? String, download: body["download"] as? Bool ?? false)
+                try prepare(job, catalogs: body["catalogs"] as? [String], download: body["download"] as? Bool ?? false)
             }
-        case ("GET", "readiness"): return try json(readiness())
+        case ("POST", "readiness"): return try json(readiness(body["catalogs"] as? [String]))
         case ("POST", "remove"):
             guard !busy else { throw AppError("Wait until the running task ends.") }
             guard let sid = body["source"] as? String, let s = cat.sources[sid] else { throw AppError("Unknown source.") }
             guard s.bm == nil || cat.shared[sid] == nil else { throw AppError("\(s.name) is one of Backup Manager's: leave it out instead.") }
             try cat.removeSource(sid)
+            try cat.dropUnusedFolders(); try cat.pruneGroups()
             git.commit("Remove \(s.name) from the catalog")
             onChange()
             return #"{"ok":true}"#
@@ -284,13 +260,14 @@ final class API: @unchecked Sendable {
             guard !sigs.isEmpty else { throw AppError("Choose at least one signal.") }
             // without their lists these photos would drop out of the groups
             let un = unlisted
-            guard un.isEmpty else { throw AppError("Backup Manager's list of \(un.map(\.name).joined(separator: ", ")) is not on this Mac: sync Backup Manager first, or remove the folder on the Photos tab.") }
+            guard un.isEmpty else { throw AppError("Backup Manager's list of \(un.map(\.name).joined(separator: ", ")) is not on this Mac: sync Backup Manager first, or take its folders out of the catalogs.") }
             let and = (body["logic"] as? String) == "AND", keep = body["keep_resolved"] as? Bool ?? true, first = body["prepare"] as? Bool ?? false
-            return try start(first ? "Preparing and finding duplicates" : "Finding duplicates", commit: { "Find duplicates (\(sigs.joined(separator: and ? " AND " : " OR "))): \($0)" }) { [self] job in
+            let scope = (body["catalogs"] as? [String]).flatMap { $0.isEmpty ? nil : $0 }, on = scope.map { " in " + $0.map(cat.catalogName).joined(separator: ", ") } ?? ""
+            return try start(first ? "Preparing and finding duplicates" : "Finding duplicates", commit: { "Find duplicates\(on) (\(sigs.joined(separator: and ? " AND " : " OR "))): \($0)" }) { [self] job in
                 var pre = ""
-                if first { pre = try prepare(job, only: nil, download: false) + "; "; if job.isCancelled { return pre + "find not run" } }
+                if first { pre = try prepare(job, catalogs: scope, download: false) + "; "; if job.isCancelled { return pre + "find not run" } }
                 job.detail = "Comparing…"
-                let (g, p) = try Duplicates.find(cat, signals: sigs, and: and, keepResolved: keep, job: job)
+                let (g, p) = try Duplicates.find(cat, signals: sigs, and: and, keepResolved: keep, catalogs: scope, job: job)
                 return pre + "\(g) groups, \(p) photos"
             }
         case ("GET", "groups"): return try JSON.string(groupsView())
@@ -391,7 +368,7 @@ final class API: @unchecked Sendable {
             let dirs = (body["dirs"] as? [String]).map(Set.init)
             let chosen = (coverage().loose.first { $0.source == sid }?.folders ?? []).filter { dirs == nil || dirs!.contains($0.dir) }
             guard !chosen.isEmpty else { throw AppError("No folder chosen.") }
-            let paths = chosen.map { ($0.dir.isEmpty ? s.path : (s.path as NSString).appendingPathComponent($0.dir)) }
+            let paths = chosen.map { f -> String in let d = Marks.ownParent(f.dir) ?? f.dir; return d.isEmpty ? s.path : (s.path as NSString).appendingPathComponent(d) }
             let lrcat = (body["catalog"] as? String).flatMap { cat.sources[$0] }.flatMap { $0.kind == .lightroom && Place.sourceHere($0) ? $0 : nil }
             let r = try runCommand("/usr/bin/open", ["-a", "Adobe Lightroom Classic"] + (lrcat.map { [$0.path] } ?? []))
             guard r.status == 0 else { throw AppError("Lightroom Classic could not be opened: is it installed on this Mac?") }
@@ -438,7 +415,7 @@ final class API: @unchecked Sendable {
             var text: String
             switch s.kind {
             case .folder: text = try Importer.listFolder(s, cat: cat, task: job).text
-            case .lightroom: text = try Lightroom.read(s, cat: cat, task: job)
+            case .lightroom: text = try Lightroom.read(s, cat: cat, task: job); text += try self.listFolders(of: s, job)
             case .library: text = try Library.importLibrary(s, cat: cat, task: job).text
             case .photos: text = try Importer.importPhotos(s, cat: cat, task: job).text
             }
@@ -447,42 +424,46 @@ final class API: @unchecked Sendable {
                 if n > 0 { try cat.saveDecisions(); text += "; \(n) earlier Lightroom decisions moved to its photos" }
             }
             if !job.isCancelled { try cat.updateSource(sid) { $0.imported = isoNow() } }
+            try cat.pruneGroups()
             return text
         }
     }
 
-    /// Prepares for Find duplicates the photos not prepared yet that this Mac can reach (all sources, or one):
+    /// Prepares for Find duplicates the photos not prepared yet that this Mac can reach (in all catalogs, or some):
     /// details read and fingerprints made. Stops and continues where it stopped.
     @discardableResult
-    func prepare(_ job: Job, only: String?, download: Bool) throws -> String {
-        let list = cat.sources.values.filter { $0.kind != .lightroom && (only == nil || $0.id == only) && Place.sourceHere($0) }.sorted { $0.name < $1.name }
+    func prepare(_ job: Job, catalogs: [String]?, download: Bool) throws -> String {
+        let inScope = cat.inScope(catalogs)
+        func todo(_ s: Source) -> Int { (cat.photos[s.id] ?? [:]).values.filter { !Importer.prepared(s, $0) && inScope(Catalog.id(s.id, $0.key)) }.count }
+        let list = cat.sources.values.filter { $0.kind != .lightroom && Place.sourceHere($0) }.sorted { $0.name < $1.name }
         var done = 0, failed = 0, names: [String] = []
         for s in list where !job.isCancelled {
-            let n = (cat.photos[s.id] ?? [:]).values.filter { !Importer.prepared(s, $0) }.count
+            let n = todo(s)
             guard n > 0 else { continue }
             job.say("\(s.name): \(n) photos to prepare")
             job.detail = s.name
             let r: ImportResult
             switch s.kind {
-            case .folder: r = Importer.prepareFolder(s, cat: cat, task: job)
+            case .folder: r = Importer.prepareFolder(s, cat: cat, task: job, only: inScope)
             case .library: r = try Library.prepareLibrary(s, cat: cat, task: job)
             case .photos: r = try Importer.preparePhotos(s, cat: cat, task: job, download: download)
             case .lightroom: continue
             }
-            done += n - (job.isCancelled ? (cat.photos[s.id] ?? [:]).values.filter { !Importer.prepared(s, $0) }.count : 0)
+            done += n - (job.isCancelled ? todo(s) : 0)
             failed += r.failed; names.append(s.name)
         }
         return done == 0 ? "nothing to prepare" : "\(done) photos prepared (\(names.joined(separator: ", ")))" + (failed > 0 ? ", \(failed) compared by their details only" : "")
     }
 
     /// How many photos are ready for Find duplicates, and how many can be prepared here.
-    func readiness() -> [String: Any] {
+    func readiness(_ catalogs: [String]?) -> [String: Any] {
         cat.lock.lock(); defer { cat.lock.unlock() }
+        let inScope = cat.inScope(catalogs)
         var total = 0, ready = 0, here = 0, away = 0
         for (sid, m) in cat.photos {
             guard let s = cat.sources[sid], s.kind != .lightroom else { continue }
             let canHere = Place.sourceHere(s)
-            for p in m.values {
+            for p in m.values where inScope(Catalog.id(sid, p.key)) {
                 total += 1
                 if Importer.prepared(s, p) { ready += 1 } else if canHere { here += 1 } else { away += 1 }
             }
@@ -495,12 +476,11 @@ final class API: @unchecked Sendable {
                        user: Machine.user, added: isoNow())
         switch kind {
         case "folder":
-            var isDir: ObjCBool = false
-            if let path, !(FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue) { throw AppError("\(path) is not on this Mac now.") }
-            guard let u = path.map({ URL(fileURLWithPath: $0) }) ?? choose("Choose a folder with photos", "Add", true, [], false) else { return #"{"cancelled":true}"# }
-            s.path = u.standardizedFileURL.path; s.name = u.lastPathComponent
-            if let r = try addShared(s.path) { return r }
-            if let v = Place.volume(s.path) { s.machine = nil; s.name += " (\(v))" }
+            // only listed, in no local catalog: a folder with photos of a Lightroom catalog
+            guard let path else { throw AppError("Add folders to a local catalog.") }
+            try addFolder(path) { _, _ in }
+            onChange()
+            return try json(["name": (path as NSString).lastPathComponent])
         case "lightroom":
             guard let u = choose("Choose a Lightroom Classic catalog (.lrcat)", "Add", false, ["lrcat"], false) else { return #"{"cancelled":true}"# }
             s.kind = .lightroom; s.path = u.standardizedFileURL.path; s.name = u.deletingPathExtension().lastPathComponent
@@ -530,8 +510,17 @@ final class API: @unchecked Sendable {
     /// Refused unless the photos are found there (a sample of them).
     func relocate(_ sid: String) throws -> String {
         guard !busy else { throw AppError("Wait until the running task ends.") }
-        guard let s = cat.sources[sid], s.kind == .folder || s.kind == .library else { throw AppError("Only a folder or a Photos library can be moved.") }
+        guard let s = cat.sources[sid], s.kind != .photos else { throw AppError("The System Photos library can't be moved.") }
         guard s.bm == nil else { throw AppError("\(s.name) is one of Backup Manager's folders: it follows what Backup Manager lists.") }
+        if s.kind == .lightroom {
+            guard let u = choose("Choose where the Lightroom catalog \(s.name) is now", "Choose", false, ["lrcat"], false) else { return #"{"cancelled":true}"# }
+            let path = u.standardizedFileURL.path
+            guard !cat.sources.values.contains(where: { $0.kind == .lightroom && $0.path == path }) else { throw AppError("\(path) is in the list already.") }
+            try cat.relocateSource(sid, to: path, machine: Place.machine(for: path), name: s.name)
+            git.commit("\(s.name) is now \(path)")
+            _ = try startImport(sid)
+            return try json(["name": s.name])
+        }
         let lib = s.kind == .library
         guard let u = choose(lib ? "Choose where the Photos library \(s.name) is now" : "Choose the folder where the photos of \(s.name) are now", "Choose", !lib, lib ? ["photoslibrary"] : [], false)
         else { return #"{"cancelled":true}"# }
@@ -562,16 +551,16 @@ final class API: @unchecked Sendable {
                          "lightroom": catalogs.map { ["source": $0.0.id, "name": $0.0.name, "photos": $0.1, "here": Place.sourceHere($0.0)] as [String: Any] }])
     }
 
-    /// After a folder moved (`old` → the folder source's path now): the Lightroom catalogs that list it point to the
+    /// After a folder moved (`old` → `new`, or the folder source's path now): the Lightroom catalogs that list it point to the
     /// new place too (backed up first when asked), then are read again.
     func lightroomMove(_ body: [String: Any]) throws -> String {
-        guard let sid = body["source"] as? String, let f = cat.sources[sid], f.kind == .folder, let old = body["old"] as? String else { throw AppError("Unknown folder.") }
+        let f = (body["source"] as? String).flatMap { cat.sources[$0] }
+        guard let old = body["old"] as? String, let new = (body["new"] as? String) ?? f?.path else { throw AppError("Unknown folder.") }
         let ids = body["catalogs"] as? [String] ?? [], backup = body["backup"] as? Bool ?? true
         let ls = ids.compactMap { cat.sources[$0] }.filter { $0.kind == .lightroom }
         guard !ls.isEmpty else { throw AppError("No Lightroom catalog chosen.") }
         for l in ls { guard Place.sourceHere(l) else { throw AppError("\(l.name) is on \(Place.label(l, nil)): do this where it is.") }; try Lightroom.checkClosed(l.path) }
-        let new = (body["new"] as? String) ?? f.path
-        return try start("Updating Lightroom catalogs", commit: { body["new"] != nil ? "\(old) moved to \(new): \($0)" : "\(f.name) moved: Lightroom catalogs updated: \($0)" }) { [cat] job in
+        return try start("Updating Lightroom catalogs", commit: { "\(old) moved to \(new): \($0)" }) { [cat] job in
             var out: [String] = []
             for l in ls {
                 _ = try Lightroom.prepare(l.path, backup: backup, job: job)
@@ -579,22 +568,11 @@ final class API: @unchecked Sendable {
                 job.say("\(l.name): \(n) folders now point to \(new)")
                 try cat.moveLightroomEntries(l.id, from: old, to: new)
                 job.say(try Lightroom.read(l, cat: cat, task: job))
+                _ = try self.listFolders(of: l, job)
                 try cat.updateSource(l.id) { $0.imported = isoNow() }
                 out.append("\(l.name) (\(n) folders)")
             }
             return out.joined(separator: ", ")
-        }
-    }
-
-    struct CatalogView: Encodable { var source: Source; var place: String; var here: Bool; var photos: Int
-        var inFolders: Int; var marked: Int; var missing: [Lightroom.Missing] }
-
-    func lightroomView() -> [CatalogView] {
-        cat.lock.lock(); defer { cat.lock.unlock() }
-        return cat.sources.values.filter { $0.kind == .lightroom }.sorted { $0.name < $1.name }.map { l in
-            let m = Lightroom.missing(cat, l)
-            return CatalogView(source: l, place: Place.label(l, nil), here: Place.sourceHere(l), photos: cat.photos[l.id]?.count ?? 0,
-                               inFolders: m.inFolders, marked: m.marked, missing: m.missing)
         }
     }
 

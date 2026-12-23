@@ -8,7 +8,9 @@
 |---|---|
 | `main.swift` | window, menus, data folder, this Mac's name, `photo://preview/<id>` previews, command line (`--api`, `--hash`) |
 | `API.swift` | requests from the page (`window.webkit.messageHandlers.api`); one background job at a time, committed when it ends |
-| `Catalog.swift` | the catalog in memory and its files; `Place`: where a photo is and whether this Mac can reach it |
+| `Catalogs.swift` | which photos are in which catalog (`Catalog.catalogs(of:)`), local catalogs (`LocalCatalog`, `Marks`), a catalog's content by folder and its missing files (`Content`, `FileFinder`) |
+| `CatalogsAPI.swift` | requests of the Catalogs tab: list, folders, photos, missing folders and where they are now, taking photos out |
+| `Catalog.swift` | everything in memory and its files; `Place`: where a photo is and whether this Mac can reach it |
 | `BackupManager.swift` | Backup Manager's data (read only): its drives, Mac folders, file lists and checksums; requests to its app |
 | `Shared.swift` | its folders as sources: following the lists, what is left out (`Exclusions`), changes waiting to be reported |
 | `Videos.swift` | videos of the same size; the comparison before one is moved; catalogs and libraries found in the lists |
@@ -19,7 +21,7 @@
 | `Duplicates.swift` | grouping, scores, keep/discard rules, flows and sequences; `Fields`: the details shown and tested by rules |
 | `Formula.swift` | formula rules: a JavaScript expression (JavaScriptCore) per photo; fields read through a proxy, so a photo lacking a field the formula uses stays undecided |
 | `Actions.swift` | moving discards (never a file another folder source keeps; marked first in the Lightroom catalogs that list them), Photos album, export |
-| `Coverage.swift` | catalog hygiene: folder photos in no catalog or library, pictures in several; Add to Photos |
+| `Coverage.swift` | photos in no catalog, pictures in several; Add to Photos |
 | `Git.swift`, `Update.swift`, `System.swift` | as in RunLog (sync, releases, helpers); `Machine` = this Mac's name |
 
 `visualizer/` is the page (plain HTML/JS, no build step).
@@ -35,6 +37,8 @@ All text, one record per line, sorted:
 | `sources.jsonl` | `id`, `kind` (folder / lightroom / library / photos), `path`, `name`, `machine` (none for an external drive), `user`, `added`, `imported`, `photos`; `roots` (Lightroom); `copies` (folders that are copies of a catalog's); `bm`, `excluded`, `useCopy`, `changed` (Backup Manager's folders) |
 | `photos/<source>.jsonl` | one photo: `key` (path relative to the folder, absolute path for Lightroom, UUID in a library, Photos identifier) and its details (`file`: the original inside a library); `hash` (256-bit pHash), `hash8` (64-bit); `size` + `mtime` to notice changes; `sent`: added to Photos by PhotoCatalog (counts as catalogued). Records of one file in several folder sources (folders inside one another) are found by `Place.fileKey` (`Catalog.twins`); a Lightroom catalog's records are its index (see below) |
 | `v` in `photos/<source>.jsonl` | details version (`Media.detailsVersion`): files read by an older version (or 1.x) get their details read again on import, hashes kept; folder `added` is the file's creation date (when it arrived) |
+| `catalogs.jsonl` | local catalogs: `id`, `name`, `folders` (marks: `source`, `dir`, `out`), `changed` (the newest wins after a Sync), `deleted` |
+| `searches.jsonl` | the last Find duplicates: `at`, `signals`, `and`, `catalogs` (none: all) |
 | `decisions.jsonl` | `id` (`<source>/<key>`), `action` (keep / discard), `at`, `done` (what was done with a discard), `by` ("rule" when a rule made it; none: by hand) |
 | `presets.jsonl` | Review flows: `name`, `at`, `steps` (`action`, `field`, `op`, `value`, `negate`), `signals`, `video`, `here`, `replace`, `finish`; a sequence has `presets` (names, run in order) instead of steps; `deleted` marks a deleted one, so a Sync does not bring it back |
 | `groups.jsonl` | `id`, `score`, `signals` (all eight), `photos` |
@@ -45,6 +49,26 @@ sides' lines, and the app keeps one record per id (decisions: the newest `at`), 
 (commit "Tidy after Sync"). A deleted line can come back if the other Mac changed the same place.
 
 Long imports write the source's photos at most once a minute (`Catalog.saveEvery`).
+
+## Catalogs
+
+Photos belong to catalogs: Lightroom catalogs, Photos libraries, and local ones. Folder sources are only the index of files
+(ids, fingerprints and decisions are on them), so a file in two catalogs is one photo with one decision. `Catalog.catalogs(of:)`
+gives the catalogs of a photo: a library's own; a folder photo's local ones (`Marks`) and the Lightroom ones listing its file.
+Duplicates, Videos, Clean and Export only see photos in a catalog (`isMember`, `inScope` for the chosen ones). Leaving a folder out keeps
+what is known and decided of its photos, but nothing is done with them; groups lose them (`pruneGroups`).
+
+- **Local**: `folders` holds marks per source; the nearest one around a file decides. `dir` is a folder ("" all), `x/.` the files
+  directly in x, or one photo's key. Sources added by hand that no catalog uses are forgotten (`dropUnusedFolders`).
+  Without `catalogs.jsonl` (3.x) `startCatalogs` puts the folders added by hand in one; Backup Manager's are not.
+- **Missing** (`FileFinder`): a Lightroom entry with no folder photo. `missing`: its drive, Mac or list is here and it is not;
+  `unknown`: drive not connected and in no list; `unlisted`: on disk but in no list; `out`: left out or another type.
+  `Whole.rows` turns files into the fewest folders. `suggest` finds the place whose files have the same relative paths (a sample
+  votes, then all are counted). Mapping a Lightroom folder is `lightroom-move`; a local catalog's folder changes its marks, and
+  `carry` takes what was known to the files of the same name and size. Without Backup Manager, reading a catalog lists its folders.
+- **Taking out**: Lightroom collection or Photos album `Lightroom.takeOut`; the entry gets `leaving` and counts as out. Reading
+  the Lightroom catalog sets it again from the collection; for Photos it stays until the photo is gone or the user takes it back.
+- `Content` is cached until `Catalog.version` or the connected drives change.
 
 ## Machines
 
@@ -60,8 +84,8 @@ hashes, decisions and groups stay. Refused when none of a sample of up to 300 of
 ## Backup Manager's folders (one source for files)
 
 Backup Manager's data folder says which files exist; PhotoCatalog never writes there. Each of its drives and Mac folders
-is a `folder` source with `bm` (its id there) and an id made from it (`Catalog.sharedId`), so every Mac makes the same one.
-Backup copies are not in use unless taken in (`useCopy`). `Catalog.follow` runs at launch, when the app becomes active and
+is a `folder` source (an index: its photos count only once a catalog has them) with `bm` (its id there) and an id made from it (`Catalog.sharedId`), so every Mac makes the same one.
+Backup copies are not in use unless a local catalog takes one (`useCopy`). `Catalog.follow` runs at launch, when the app becomes active and
 after Sync; it reads only lists whose files changed.
 
 - `photos/<source>.jsonl` holds only photos PhotoCatalog knows something of, matched to the list by path, size and date.
@@ -74,6 +98,7 @@ after Sync; it reads only lists whose files changed.
 - A destination of Clean or Export inside a followed folder is left out, so that discards don't come back as photos. If
   it already holds followed photos, Clean refuses it for that source.
 - Find refuses to run while a folder in use has no list on this Mac: its photos would drop out of the groups.
+- A folder left out of PhotoCatalog (`excluded`) is taken in again when a local catalog takes it.
 - `.lrcat`, `.photoslibrary` and `.fcpbundle` in the lists are offered to read (`foundView`); Final Cut is only shown.
 
 ## Listing and preparing
@@ -81,7 +106,7 @@ after Sync; it reads only lists whose files changed.
 Adding a folder or Photos library lists it at once (`Importer.listFolder`, `Library.importLibrary`,
 `Importer.importPhotos`): folders from the file system only (name, type, size, dates), libraries from their database
 or PhotoKit; no picture is opened, so Lightroom matching and the catalog overview are there in seconds. **Prepare**
-(`API.prepare`, Duplicates tab, also before Find when asked) opens each photo not prepared yet once: details and
+(`API.prepare`, only photos of the chosen catalogs, Duplicates tab, also before Find when asked) opens each photo not prepared yet once: details and
 fingerprints (folders: `Media.read`; libraries: hashes from the original or a rendering). `Importer.prepared`: a folder
 photo whose `v` is the current details version (set also when the file can't be decoded: not tried again), a library
 photo with a hash or `v`. A file changed since it was listed is listed again (to prepare again). Data of 2.x counts as
@@ -135,7 +160,7 @@ Rows are written with only the columns the catalog's version has (`Lightroom.ins
 A catalog may list a folder at a place where it no longer is (moved), or at a place that still has it while a folder
 source holds a copy. `Lightroom.namesakes` matches a folder source's subfolder whose photos no catalog lists by path
 with a catalog folder of the same name holding the same file names (at least 80% of the subfolder's, or 80% of the
-catalog folder's when 10 or more). The Photos tab and the Lightroom tab offer **It's a copy** (stored in the source's
+catalog folder's when 10 or more). The Catalogs tab (In no catalog) offers **It's a copy** (stored in the source's
 `copies`; those photos count as catalogued, nothing is written to the catalog) and **Lightroom's folder moved here**
 (`lightroom-move` with `new`: the catalog folder is repointed, after a backup).
 
@@ -162,7 +187,7 @@ groups" leaves groups with exactly one kept photo as they are.
 ## Videos
 
 Not in Find: videos of exactly the same size are a set (`Videos.sets`), whatever their names; empty files are ignored, one
-file in several sources counts once. It needs only the lists. One copy outside Final Cut always stays. **Keep the first**
+file in several sources counts once. Only videos in a catalog (or the chosen ones), and those of Final Cut libraries. It needs only the lists. One copy outside Final Cut always stays. **Keep the first**
 decides by an order of places (`by: rule`), never over a decision by hand. Before Clean moves a discarded video,
 `Videos.Checker` compares it byte by byte with a copy that stays, or its SHA-256 with Backup Manager's when that copy is not
 connected: the same: moved; different: kept, and said; can't be compared: left for later. A hard link is not a copy.

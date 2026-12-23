@@ -5,6 +5,8 @@ import Foundation
 //                            account's system Photos library), and on which Mac, one per line
 //   photos/<source id>.jsonl one photo per line, sorted by key; for a Lightroom catalog, the files it lists (an index:
 //                            they are not photos of their own, the folder sources hold them, matched by path)
+//   catalogs.jsonl           the local catalogs (folders put together here), one per line (Catalogs.swift)
+//   searches.jsonl           the last Find duplicates: when, by what, on which catalogs
 //   decisions.jsonl          one keep/discard decision per line, sorted by photo id
 //   groups.jsonl             duplicate groups found by the last search, one per line
 //   accepted.jsonl           photos accepted as not duplicates of each other (all kept), one set per line
@@ -90,7 +92,9 @@ struct Photo: Codable {
         var wb: String?
         var gray: Bool?
         var marked: String?  // Lightroom index: a discard PhotoCatalog moved away and marked in the catalog (how)
+        var leaving: String?  // Lightroom entry or library photo: when it was put with those to take out of its catalog
         var lightroom: [String]?  // the Lightroom catalogs that list this folder photo (Catalog.photo)
+        var catalogs: [String]?  // the names of the catalogs it is in (Catalog.photo)
     }
     private final class Details { var x: Values; init(_ x: Values) { self.x = x } }
     private subscript<T>(_ k: WritableKeyPath<Values, T?>) -> T? {
@@ -130,6 +134,9 @@ struct Photo: Codable {
     var gray: Bool? { get { self[\.gray] } set { self[\.gray] = newValue } }
     var marked: String? { get { self[\.marked] } set { self[\.marked] = newValue } }
     var lightroom: [String]? { get { self[\.lightroom] } set { self[\.lightroom] = newValue } }
+
+    var leaving: String? { get { self[\.leaving] } set { self[\.leaving] = newValue } }
+    var catalogs: [String]? { get { self[\.catalogs] } set { self[\.catalogs] = newValue } }
 
     private enum CodingKeys: String, CodingKey { case key, name, type, video, size, mtime, hash, hash8, sent, v }
     init(from decoder: Decoder) throws {
@@ -217,6 +224,16 @@ final class Catalog: @unchecked Sendable {
     var groups: [Group] = []
     private(set) var presets: [String: Preset] = [:]
     private(set) var accepted: [String: Accepted] = [:]
+    // Catalogs.swift
+    var catalogs: [String: LocalCatalog] = [:]
+    var search: Search?
+    /// Changes whenever photos or catalogs do.
+    private(set) var version = 0
+    var marksCache: [String: [(String, Marks)]] = [:], dirCache: [String: [String: [String]]] = [:]
+    var contentCache: [String: Content] = [:], contentStamp = ""
+    private var sharedCache: [String: [String]]?
+    /// Lightroom entry → the entries of other catalogs that are the same file.
+    var sharedEntries: [String: [String]] { lock.lock(); defer { lock.unlock() }; if sharedCache == nil { index() }; return sharedCache! }
     private var twinCache: [String: [String]]?
     private var lrCache: (folder: [String: [String]], entry: [String: [String]])?
 
@@ -249,6 +266,9 @@ final class Catalog: @unchecked Sendable {
                 for (f, id) in part { if let f { lrByFile[f, default: []].append(id) } }
             }
         }
+        var both: [String: [String]] = [:]
+        for ids in lrByFile.values where ids.count > 1 { for id in ids { both[id] = ids.filter { $0 != id } } }
+        sharedCache = both
         // the photos of a source inside `under` (nil: all), with their files
         func files(_ sid: String, under: String?) -> [(String, String)] {
             let b = base[sid]!, keys = Array((photos[sid] ?? [:]).keys)
@@ -277,7 +297,7 @@ final class Catalog: @unchecked Sendable {
     }
 
     var namesakeCache: [String: [Lightroom.Namesake]]?
-    private func invalidate() { twinCache = nil; lrCache = nil; namesakeCache = nil }
+    private func invalidate() { twinCache = nil; lrCache = nil; sharedCache = nil; namesakeCache = nil; version += 1 }
 
     init(root: URL) {
         self.root = root
@@ -294,6 +314,8 @@ final class Catalog: @unchecked Sendable {
     var groupsFile: URL { root.appendingPathComponent("groups.jsonl") }
     var presetsFile: URL { root.appendingPathComponent("presets.jsonl") }
     var acceptedFile: URL { root.appendingPathComponent("accepted.jsonl") }
+    var catalogsFile: URL { root.appendingPathComponent("catalogs.jsonl") }
+    var searchesFile: URL { root.appendingPathComponent("searches.jsonl") }
     func photosFile(_ id: String) -> URL { root.appendingPathComponent("photos/\(id).jsonl") }
 
     /// Reads everything from the files (at start and after a Sync brought changes).
@@ -311,6 +333,9 @@ final class Catalog: @unchecked Sendable {
         decisions = Dictionary(readLines(decisionsFile, Decision.self).map { ($0.id, $0) }, uniquingKeysWith: { a, b in a.at >= b.at ? a : b })
         presets = Dictionary(readLines(presetsFile, Preset.self).map { ($0.name, $0) }, uniquingKeysWith: { a, b in (a.at ?? "") >= (b.at ?? "") ? a : b })
         accepted = Dictionary(readLines(acceptedFile, Accepted.self).map { ($0.key, $0) }, uniquingKeysWith: { a, b in a.at >= b.at ? a : b })
+        catalogs = Dictionary(readLines(catalogsFile, LocalCatalog.self).map { ($0.id, $0) }, uniquingKeysWith: { a, b in a.changed >= b.changed ? a : b })
+        marksCache = [:]; dirCache = [:]
+        search = readLines(searchesFile, Search.self).max { $0.at < $1.at }
         groups = Array(Dictionary(readLines(groupsFile, Group.self).map { ($0.id, $0) }, uniquingKeysWith: { _, b in b }).values).sorted { $0.id < $1.id }
     }
 
@@ -318,13 +343,15 @@ final class Catalog: @unchecked Sendable {
     func normalize() throws -> Bool {
         lock.lock(); defer { lock.unlock() }
         func now() -> [URL: Data] {
-            let files = [sourcesFile, decisionsFile, groupsFile, presetsFile, acceptedFile] + sources.keys.flatMap(photosFiles)
+            let files = [sourcesFile, decisionsFile, groupsFile, presetsFile, acceptedFile, catalogsFile, searchesFile] + sources.keys.flatMap(photosFiles)
             return Dictionary(files.compactMap { f in (try? Data(contentsOf: f)).map { (f, $0) } }, uniquingKeysWith: { a, _ in a })
         }
         let before = now()
         try saveSources(); try saveDecisions(); try saveGroups()
         if !presets.isEmpty { try writeLines(presets.values.sorted { $0.name < $1.name }, to: presetsFile) }
         if !accepted.isEmpty { try saveAccepted() }
+        if !catalogs.isEmpty { try saveCatalogs() }
+        if let search { try saveSearch(search) }
         for id in sources.keys { try savePhotos(id) }
         return now() != before
     }
@@ -410,6 +437,18 @@ final class Catalog: @unchecked Sendable {
     func saveGroups() throws {
         lock.lock(); defer { lock.unlock() }
         try writeLines(groups.sorted { $0.id < $1.id }, to: groupsFile)
+    }
+
+    func saveCatalogs() throws {
+        lock.lock(); defer { lock.unlock() }
+        marksCache = [:]; dirCache = [:]; version += 1
+        try writeLines(catalogs.values.sorted { $0.id < $1.id }, to: catalogsFile)
+    }
+
+    func saveSearch(_ s: Search) throws {
+        lock.lock(); defer { lock.unlock() }
+        search = s
+        try writeLines([s], to: searchesFile)
     }
 
     func savePreset(_ p: Preset) throws {
@@ -552,7 +591,10 @@ final class Catalog: @unchecked Sendable {
     func setLightroom(_ id: String, _ m: [String: Photo], roots: [String]) throws {
         lock.lock(); defer { lock.unlock() }
         var m = m
-        for (k, p) in photos[id] ?? [:] where p.marked != nil { m[k]?.marked = p.marked }
+        for (k, p) in photos[id] ?? [:] where p.marked != nil || p.leaving != nil {
+            m[k]?.marked = p.marked
+            if let was = p.leaving, m[k]?.leaving != nil { m[k]?.leaving = was }     // still in the collection
+        }
         photos[id] = m
         sources[id]?.roots = roots
         invalidate()
@@ -578,6 +620,7 @@ final class Catalog: @unchecked Sendable {
     func markLightroom(_ ids: [String], _ how: String) throws {
         lock.lock(); defer { lock.unlock() }
         for e in ids { let (s, k) = Self.split(e); photos[s]?[k]?.marked = how }
+        version += 1
         for s in Set(ids.map { Self.split($0).0 }) { try savePhotos(s) }
     }
 
@@ -592,8 +635,11 @@ final class Catalog: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         let (s, k) = Self.split(pid)
         guard let src = sources[s], let p = photos[s]?[k] else { return nil }
-        guard src.kind == .folder, lightroom.folder[pid] != nil else { return (src, p) }
-        return (src, Self.withLightroom(p, lightroomEntries(pid)))
+        var x = p
+        if src.kind == .folder, lightroom.folder[pid] != nil { x = Self.withLightroom(p, lightroomEntries(pid)) }
+        let c = catalogs(s, k)
+        if !c.isEmpty { x.catalogs = c.map(catalogName).sorted() }
+        return (src, x)
     }
 
     /// The Lightroom catalogs that list this folder photo, with what each says.

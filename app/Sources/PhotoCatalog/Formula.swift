@@ -5,7 +5,7 @@ import JavaScriptCore
 /// (`name`, `orig`, `path`, `type`, `size` in MB, `w`, `h`, `dims` longer side, `taken`, `added`, `modified` as
 /// "YYYY-MM-DDTHH:MM:SS", `make`, `model`, `lens`, `focal`, `fnum`, `iso`, `exposure`, `lat`, `lon`, `caption`,
 /// `keywords` (array), `edited`, `favorite`, `live`, `burst`, `video`, `gray`, `rating`, `pick`, `color`, `wb`,
-/// `source`, `kind`, `here`). About the photo's group (its photos still undecided): `count`, `min("field")`,
+/// `source`, `kind`, `here`, `lightroom` and `catalogs`, arrays of names). About the photo's group (its photos still undecided): `count`, `min("field")`,
 /// `max("field")`. A photo that lacks a field the formula reads, or for which it fails, is left undecided;
 /// `has("field")` tests whether the photo has a value.
 final class Formula {
@@ -41,7 +41,7 @@ final class Formula {
 
     static let variables = ["name", "orig", "path", "type", "size", "w", "h", "dims", "taken", "added", "modified", "make", "model",
                             "lens", "focal", "fnum", "iso", "exposure", "lat", "lon", "caption", "keywords", "edited", "favorite",
-                            "live", "burst", "video", "gray", "rating", "pick", "color", "wb", "source", "kind", "here"]
+                            "live", "burst", "video", "gray", "rating", "pick", "color", "wb", "source", "kind", "here", "lightroom", "catalogs"]
 
     static func clean(_ s: String) -> String { s.replacingOccurrences(of: "SyntaxError: ", with: "") }
 
@@ -57,7 +57,7 @@ final class Formula {
         put("iso", p.iso); put("exposure", p.exposure); put("lat", p.lat); put("lon", p.lon); put("caption", p.caption)
         put("keywords", p.keywords); put("edited", p.edited); put("favorite", p.favorite); put("live", p.live)
         put("burst", p.burst); put("gray", p.gray); put("rating", p.rating); put("pick", p.pick); put("color", p.color); put("wb", p.wb)
-        put("lightroom", p.lightroom)
+        put("lightroom", p.lightroom); put("catalogs", p.catalogs)
         return o
     }
 

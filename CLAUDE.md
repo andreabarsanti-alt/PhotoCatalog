@@ -19,7 +19,7 @@ how each part works; read the section you touch and keep it up to date. The Pyth
   to run without it; in zsh pass it as two quoted words, never through one unquoted variable).
 - Test Lightroom writes only on copies of a catalog in the scratchpad.
 - `--api` waits for the job it starts and prints its log; `--choose <path>` answers the folder/file pickers:
-  `app/.build/debug/PhotoCatalog --data <d> --choose <folder> --api /api/add --post '{"kind":"folder"}'`
+  `app/.build/debug/PhotoCatalog --data <d> --choose <folder> --api /api/catalog/add-folder --post '{"id":"<local catalog>"}'`
 - Backup Manager's data is the source for files. With `--data`, it is used only when `--bm <data folder>` is given: use a
   scratch copy or a made-up one, never the real one. A copy still holds the real drives' paths: don't prepare, scan, read or
   clean with it. `PC_BACKUPMANAGER=<program>` is the Backup Manager to report changes to (else the installed one).

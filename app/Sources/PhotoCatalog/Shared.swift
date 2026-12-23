@@ -274,24 +274,25 @@ extension API {
     struct SharedDir: Encodable { var dir: String; var name: String; var photos: Int; var folders: Int; var state: String }
     struct SharedItem: Encodable { var source: String; var name: String; var path: String; var place: String; var drive: Bool; var here: Bool
         var copyOf: String?; var scanned: String?; var read: Bool; var used: Bool; var included: Int; var root: SharedDir }
-    struct SharedView: Encodable { var folder: String?; var app: Bool; var waiting: Int; var error: String?; var missing: Int; var items: [SharedItem] }
+    struct SharedView: Encodable { var folder: String?; var app: Bool; var waiting: Int; var error: String?; var items: [SharedItem] }
 
-    private func dirView(_ s: Source, _ f: SharedFolder, _ dir: String, _ ex: Exclusions) -> SharedDir {
-        SharedDir(dir: dir, name: dir.isEmpty ? s.name : (dir as NSString).lastPathComponent, photos: f.count[dir] ?? 0, folders: f.children[dir]?.count ?? 0, state: ex.state(dir))
+    /// `marks`: what the catalog being edited takes. A folder left out of PhotoCatalog itself is off whatever they say.
+    private func dirView(_ s: Source, _ f: SharedFolder, _ dir: String, _ ex: Exclusions, _ marks: Marks) -> SharedDir {
+        let a = marks.state(dir), b = cat.inUse(s) ? ex.state(dir) : "off"
+        return SharedDir(dir: dir, name: dir.isEmpty ? s.name : (dir as NSString).lastPathComponent, photos: f.count[dir] ?? 0, folders: f.children[dir]?.count ?? 0, state: a == "off" || b == "off" ? "off" : a == "part" || b == "part" ? "part" : "on")
     }
+    private func marks(_ catalog: String?, _ source: String) -> Marks { catalog.flatMap { cat.catalogs[$0] }?.marks(source) ?? Marks() }
 
-    func sharedView() -> SharedView {
+    func sharedView(_ catalog: String? = nil) -> SharedView {
         cat.lock.lock(); defer { cat.lock.unlock() }
         let all = cat.sources.values.filter { $0.bm != nil }
         let items = all.compactMap { s -> SharedItem? in
             guard let f = cat.shared[s.id] else { return nil }
-            var root = dirView(s, f, "", Exclusions(s))
-            if !cat.inUse(s) { root.state = "off" }
+            let root = dirView(s, f, "", Exclusions(s), marks(catalog, s.id))
             return SharedItem(source: s.id, name: s.name, path: s.path, place: Place.label(s, nil), drive: s.machine == nil, here: Place.sourceHere(s), copyOf: f.copyOf,
                               scanned: f.scanned, read: f.read, used: cat.inUse(s), included: cat.photos[s.id]?.count ?? 0, root: root)
         }.sorted { ($0.copyOf == nil ? 0 : 1, $0.drive ? 0 : 1, $0.place, $0.name) < ($1.copyOf == nil ? 0 : 1, $1.drive ? 0 : 1, $1.place, $1.name) }
-        return SharedView(folder: bm?.root.deletingLastPathComponent().path, app: BackupManager.program != nil, waiting: cat.waiting.paths.count, error: cat.waiting.error,
-                          missing: all.count - items.count, items: items)
+        return SharedView(folder: bm?.root.deletingLastPathComponent().path, app: BackupManager.program != nil, waiting: cat.waiting.paths.count, error: cat.waiting.error, items: items)
     }
 
     private func sharedSource(_ body: [String: Any]) throws -> (Source, SharedFolder) {
@@ -302,22 +303,15 @@ extension API {
     func sharedRequest(_ method: String, _ what: String, _ body: [String: Any]) throws -> String {
         let dir = body["dir"] as? String ?? ""
         switch (method, what) {
-        case ("GET", ""): return try JSON.string(sharedView())
+        case ("POST", "view"): return try JSON.string(sharedView(body["catalog"] as? String))
         case ("POST", "folders"):
-            let (s, f) = try sharedSource(body), ex = Exclusions(s)
-            var out = (f.children[dir] ?? []).map { dirView(s, f, $0, ex) }
+            let (s, f) = try sharedSource(body), ex = Exclusions(s), m = marks(body["catalog"] as? String, s.id)
+            var out = (f.children[dir] ?? []).map { dirView(s, f, $0, ex, m) }
             if !out.isEmpty, let n = f.own[dir], n > 0 {
                 let own = Exclusions.own(dir)
-                out.append(SharedDir(dir: own, name: "(directly in this folder)", photos: n, folders: 0, state: ex.hasFiles(in: dir) ? "off" : "on"))
+                out.append(SharedDir(dir: own, name: "(directly in this folder)", photos: n, folders: 0, state: ex.hasFiles(in: dir) || !cat.inUse(s) || !m.files(in: dir) ? "off" : "on"))
             }
             return try JSON.string(out)
-        case ("POST", "include"):
-            guard !busy, let bm else { throw AppError("Wait until the running task ends.") }
-            let (s, _) = try sharedSource(body), on = body["on"] as? Bool ?? true
-            try include(s.id, dir, on)
-            try cat.follow(bm, only: s.id)
-            git.commit("\(s.name): \(on ? "take in" : "leave out") \(dir.isEmpty ? "all" : dir)")
-            return try JSON.string(sharedView())
         case ("POST", "scan"): return try scan(try sharedSource(body).0)
         case ("POST", "retry"):
             return try start("Telling Backup Manager", commit: { _ in "Files changed" }) { [self] job in tell(job) ? "Backup Manager is up to date" : "Some changes still wait: \(cat.waiting.error ?? "")" }
@@ -333,7 +327,7 @@ extension API {
     }
 
     /// Takes a folder of a shared source in, or leaves it out. The caller reads the list again.
-    private func include(_ id: String, _ dir: String, _ on: Bool) throws {
+    func include(_ id: String, _ dir: String, _ on: Bool) throws {
         guard let f = cat.shared[id] else { return }
         try cat.updateSource(id) { s in
             var ex = Exclusions(s)
@@ -369,39 +363,39 @@ extension API {
         for (id, dir) in out { try include(id, dir, false) }
     }
 
-    /// Folders of Backup Manager in use whose list can't be read on this Mac now: their photos are not gone.
-    var unlisted: [Source] { cat.sources.values.filter { $0.bm != nil && cat.inUse($0) && cat.shared[$0.id]?.read != true }.sorted { $0.name < $1.name } }
+    /// Folders of Backup Manager with photos of a catalog, whose list can't be read on this Mac now: their photos are not gone.
+    var unlisted: [Source] {
+        cat.sources.values.filter { s in
+            s.bm != nil && cat.inUse(s) && cat.shared[s.id]?.read != true
+                && (cat.locals.contains { !$0.marks(s.id).m.isEmpty } || !Lightroom.entriesInside(cat, folder: s, marked: false).isEmpty)
+        }.sorted { $0.name < $1.name }
+    }
 
     /// Backup Manager lists the drive or folder again.
     func scan(_ s: Source) throws -> String {
-        guard let bm, let id = s.bm else { throw AppError("Backup Manager's data is not on this Mac.") }
+        guard bm != nil, s.bm != nil else { throw AppError("Backup Manager's data is not on this Mac.") }
         guard Place.sourceHere(s) else { throw AppError("\(s.name) can't be read from here (it is on \(Place.label(s, nil))).") }
         return try start("Backup Manager is scanning \(s.name)", commit: { "Scan \(s.name): \($0)" }) { [self] job in
-            let before = cat.photos[s.id]?.count ?? 0
             job.detail = "Listing files…"
-            _ = try bm.ask("/api/files/recheck", ["paths": [String]()])      // an older app can't do this: say so first
-            _ = try bm.ask("/api/volumes/\(id)/scan", [:])
-            try cat.follow(bm, job: nil); migrate()
-            let now = cat.photos[s.id]?.count ?? 0
-            return "\(now) photos" + (now == before ? "" : " (\(now > before ? "+" : "−")\(abs(now - before)))")
+            return try scanNow(s)
         }
     }
 
-    /// Add folder… when Backup Manager keeps the folders: one it has already is taken in; a new Mac folder is added there.
-    /// nil: not something for Backup Manager.
-    func addShared(_ path: String) throws -> String? {
-        guard let bm else { return nil }
-        let p = path.precomposedStringWithCanonicalMapping, machine = Place.machine(for: p)
-        if let s = cat.sources.values.filter({ $0.bm != nil && $0.machine == machine && cat.shared[$0.id]?.copyOf == nil && cat.shared[$0.id] != nil })
-            .first(where: { p.lowercased() == $0.path.lowercased() || p.lowercased().hasPrefix($0.path.lowercased() + "/") }) {
-            let dir = String(p.dropFirst(s.path.count + 1))
-            guard Exclusions(s).has(dir) || !cat.inUse(s) else { throw AppError("\(p) is in the catalog already, with \(s.name).") }
-            guard !busy else { throw AppError("Wait until the running task ends.") }
-            try include(s.id, dir, true); try cat.follow(bm, only: s.id)
-            git.commit("\(s.name): take in \(dir.isEmpty ? "all" : dir)"); onChange()
-            return try JSON.string(s)
-        }
-        guard machine != nil else { throw AppError("Backup Manager doesn't have this drive (or its list) yet. Read and scan it there: it then appears here by itself.") }
+    /// Backup Manager lists it now, and its list is read.
+    func scanNow(_ s: Source) throws -> String {
+        guard let bm, let id = s.bm else { throw AppError("Backup Manager's data is not on this Mac.") }
+        let before = cat.photos[s.id]?.count ?? 0
+        _ = try bm.ask("/api/files/recheck", ["paths": [String]()])      // an older app can't do this: say so first
+        _ = try bm.ask("/api/volumes/\(id)/scan", [:])
+        try cat.follow(bm, job: nil); migrate()
+        let now = cat.photos[s.id]?.count ?? 0
+        return "\(now) photos" + (now == before ? "" : " (\(now > before ? "+" : "−")\(abs(now - before)))")
+    }
+
+    /// A folder of this Mac that Backup Manager does not have yet: it is added there and listed, in the background.
+    func addToBackupManager(_ p: String, then: @escaping (String) throws -> Void) throws {
+        guard let bm else { return }
+        guard Place.machine(for: p) != nil else { throw AppError("Backup Manager doesn't have this drive (or its list) yet. Read and scan it there: its folders can then be added here.") }
         let name = (p as NSString).lastPathComponent
         _ = try start("Adding \(name)", commit: { "Add \(name): \($0)" }) { [self] job in
             job.detail = "Backup Manager is listing it…"
@@ -410,8 +404,8 @@ extension API {
             guard let id = try bm.folderId(p) else { throw AppError("Backup Manager did not add \(p).") }
             _ = try bm.ask("/api/volumes/\(id)/scan", [:])
             try cat.follow(bm, job: nil); migrate()
+            try then(Catalog.sharedId(id))
             return "\(cat.photos[Catalog.sharedId(id)]?.count ?? 0) photos"
         }
-        return try json(["name": name])
     }
 }
