@@ -104,15 +104,27 @@ extension Catalog {
 
     func isMember(_ pid: String) -> Bool { !catalogs(of: pid).isEmpty }
 
-    /// Whether a photo is in one of these catalogs (nil or empty: in any).
+    /// Whether a photo is in one of these catalogs (none: in any) and on one of these drives or Macs ("place:" and the
+    /// name `Place.label` gives; none: anywhere).
     func inScope(_ scope: [String]?) -> (String) -> Bool {
         guard let scope, !scope.isEmpty else { return isMember }
-        let s = Set(scope)
-        return { self.catalogs(of: $0).contains(where: s.contains) }
+        let s = Set(scope.filter { !$0.hasPrefix(Self.placeMark) })
+        let member: (String) -> Bool = s.isEmpty ? isMember : { self.catalogs(of: $0).contains(where: s.contains) }
+        guard let on = sourcesOn(scope) else { return member }
+        return { on.contains(Self.split($0).0) && member($0) }
+    }
+    static let placeMark = "place:"
+
+    /// The sources on the drives or Macs a scope names (nil: it names none, so all).
+    func sourcesOn(_ scope: [String]?) -> Set<String>? {
+        let places = Set((scope ?? []).filter { $0.hasPrefix(Self.placeMark) }.map { String($0.dropFirst(Self.placeMark.count)) })
+        guard !places.isEmpty else { return nil }
+        lock.lock(); defer { lock.unlock() }
+        return Set(sources.values.filter { places.contains(Place.label($0, nil)) }.map(\.id))
     }
 
-    /// Name of a catalog of any kind.
-    func catalogName(_ id: String) -> String { catalogs[id]?.name ?? sources[id]?.name ?? id }
+    /// Name of a catalog of any kind (or of a drive a search was limited to).
+    func catalogName(_ id: String) -> String { id.hasPrefix(Self.placeMark) ? String(id.dropFirst(Self.placeMark.count)) : catalogs[id]?.name ?? sources[id]?.name ?? id }
 
     /// Photo → the catalogs that hold the same picture, as this file or as a copy (groups of the same picture, discards left out).
     func pictureCatalogs() -> [String: Set<String>] {

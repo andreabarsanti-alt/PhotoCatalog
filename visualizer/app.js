@@ -49,7 +49,9 @@ let SH = null, TREE = {}, TOPEN = new Set(), SHOW_TREE = false, SHOW_COPIES = fa
 // the catalogs; the one open: what it says of itself, its folders, the photos shown and those chosen
 let CATS = [], OPEN = null, CT = { dir: "", kids: {}, open: new Set(), filter: "", page: null, limit: 120, pick: new Set() };
 // the catalogs Duplicates works on (none chosen: all)
-let SCOPE = [];
+let SCOPE = [], PLACES = [];      // the catalogs and the drives (or Macs) Duplicates works on: [] all, [NONE] none
+const NONE = "none";
+let FOLD = { cats: false, places: true };      // the lists that are open
 // Explore: what can be searched (from the app), what is asked, the photos found
 let XF = null, XQ = { filters: {}, catalogs: [], sort: "newest" }, XR = null, XERR = "", XSEQ = 0, XTIMER = null;
 let VID = null, VOPT = { place: "", find: "", settled: false, limit: 100 }, VORDER = null;
@@ -64,13 +66,13 @@ let BAND = true, MODE = "flow", SEQ = { name: "", presets: [], replace: true }, 
 const FLOWS = () => PRESETS.filter(p => !p.presets), SEQS = () => PRESETS.filter(p => p.presets);
 let DRAFT = { action: "prefer_resolution", field: "taken", op: "earliest", value: "", negate: false };
 let EDIT = null;   // the rule being changed in the editor (its index), or null: the editor adds a new one
-function saveFlow() { post("draft", { ...FLOW, signals: [...FILT], video: ONLY_VIDEO, here: ONLY_HERE, drives: ACROSS, catalogs: ONLY_CATS, mode: MODE, seq: SEQ, scope: SCOPE }).catch(() => {}); }
+function saveFlow() { post("draft", { ...FLOW, signals: [...FILT], video: ONLY_VIDEO, here: ONLY_HERE, drives: ACROSS, catalogs: ONLY_CATS, mode: MODE, seq: SEQ, scope: SCOPE, places: PLACES, fold: FOLD }).catch(() => {}); }
 async function loadFlow() {
   try {
     const d = await get("draft"); if (!d) return;
     FLOW = { name: d.name || "", steps: d.steps || [], replace: d.replace !== false, finish: d.finish !== false };
     FILT = new Set(d.signals || []); ONLY_VIDEO = !!d.video; ONLY_HERE = !!d.here; ACROSS = !!d.drives; ONLY_CATS = !!d.catalogs;
-    SCOPE = d.scope || [];
+    SCOPE = d.scope || []; PLACES = d.places || []; FOLD = { ...FOLD, ...d.fold };
     MODE = d.mode === "seq" ? "seq" : "flow"; if (d.seq) SEQ = { name: d.seq.name || "", presets: d.seq.presets || [], replace: d.seq.replace !== false };
   } catch (e) { }
 }
@@ -78,7 +80,7 @@ async function loadFlow() {
 async function load() {
   try {
     [S, CATS, JOB] = await Promise.all([get("state"), get("catalogs"), get("job")]);
-    SCOPE = SCOPE.filter(id => CATS.some(c => c.id === id));
+    SCOPE = SCOPE.filter(id => id === NONE || CATS.some(c => c.id === id));
     if (route() === "review") {
       [GROUPS, PRESETS] = await Promise.all([get("groups"), get("presets")]);
       if (ACTIVE != null) DETAIL = GROUPS.some(g => g.id === ACTIVE) ? await get("group/" + ACTIVE) : null;     // a check may have split it
@@ -86,9 +88,9 @@ async function load() {
     if (route() === "clean") PENDING = null;
     if (route() === "catalogs") { FOUND = await get("found"); SH = await post("shared/view"); COVER = null; }
     if (route() === "catalog") await loadCatalog();
-    if (route() === "explore") { XF = XF || await get("explore"); XQ.catalogs = XQ.catalogs.filter(id => CATS.some(c => c.id === id)); XV = {}; await Promise.all([explore(false, true), xSuggest()]); }
-    if (route() === "videos") VID = await post("videos", { ...VOPT, catalogs: SCOPE });
-    if (route() === "find") READY = await post("readiness", { catalogs: SCOPE });
+    if (route() === "explore") { XF = XF || await get("explore"); XQ.catalogs = XQ.catalogs.filter(id => id === NONE || CATS.some(c => c.id === id)); XV = {}; await Promise.all([explore(false, true), xSuggest()]); }
+    if (route() === "videos") { const was = J(chosen()), r = await post("videos", { ...VOPT, catalogs: chosen() }); if (was === J(chosen()) || !VID) VID = r; }
+    if (route() === "find") { const sc = SCOPE, r = await post("readiness", { catalogs: sc }); if (sc === SCOPE || !READY) READY = r; }
     ERR = "";
   } catch (e) { ERR = e.message; }
   render();
@@ -163,7 +165,7 @@ function render() {
   const r = route();
   document.body.classList.toggle("review", r === "review");
   const page = !S ? "" : r === "find" ? findPage() : r === "review" ? reviewPage() : r === "videos" ? videosPage() : r === "clean" ? cleanPage() : r === "help" ? helpPage() : r === "catalog" ? catalogPage() : r === "explore" ? explorePage() : catalogsPage();
-  const body = S && DUP.includes(r) ? stepsBar(r) + (r === "find" || (r === "videos" && routeId() !== "review") ? scopeBar() : "") + page : page;
+  const body = S && DUP.includes(r) ? stepsBar(r) + (r === "find" || (r === "videos" && routeId() !== "review") ? scopeBar() + (r === "videos" ? driveBar() : "") : "") + page : page;
   // drawing the page again (a task ended, a Sync) does not interrupt typing
   const el = document.activeElement, typing = $("app").contains(el) && el.id && el.matches("input[type=text], input[type=search]") ? [el.id, el.selectionStart, el.selectionEnd] : null;
   $("app").innerHTML = header() + body;
@@ -176,13 +178,37 @@ function render() {
 
 const J = x => esc(JSON.stringify(x)), OFF = () => S.busy ? "disabled" : "";
 
+// Lists to choose from, with an "All" row: [] is all, so that what is added later counts too; [NONE] is none.
+let STIMER = null;
+const chosen = () => [...SCOPE, ...PLACES.map(p => "place:" + p)];       // what a request takes: catalogs and drives
+const ticked = (l, id) => !l.length || l.includes(id);
+function tick(l, id, all) {
+  if (id == null) return l.length ? [] : [NONE];
+  const now = l.length ? l.filter(x => x !== NONE) : [...all], n = now.includes(id) ? now.filter(x => x !== id) : [...now, id];
+  return !n.length ? [NONE] : all.every(x => n.includes(x)) ? [] : n;
+}
+const chosenText = (names, of, what) => names.length === of ? `all ${plural(of, what)}` : !names.length ? `<span class="warnt">none chosen</span>` : `${num(names.length)} of ${plural(of, what)} · ${esc(names.join(", "))}`;
+const fold = (k, title, html) => `<details class="pick" ${FOLD[k] ? "open" : ""} ontoggle="if (FOLD.${k} !== this.open) { FOLD.${k} = this.open; saveFlow(); }"><summary>${title}</summary>${html}</details>`;
+
+const placeName = p => p.replace(/^(drive|this) /, m => m[0].toUpperCase() + m.slice(1));
+// The drives (or Macs) of the videos. For photos the same choice is in the table of details and fingerprints (prepCard).
+function driveBar() {
+  const all = VID?.drives || [], on = all.filter(d => ticked(PLACES, d.place));
+  if (all.length < 2) return "";
+  const row = (id, name, checked, part, n) => `<tr><td><label class="ck"><input type="checkbox" ${checked ? "checked" : ""} data-part="${part ? 1 : 0}" onchange="actions.place(${id})"> ${name}</label></td><td class="r num">${n}</td></tr>`;
+  return fold("places", `<b>Where</b>: ${chosenText(on.map(d => d.place), all.length, "drive")}`, `<div class="tw" style="margin-top:8px"><table><tr><th>Search on</th><th class="r">Videos</th></tr>
+    ${row("null", "<b>All</b>", on.length > 0, on.length > 0 && on.length < all.length, "")}${all.map(d => row(J(d.place), esc(placeName(d.place)), ticked(PLACES, d.place), false, num(d.videos))).join("")}</table></div>`);
+}
+
 // The catalogs Duplicates (or Explore) works on: all, or those chosen.
 function scopeBar(chosen = SCOPE, action = "scope") {
   if (CATS.length < 2) return "";
-  return `<div class="btns scope"><span class="sub">Look in</span><span class="sf ${chosen.length ? "" : "on"}" onclick="actions.${action}(null)">All catalogs</span>
-    ${CATS.map(c => `<span class="sf ${chosen.includes(c.id) ? "on" : ""}" title="${esc(KIND[c.kind])}" onclick="actions.${action}(${J(c.id)})">${esc(c.name)}</span>`).join("")}</div>`;
+  const on = CATS.filter(c => ticked(chosen, c.id));
+  const row = (id, name, sub, checked, part, photos) => `<tr><td><label class="ck"><input type="checkbox" ${checked ? "checked" : ""} data-part="${part ? 1 : 0}" onchange="actions.${action}(${id})"> ${name}</label> ${sub}</td><td class="r num">${photos}</td></tr>`;
+  return fold("cats", `<b>Look in</b>: ${chosenText(on.map(c => c.name), CATS.length, "catalog")}`, `<div class="tw" style="margin-top:8px"><table>
+    ${row("null", "<b>All</b>", on.length < CATS.length ? `<span class="sub">${num(on.length)} of ${num(CATS.length)} chosen</span>` : "", on.length > 0, on.length > 0 && on.length < CATS.length, "")}
+    ${CATS.map(c => row(J(c.id), esc(c.name), `<span class="pill">${KIND[c.kind]}</span> <span class="sub">${esc(c.place || "")}</span>`, ticked(chosen, c.id), false, num(c.photos))).join("")}</table></div>`);
 }
-const toggleScope = (l, id) => { const n = id == null ? [] : l.includes(id) ? l.filter(x => x !== id) : [...l, id]; return n.length === CATS.length ? [] : n; };
 
 // A photo in a grid (Catalogs, Explore). `pick`: chosen by a click ({ on, click }); `date`, `more`: html to show instead of the date taken, and below; `tip`: shown over it.
 function photoCard(x, { pick, date, more = "", tip = "" } = {}) {
@@ -455,7 +481,7 @@ function videosPage() {
     return `<div class="card vset"><div class="vpic">${pic ? `<img loading="lazy" src="photo://preview/${encodeURIComponent(pic.id)}" onerror="this.remove()">` : `<span class="sub">not connected</span>`}<div class="num">${bytes(s.size)}</div></div>
       <div style="flex:1;min-width:0">${s.copies.map(copy).join("")}</div></div>`; }).join("");
   const head = `<div style="display:flex;gap:12px;flex-wrap:wrap;margin:14px 0">
-      ${tile(num(v.total), "sets of the same size", `among ${num(v.videos)} videos in ${SCOPE.length ? "the catalogs chosen" : "your catalogs"}`)}
+      ${tile(num(v.total), "sets of the same size", `among ${num(v.videos)} videos in ${chosen().length ? "the catalogs and drives chosen" : "your catalogs"}`)}
       ${tile(bytes(v.extra), "in extra copies", "still to decide")}
       ${tile(num(v.discards), "discarded", v.discards ? `${bytes(v.discard_bytes)} · <a href="#/clean/videos">Clean →</a>` : "nothing yet")}</div>
     ${routeId() === "review" ? "" : `<p class="sub">Videos of exactly the same size are almost always the same video, whatever their names. No drive is needed to decide. Before a video is moved, Clean compares it with the copy that stays:
@@ -482,20 +508,25 @@ let FIND = { signals: ["phash"], logic: "OR", keep: true }, READY = null;
 const NEEDS = { phash: "prints", fuzzy: "prints", blank: "prints", date: "details", dims: "details", name: "details" };
 // Details and fingerprints: how many photos have them, in all and by drive or Mac, and the buttons to read or make the
 // missing ones. In Find for the catalogs under Look in, in a catalog's page for that one (`cat`).
-function prepCard(rd, cat) {
+function prepCard(rd, cat, all) {
+  const rows = all || rd.rows || [], on = r => ticked(PLACES, r.place), n = rows.filter(on).length;
+  const box = (checked, some, click) => cat ? "" : `<input type="checkbox" ${checked ? "checked" : ""} data-part="${some ? 1 : 0}" onchange="${click}"> `;
   const cell = (x, photos, prints, place) => {
     const pct = photos ? Math.floor(100 * x.ready / photos) : 100, left = x.here + x.elsewhere, args = `${prints}, ${place == null ? "null" : J(place)}, ${cat ? J(cat) : "null"}`;
     const why = !left ? "Nothing left to do" : !x.here ? `Not reachable now: ${place == null ? "connect a drive" : place.startsWith("drive ") ? "connect the " + place : "do it on " + place}` : S.busy ? "Wait until the running task ends" : x.elsewhere ? `${num(x.elsewhere)} more are not reachable now` : "";
     return `<td><b>${pct}%</b> <span class="sub">${left ? `${num(left)} missing` : "all done"}</span></td><td class="r"><button class="small" title="${esc(why)}" ${x.here && !S.busy ? "" : "disabled"} onclick="actions.prepare(${args})">${prints ? "Add fingerprints" : "Read details"}${x.here ? ` (${num(x.here)})` : ""}</button></td>`;
   };
-  const line = (r, name, place) => `<tr><td>${name}${r.details.elsewhere + r.prints.elsewhere && !(r.details.here + r.prints.here) ? ` <span class="pill warn">not reachable now</span>` : ""}</td><td class="r num">${num(r.photos)}</td>${cell(r.details, r.photos, false, place)}${cell(r.prints, r.photos, true, place)}</tr>`;
-  const rows = rd.rows || [];
-  return `<div class="tw" style="margin-top:14px"><table><tr><th>Where</th><th class="r">Photos</th><th colspan="2">Details</th><th colspan="2">Fingerprints (pHash)</th></tr>
-      ${rows.length === 1 ? "" : line(rd, `<b>All${cat ? "" : SCOPE.length ? " in the catalogs chosen" : ""}</b>`, null)}${rows.map(r => line(r, esc(r.place.replace(/^(drive|this) /, m => m[0].toUpperCase() + m.slice(1))), r.place)).join("")}</table></div>
-    <p class="sub" style="margin:6px 0 0"><b>Details</b> (capture date, camera, dimensions): quick, also read when a folder is added or refreshed. <b>Fingerprints</b> compare pictures by their content: slow, each whole picture is read; stop any time, they go on where they stopped.${cat ? "" : " Not needed for all photos: with AND, below, only the likely copies get them."}</p>`;
+  const line = (r, name, place) => `<tr><td><label class="ck">${place == null ? box(n > 0, n > 0 && n < rows.length, "actions.place(null)") : box(on(r), false, `actions.place(${J(place)})`)}${name}</label>${r.details.elsewhere + r.prints.elsewhere && !(r.details.here + r.prints.here) ? ` <span class="pill warn">not reachable now</span>` : ""}</td><td class="r num">${num(r.photos)}</td>${cell(r.details, r.photos, false, place)}${cell(r.prints, r.photos, true, place)}</tr>`;
+  const names = rows.filter(on).map(r => r.place);
+  return fold("places", `<b>Where</b>: ${cat ? plural(rows.length, "place") + ", details and fingerprints" : chosenText(names, rows.length, "drive")}`, `<div class="tw" style="margin-top:8px"><table><tr><th>${cat ? "Where" : "Search on"}</th><th class="r">Photos</th><th colspan="2">Details</th><th colspan="2">Fingerprints (pHash)</th></tr>
+      ${rows.length === 1 ? "" : line(rd, `<b>All</b>${n < rows.length && !cat ? ` <span class="sub">${num(n)} of ${num(rows.length)} chosen</span>` : ""}`, null)}${rows.map(r => line(r, esc(placeName(r.place)), r.place)).join("")}</table></div>
+    <p class="sub" style="margin:6px 0 0"><b>Details</b> (capture date, camera, dimensions): quick, also read when a folder is added or refreshed. <b>Fingerprints</b> compare pictures by their content: slow, each whole picture is read; stop any time, they go on where they stopped.${cat ? "" : " Not needed for all photos: with AND, below, only the likely copies get them."}</p>`);
 }
+const add = (a, b) => ({ ready: a.ready + b.ready, here: a.here + b.here, elsewhere: a.elsewhere + b.elsewhere });
 function findPage() {
-  const none = { ready: 0, here: 0, elsewhere: 0 }, st = S.stats, rd = READY || { photos: 0, details: none, prints: none };
+  const none = { ready: 0, here: 0, elsewhere: 0 }, st = S.stats, every = READY?.rows || [];
+  // what the ticked drives have
+  const rd = every.filter(r => ticked(PLACES, r.place)).reduce((a, r) => ({ photos: a.photos + r.photos, details: add(a.details, r.details), prints: add(a.prints, r.prints) }), { photos: 0, details: none, prints: none });
   const prints = FIND.signals.some(k => NEEDS[k] === "prints"), quick = FIND.signals.filter(k => NEEDS[k] !== "prints");
   // all must match: the quick signals choose the photos, only those are fingerprinted
   const some = prints && FIND.logic === "AND" && quick.length > 0, all = prints && !some;
@@ -503,7 +534,7 @@ function findPage() {
   const needPrep = needDetails || prints && rd.prints.here > 0;
   const label = !needPrep ? "Find duplicates" : some ? "Find, fingerprinting only the candidates"
     : all && rd.prints.here ? `Make ${num(rd.prints.here)} fingerprints and find` : `Read ${num(rd.details.here)} details and find`;
-  const prep = prepCard(rd, null);
+  const prep = prepCard(rd, null, every);
   return `${prep}<div class="cols" style="margin-top:14px"><div class="card">
       <div class="lbl">Photos are grouped when they share</div>
       ${SIGNALS.map(k => `<div><label class="ck"><input type="checkbox" ${FIND.signals.includes(k) ? "checked" : ""} onchange="FIND.signals = this.checked ? [...FIND.signals, '${k}'] : FIND.signals.filter(x => x !== '${k}'); render()"> <b>${SIG[k]}</b></label><span class="sub">${SIG_HELP[k]}${NEEDS[k] && rd[NEEDS[k]].ready < rd.photos ? ` · needs ${NEEDS[k] === "prints" ? "fingerprints" : "details"}` : ""}</span></div>`).join("")}
@@ -512,7 +543,7 @@ function findPage() {
       <label class="ck"><input type="radio" name="lg" ${FIND.logic === "AND" ? "checked" : ""} onchange="FIND.logic='AND'; render()"> all of them (AND)</label>
       <p class="sub" style="margin:6px 0 0">${some ? `Photos are first compared by ${quick.map(k => SIG[k]).join(" and ")}; only those that match are fingerprinted.` : prints && quick.length ? "With OR every photo needs its fingerprint. To fingerprint only the likely copies, choose AND, or leave pHash out and check the groups in Review." : !prints ? "In Review, Check with pHash compares the pictures of the groups found." : ""}</p>
       <div style="margin-top:12px"><label class="ck"><input type="checkbox" ${FIND.keep ? "checked" : ""} onchange="FIND.keep=this.checked"> Keep the groups already decided (one photo kept) as they are</label></div>
-      <div class="btns"><button class="primary" ${S.busy ? "disabled" : ""} onclick="actions.find(${needPrep})">${label}</button>
+      <div class="btns"><button class="primary" ${S.busy || !rd.photos ? "disabled" : ""} title="${rd.photos ? "" : "No photos in the catalogs and drives chosen"}" onclick="actions.find(${needPrep})">${label}</button>
         ${needPrep ? `<button ${S.busy ? "disabled" : ""} onclick="actions.find(false)" title="With the details and fingerprints there are now">Find now</button>` : ""}</div>
     </div><div class="card"><div class="lbl">So far</div><dl>
       ${S.search ? `<dt>Last search</dt><dd>${when(S.search.at)}, in ${S.search.catalogs.length ? S.search.catalogs.map(esc).join(", ") : "all catalogs"}</dd>` : ""}
@@ -854,7 +885,7 @@ function helpPage() {
     Its folders are in PhotoCatalog only once a catalog has them.</p>
     <p><b>Videos.</b> In Duplicates choose Videos, then the same steps: Find shows how many have exactly the same size, Review lists them, the biggest first. Clean compares their content before it moves one. Videos in Final Cut libraries are only shown.</p>
     <p><b>Duplicates.</b> In all the catalogs, or those you choose. <b>1. Find</b> groups photos by the signals you choose. Some need the photos' <b>details</b> (quick, read when a folder is added), some their <b>fingerprints</b> (slow: the whole picture is read; stop and continue any time). <b>Read details</b> and <b>Add fingerprints</b> are there by drive, and in the page of each catalog.
-    To fingerprint only the likely copies, choose quick signals and pHash with “all of them (AND)”, or find by quick signals and then <b>Check with pHash</b> in Review. <b>2. Review</b> shows each group side by side (differences in red): keep or discard,
+    To fingerprint only the likely copies, choose quick signals and pHash with “all of them (AND)”, or find by quick signals and then <b>Check with pHash</b> in Review. <b>Look in</b> and <b>Where</b> choose the catalogs and the drives searched: both count. <b>2. Review</b> shows each group side by side (differences in red): keep or discard,
     one by one, or with a flow: rules applied in order, saved as presets. <b>3. Clean</b> does something with the discards, never deleting them.</p>
     <p><b>Several Macs.</b> The catalog is a branch of your private data repository (folder ${esc(S?.data_folder)}); <b>Sync</b> commits, pulls and pushes.
     Every Mac has a name you choose (<b>PhotoCatalog → This Mac's Name…</b>; kept in <code>/Users/Shared/.machine-name</code>, shared with your other apps, never synced).
@@ -880,7 +911,11 @@ window.actions = {
     if (!d.value) return null;
     try { ERR = ""; return (await post("catalog/new", { name: d.input })).id; } catch (e) { ERR = e.message; render(); return null; }
   },
-  scope: id => { SCOPE = toggleScope(SCOPE, id); VORDER = null; saveFlow(); load(); },
+  scope: id => { SCOPE = tick(SCOPE, id, CATS.map(c => c.id)); VORDER = null; saveFlow(); render(); clearTimeout(STIMER); STIMER = setTimeout(load, 400); },     // several ticks, one count
+  place: p => {
+    const vid = route() === "videos"; PLACES = tick(PLACES, p, ((vid ? VID?.drives : READY?.rows) || []).map(r => r.place)); saveFlow(); render();
+    if (vid) { VORDER = null; clearTimeout(STIMER); STIMER = setTimeout(load, 400); }
+  },
   duplicatesIn: id => { SCOPE = CATS.length > 1 ? [id] : []; VORDER = null; saveFlow(); location.hash = "#/find"; },
   // Explore: only the photos are drawn again while typing. Another search chooses none.
   xRun: async more => { await explore(more); if ($("xres")) { $("xres").innerHTML = exploreResults(); $("xbar").innerHTML = xBar(); } },
@@ -896,7 +931,7 @@ window.actions = {
     actions.xSoon();
   },
   xSort: s => { XQ.sort = s; actions.xRun(); },
-  xScope: id => { XQ.catalogs = toggleScope(XQ.catalogs, id); render(); actions.xSoon(); },
+  xScope: id => { XQ.catalogs = tick(XQ.catalogs, id, CATS.map(c => c.id)); render(); actions.xSoon(); },
   xMore: () => actions.xRun(true),
   xClear: () => { XQ.filters = {}; XQ.catalogs = []; render(); actions.xSoon(); },
   // choosing photos: only the cards that change are touched, so the previews stay
@@ -1018,17 +1053,17 @@ window.actions = {
   readFound: (paths, kind) => act(() => post("found", { paths: paths || FOUND.filter(f => f.kind === kind && f.here && !f.source && !f.backup).map(f => f.path) })),
   video: async (id, action) => { ERR = ""; try { await post("videos/decide", { id, action: action || null }); } catch (e) { ERR = e.message; }
     // the set stays on the page while it is decided
-    const y = window.scrollY, r = await post("videos", { ...VOPT, catalogs: SCOPE, settled: true, find: "", place: "", limit: 1 }).catch(() => null);
+    const y = window.scrollY, r = await post("videos", { ...VOPT, catalogs: chosen(), settled: true, find: "", place: "", limit: 1 }).catch(() => null);
     for (const s of VID.sets) for (const c of s.copies) if (c.id === id && !ERR) c.decision = action || null;
     if (r) Object.assign(VID, { extra: r.extra, discards: r.discards, discard_bytes: r.discard_bytes });
     render(); window.scrollTo(0, ERR ? 0 : y); },
   movePlace: (from, to) => { if (from == null || from === to) return; const [p] = VORDER.splice(from, 1); VORDER.splice(to, 0, p); DRAG = null; render(); },
-  keepFirst: () => act(() => post("videos/keep-first", { order: VORDER, catalogs: SCOPE }), r => `${num(r.discarded)} videos discarded (${bytes(r.bytes)}), ${num(r.kept)} kept. Nothing is moved until you Clean.`),
-  clearVideos: () => act(() => post("videos/clear", { catalogs: SCOPE }), r => `${num(r.cleared)} decisions undone.`),
+  keepFirst: () => act(() => post("videos/keep-first", { order: VORDER, catalogs: chosen() }), r => `${num(r.discarded)} videos discarded (${bytes(r.bytes)}), ${num(r.kept)} kept. Nothing is moved until you Clean.`),
+  clearVideos: () => act(() => post("videos/clear", { catalogs: chosen() }), r => `${num(r.cleared)} decisions undone.`),
   addPath: path => act(() => post("add", { kind: "folder", path }), r => `Added ${r.name}: its photos are listed.`),
   rename: (id, name, local) => { const n = prompt("Name of the catalog", name); if (n) act(() => local ? post("catalog/rename", { id, name: n }) : post("rename-source", { source: id, name: n })); },
-  find: prepare => act(() => post("find", { signals: FIND.signals, logic: FIND.logic, keep_resolved: FIND.keep, prepare: !!prepare, catalogs: SCOPE })),
-  prepare: (fingerprints, place, cat) => act(() => post("prepare", { catalogs: cat ? [cat] : SCOPE, fingerprints, ...(place == null ? {} : { places: [place] }) })),
+  find: prepare => act(() => post("find", { signals: FIND.signals, logic: FIND.logic, keep_resolved: FIND.keep, prepare: !!prepare, catalogs: chosen() })),
+  prepare: (fingerprints, place, cat) => act(() => post("prepare", { catalogs: cat ? [cat] : SCOPE, fingerprints, ...(place != null ? { places: [place] } : !cat && PLACES.length ? { places: PLACES } : {}) })),
   noFilters: () => { FILT = new Set(); ONLY_VIDEO = ONLY_HERE = ACROSS = ONLY_CATS = false; saveFlow(); render(); },
   check: ids => act(() => post("check", { groups: ids })),
   open: async id => {

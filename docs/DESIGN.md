@@ -138,7 +138,8 @@ or PhotoKit; no picture is opened, so Lightroom matching and the catalog overvie
   has no `tried`: those that failed are tried once more.
 
 `API.readiness` counts both, in all and by drive or Mac (`rows`, named by `Place.label`); `/api/prepare` takes `catalogs` and
-`places`. The same table (`prepCard`) is in Find and in each catalog's page.
+`places`. The same table (`prepCard`) is in Find and in each catalog's page. In Find its rows are ticked to search only some
+drives (videos: `driveBar`, the same choice; not in Explore): they go with the catalogs as `place:<name>` (`Catalog.inScope`: in one of the catalogs and on one of the places), also in `searches.jsonl`.
 
 Find (`API.prepareFor`, when asked to prepare) does only what its signals need (`printSignals`, `detailSignals`). With AND and
 at least one quick signal, the quick ones choose the photos (`Duplicates.candidates`) and only those are fingerprinted.

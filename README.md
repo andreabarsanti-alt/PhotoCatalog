@@ -56,7 +56,8 @@ Choose some of the photos found, or all, and:
 
 ### Duplicates
 
-Choose **Photos** or **Videos**, then Find, Review, Clean & export. In all the catalogs, or those chosen under **Look in**.
+Choose **Photos** or **Videos**, then Find, Review, Clean & export. In all the catalogs, or those chosen under **Look in**,
+and on all the drives, or those ticked under **Where**.
 Photos in no catalog take no part.
 
 - **1 Find** groups photos by any of nine signals. Some need the photos' details (capture date, dimensions: quick, read

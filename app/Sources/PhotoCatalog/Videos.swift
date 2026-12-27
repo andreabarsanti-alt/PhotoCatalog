@@ -15,12 +15,12 @@ enum Videos {
         var manageable: Bool { !ids.isEmpty }
         var finalcut: Bool { kind == "finalcut" } }
 
-    /// Every set: size → its files (two or more, one at least outside Final Cut). `scope`: the catalogs to look in (none: all).
+    /// Every set: size → its files (two or more, one at least outside Final Cut). `scope`: the catalogs and drives to look in (none: all).
     static func sets(_ cat: Catalog, _ scope: [String]? = nil) -> [Int64: [Copy]] {
         cat.lock.lock(); defer { cat.lock.unlock() }
         var by: [Int64: [Copy]] = [:]
         let twins = cat.twins
-        let inScope = cat.inScope(scope)
+        let inScope = cat.inScope(scope), on = cat.sourcesOn(scope)
         for (sid, m) in cat.photos {
             guard let s = cat.sources[sid], s.kind == .folder || s.kind == .library else { continue }
             for (k, p) in m where p.video == true {
@@ -34,7 +34,7 @@ enum Videos {
             }
         }
         for (sid, f) in cat.shared {
-            guard let s = cat.sources[sid], cat.inUse(s) else { continue }
+            guard let s = cat.sources[sid], cat.inUse(s), on?.contains(sid) != false else { continue }
             let ex = Exclusions(s)
             for l in f.found where l.kind == .finalcut && !l.videos.isEmpty && !ex.hasFiles(in: (l.path as NSString).deletingLastPathComponent) {
                 for v in l.videos where v.size > 0 {
@@ -209,7 +209,9 @@ extension API {
     struct CopyView: Encodable { var id: String?; var name: String; var path: String; var place: String; var placeName: String; var kind: String; var here: Bool; var decision: String?; var done: String? }
     struct SetView: Encodable { var size: Int64; var copies: [CopyView] }
     struct PlaceView: Encodable { var place: String; var name: String; var kind: String; var videos: Int; var `where`: String }
-    struct VideosView: Encodable { var videos: Int; var sets: [SetView]; var total: Int; var matching: Int; var extra: Int64; var discards: Int; var discardBytes: Int64; var places: [PlaceView] }
+    struct VideosView: Encodable { var videos: Int; var sets: [SetView]; var total: Int; var matching: Int; var extra: Int64; var discards: Int; var discardBytes: Int64; var places: [PlaceView]
+        var drives: [Drive] }         // the drives and Macs with videos of the catalogs chosen, ticked or not
+    struct Drive: Encodable { var place: String; var videos: Int }
 
     func videosView(_ body: [String: Any]) -> VideosView {
         cat.lock.lock(); defer { cat.lock.unlock() }
@@ -246,13 +248,16 @@ extension API {
                 return CopyView(id: c.ids.first, name: c.name, path: c.path, place: c.place, placeName: names[c.place] ?? "", kind: c.kind, here: c.here, decision: d?.action, done: d?.done)
             })
         }
-        let videos = cat.all().filter { $0.2.video == true && inScope($0.0) }.count
+        let inCatalogs = cat.inScope(scope?.filter { !$0.hasPrefix(Catalog.placeMark) })
+        var videos = 0, drives: [String: Int] = [:]
+        for (id, s, p) in cat.all() where p.video == true && inCatalogs(id) { drives[Place.label(s, nil), default: 0] += 1; if inScope(id) { videos += 1 } }
         // the order chosen before, then drives, Macs, libraries
         let saved = UserDefaults.standard.stringArray(forKey: "videoPlaces") ?? [], rank = Dictionary(saved.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
         let order = places.values.filter { $0.kind != "finalcut" }.sorted {
             (rank[$0.place] ?? .max, ["library": 0, "folder": 1][$0.kind] ?? 2, $0.where, $0.name) < (rank[$1.place] ?? .max, ["library": 0, "folder": 1][$1.kind] ?? 2, $1.where, $1.name) }
         return VideosView(videos: videos, sets: Array(shown), total: sets.count, matching: open.count, extra: extra, discards: discards, discardBytes: discardBytes,
-                          places: order + places.values.filter { $0.kind == "finalcut" }.sorted { $0.name < $1.name })
+                          places: order + places.values.filter { $0.kind == "finalcut" }.sorted { $0.name < $1.name },
+                          drives: drives.keys.sorted().map { Drive(place: $0, videos: drives[$0]!) })
     }
 
     func videosRequest(_ what: String, _ body: [String: Any]) throws -> String {
