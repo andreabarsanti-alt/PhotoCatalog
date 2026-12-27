@@ -139,7 +139,8 @@ or PhotoKit; no picture is opened, so Lightroom matching and the catalog overvie
 
 Find (`API.prepareFor`, when asked to prepare) does only what its signals need (`printSignals`, `detailSignals`). With AND and
 at least one quick signal, the quick ones choose the photos (`Duplicates.candidates`) and only those are fingerprinted.
-A file changed since it was listed is listed again (details and fingerprints again). Size, type and file name signals
+The result says how many photos were not compared, for lack of details or fingerprint, and on which drive or Mac they are
+(`API.notCompared`). A file changed since it was listed is listed again (details and fingerprints again). Size, type and file name signals
 work on listed photos.
 
 **Check with pHash** (Review, `/api/check`, `groups`): fingerprints only the photos of these groups, then
@@ -222,7 +223,8 @@ groups" leaves groups with exactly one kept photo as they are.
 
 ## Videos
 
-Not in Find: videos of exactly the same size are a set (`Videos.sets`), whatever their names; empty files are ignored, one
+Their own steps (`#/videos`, `#/videos/review`, `#/clean/videos`); Clean and Export take `videos` (`Actions.wanted`): photos and videos apart.
+Listed by size, the biggest first. Videos of exactly the same size are a set (`Videos.sets`), whatever their names; empty files are ignored, one
 file in several sources counts once. Only videos in a catalog (or the chosen ones), and those of Final Cut libraries. It needs only the lists. One copy outside Final Cut always stays. **Keep the first**
 decides by an order of places (`by: rule`), never over a decision by hand. Before Clean moves a discarded video,
 `Videos.Checker` compares it byte by byte with a copy that stays, or its SHA-256 with Backup Manager's when that copy is not

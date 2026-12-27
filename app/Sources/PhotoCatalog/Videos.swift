@@ -239,7 +239,7 @@ extension API {
             if !find.isEmpty, !set.contains(where: { $0.path.lowercased().contains(find) || $0.name.lowercased().contains(find) }) { continue }
             open.append((save, size, set))
         }
-        open.sort { ($0.0, $0.1) > ($1.0, $1.1) }
+        open.sort { ($0.1, $0.0) > ($1.1, $1.0) }        // the biggest videos first
         let shown = open.prefix(limit).map { _, size, set in
             SetView(size: size, copies: set.map { c in
                 let d = Videos.decision(cat, c)

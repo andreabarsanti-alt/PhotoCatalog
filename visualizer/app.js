@@ -117,11 +117,13 @@ async function act(fn, ok) {
 
 // ---------- frame ----------
 
-// Duplicates: one job in three steps.
+// Duplicates: photos or videos first, then the same three steps.
+const videoRoute = () => route() === "videos" || (route() === "clean" && routeId() === "videos");
 function stepsBar(r) {
-  const st = (k, n, t) => `<a href="#/${k}" class="${r === k ? "on" : ""}"><b>${n}</b> ${t}</a>`;
-  return `<nav class="steps"><span class="sub">Photos</span>${st("find", 1, "Find")}<span>›</span>${st("review", 2, "Review")}
-    <span class="sub" style="margin-left:18px">Videos</span>${st("videos", "", "Same size")}<span style="margin-left:18px">›</span>${st("clean", "", "Clean & export")}</nav>`;
+  const vid = videoRoute(), step = r === "clean" ? "clean" : r === "review" || routeId() === "review" ? "review" : "find";
+  const to = (v, s) => s === "clean" ? `#/clean/${v ? "videos" : "photos"}` : v ? (s === "review" ? "#/videos/review" : "#/videos") : `#/${s}`;
+  const st = (s, n, t) => `<a href="${to(vid, s)}" class="${step === s ? "on" : ""}"><b>${n}</b> ${t}</a>`, kind = (v, t) => `<a href="${to(v, step)}" class="${vid === v ? "on" : ""}">${t}</a>`;
+  return `<nav class="steps">${kind(false, "Photos")}${kind(true, "Videos")}<span style="margin:0 10px">|</span>${st("find", 1, "Find")}<span>›</span>${st("review", 2, "Review")}<span>›</span>${st("clean", 3, "Clean & export")}</nav>`;
 }
 
 function header() {
@@ -161,7 +163,7 @@ function render() {
   const r = route();
   document.body.classList.toggle("review", r === "review");
   const page = !S ? "" : r === "find" ? findPage() : r === "review" ? reviewPage() : r === "videos" ? videosPage() : r === "clean" ? cleanPage() : r === "help" ? helpPage() : r === "catalog" ? catalogPage() : r === "explore" ? explorePage() : catalogsPage();
-  const body = S && DUP.includes(r) ? stepsBar(r) + (r === "find" || r === "videos" ? scopeBar() : "") + page : page;
+  const body = S && DUP.includes(r) ? stepsBar(r) + (r === "find" || (r === "videos" && routeId() !== "review") ? scopeBar() : "") + page : page;
   // drawing the page again (a task ended, a Sync) does not interrupt typing
   const el = document.activeElement, typing = $("app").contains(el) && el.id && el.matches("input[type=text], input[type=search]") ? [el.id, el.selectionStart, el.selectionEnd] : null;
   $("app").innerHTML = header() + body;
@@ -447,13 +449,15 @@ function videosPage() {
   const sets = v.sets.map(s => { const pic = s.copies.find(c => c.here && c.id);
     return `<div class="card vset"><div class="vpic">${pic ? `<img loading="lazy" src="photo://preview/${encodeURIComponent(pic.id)}" onerror="this.remove()">` : `<span class="sub">not connected</span>`}<div class="num">${bytes(s.size)}</div></div>
       <div style="flex:1;min-width:0">${s.copies.map(copy).join("")}</div></div>`; }).join("");
-  return `<div style="display:flex;gap:12px;flex-wrap:wrap;margin:14px 0">
+  const head = `<div style="display:flex;gap:12px;flex-wrap:wrap;margin:14px 0">
       ${tile(num(v.total), "sets of the same size", `among ${num(v.videos)} videos in ${SCOPE.length ? "the catalogs chosen" : "your catalogs"}`)}
       ${tile(bytes(v.extra), "in extra copies", "still to decide")}
-      ${tile(num(v.discards), "discarded", v.discards ? `${bytes(v.discard_bytes)} · <a href="#/clean">Clean →</a>` : "nothing yet")}</div>
-    <p class="sub">Videos of exactly the same size are almost always the same video, whatever their names. No drive is needed to decide. Before a video is moved, Clean compares it with the copy that stays:
+      ${tile(num(v.discards), "discarded", v.discards ? `${bytes(v.discard_bytes)} · <a href="#/clean/videos">Clean →</a>` : "nothing yet")}</div>
+    ${routeId() === "review" ? "" : `<p class="sub">Videos of exactly the same size are almost always the same video, whatever their names. No drive is needed to decide. Before a video is moved, Clean compares it with the copy that stays:
     if they differ, or can't be compared then, it stays where it is.</p>
-    <div class="card" style="margin:12px 0"><details ${v.discards ? "" : "open"}><summary style="font-size:14px;color:var(--ink)"><b>Decide all at once</b>: which copy stays?</summary>
+    <div class="btns"><button class="primary" ${v.total ? "" : "disabled"} onclick="location.hash='#/videos/review'">Review ${num(v.total)} sets →</button></div>`}`;
+  if (routeId() !== "review") return head;
+  return `${head}<div class="card" style="margin:12px 0"><details ${v.discards ? "" : "open"}><summary style="font-size:14px;color:var(--ink)"><b>Decide all at once</b>: which copy stays?</summary>
       <p class="sub">Of each set, the copy in the first of these places stays and the others are discarded. Change the order with the arrows or by dragging. What you decided by hand is not changed.</p>
       <div class="tw">${orderHtml}</div>
       <div class="btns"><button class="primary" ${S.busy || !v.total ? "disabled" : ""} onclick="actions.keepFirst()">Keep the first, discard the others</button>
@@ -461,7 +465,7 @@ function videosPage() {
     <div class="btns" style="margin:14px 0"><input type="search" id="vfind" placeholder="Name or folder" value="${esc(VOPT.find)}" onchange="VOPT.find=this.value; VOPT.limit=100; load()" style="max-width:240px">
       <select style="width:auto" onchange="VOPT.place=this.value; VOPT.limit=100; load()"><option value="">In any place</option>${v.places.map(p => `<option value="${esc(p.place)}" ${VOPT.place === p.place ? "selected" : ""}>${esc(p.name)} (${esc(p.where)})</option>`).join("")}</select>
       <label class="ck"><input type="checkbox" ${VOPT.settled ? "checked" : ""} onchange="VOPT.settled=this.checked; load()"> Also decided sets</label>
-      <span class="sub">${num(v.matching)} sets, the largest first</span></div>
+      <span class="sub">${num(v.matching)} sets, the biggest videos first</span></div>
     ${sets || `<div class="empty">${v.total ? "Every set is decided." : "No videos of the same size."}</div>`}
     ${v.matching > v.sets.length ? `<div class="btns"><button onclick="VOPT.limit+=200; load()">Show more</button></div>` : ""}`;
 }
@@ -480,13 +484,13 @@ function findPage() {
   const needPrep = needDetails || prints && rd.prints.here > 0;
   const label = !needPrep ? "Find duplicates" : some ? "Find, fingerprinting only the candidates"
     : all && rd.prints.here ? `Make ${num(rd.prints.here)} fingerprints and find` : `Read ${num(rd.details.here)} details and find`;
-  const row = (x, title, what, text, click) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:8px">
-      <div><div class="lbl">${title}</div><b>${rd.photos ? Math.floor(100 * x.ready / rd.photos) : 100}%</b> of ${num(rd.photos)} photos${x.elsewhere ? ` · <span class="sub">${num(x.elsewhere)} on another Mac or a drive not connected</span>` : ""}
+  const row = (key, title, what, text, click) => { const x = rd[key]; return `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:8px">
+      <div><div class="lbl">${title}</div><b>${rd.photos ? Math.floor(100 * x.ready / rd.photos) : 100}%</b> of ${num(rd.photos)} photos${x.elsewhere ? ` · <span class="sub">${num(x.elsewhere)} not reachable now: ${esc((rd.places?.[key] || []).join(", "))}</span>` : ""}
         <div class="sub">${text}</div></div>
-      ${x.here ? `<button style="flex:none" ${S.busy ? "disabled" : ""} onclick="${click}">${what} ${num(x.here)}</button>` : `<span class="pill ok" style="flex:none">ready</span>`}</div>`;
+      ${x.here ? `<button style="flex:none" ${S.busy ? "disabled" : ""} onclick="${click}">${what} ${num(x.here)}</button>` : x.elsewhere ? `<span class="pill warn" style="flex:none">not reachable now</span>` : `<span class="pill ok" style="flex:none">all done</span>`}</div>`; };
   const prep = `<div class="card" style="margin-top:14px">
-      ${row(rd.details, "Details", "Read", "Capture date, camera, dimensions. Quick: read when a folder is added or refreshed.", "actions.prepare(false)")}
-      ${row(rd.prints, "Fingerprints", "Make", "To compare pictures by their content. Slow: each whole picture is read; stop any time, it goes on where it stopped. Not needed for all photos: see below.", "actions.prepare(true)")}</div>`;
+      ${row("details", "Details", "Read", "Capture date, camera, dimensions. Quick: read when a folder is added or refreshed.", "actions.prepare(false)")}
+      ${row("prints", "Fingerprints", "Make", "To compare pictures by their content. Slow: each whole picture is read; stop any time, it goes on where it stopped. Not needed for all photos: see below.", "actions.prepare(true)")}</div>`;
   return `${prep}<div class="cols" style="margin-top:14px"><div class="card">
       <div class="lbl">Photos are grouped when they share</div>
       ${SIGNALS.map(k => `<div><label class="ck"><input type="checkbox" ${FIND.signals.includes(k) ? "checked" : ""} onchange="FIND.signals = this.checked ? [...FIND.signals, '${k}'] : FIND.signals.filter(x => x !== '${k}'); render()"> <b>${SIG[k]}</b></label><span class="sub">${SIG_HELP[k]}${NEEDS[k] && rd[NEEDS[k]].ready < rd.photos ? ` · needs ${NEEDS[k] === "prints" ? "fingerprints" : "details"}` : ""}</span></div>`).join("")}
@@ -526,6 +530,22 @@ function visible(withSettled) {
   });
 }
 
+// The groups listed if the filters were off: all of them, or only those on what the fingerprints say (`prints`), which
+// hide the very groups still to be checked.
+function withoutFilters(prints) {
+  const was = [FILT, ONLY_VIDEO, ONLY_HERE, ACROSS, ONLY_CATS];
+  FILT = new Set(prints ? [...FILT].filter(k => NEEDS[k] !== "prints") : []);
+  if (!prints) ONLY_VIDEO = ONLY_HERE = ACROSS = ONLY_CATS = false;
+  const l = visible();
+  [FILT, ONLY_VIDEO, ONLY_HERE, ACROSS, ONLY_CATS] = was;
+  return l;
+}
+function noGroups() {
+  if (!GROUPS.length) return `<div class="empty">No groups yet: <a href="#/find">find duplicates</a>.</div>`;
+  const n = withoutFilters().length, on = [...[...FILT].map(k => SIG[k]), ONLY_VIDEO && "With video", ONLY_HERE && "On this Mac", ACROSS && "Across drives", ONLY_CATS && "In 2+ catalogs"].filter(Boolean);
+  return n ? `<div class="empty">${num(n)} group${n === 1 ? "" : "s"} hidden by the filter${on.length === 1 ? "" : "s"} ${esc(on.join(", "))}.<div class="btns" style="justify-content:center"><button onclick="actions.noFilters()">Show them</button></div></div>` : `<div class="empty">No group to list.</div>`;
+}
+
 function hiddenNote(list) {
   const acc = SHOW_ACCEPTED ? 0 : GROUPS.filter(g => g.accepted).length, settled = SHOW_SETTLED ? 0 : visible(true).length - list.length;
   const parts = [settled ? `${num(settled)} settled` : "", acc ? `${num(acc)} accepted` : ""].filter(Boolean);
@@ -546,7 +566,7 @@ function reviewPage() {
   const dots = g => `<span class="dots">${SIGNALS.map(k => `<i class="${g.signals[k] ? "y" : ""} ${k === "phash" ? "ph" : k === "fuzzy" ? "fz" : ""}" title="${SIG[k]}"></i>`).join("")}</span>`;
   const chip = (on, click, label, title) => `<span class="sf ${on ? "on" : ""}" title="${esc(title)}" onclick="${click}; render()">${label}</span>`;
   return `<div class="rv-tools"><span class="sub">${num(GROUPS.length)} groups · ${num(st.keep)} kept · ${num(st.discard)} discarded (${bytes(st.discard_bytes)})${S.search?.catalogs.length ? ` · searched in ${S.search.catalogs.map(esc).join(", ")}` : ""}</span>
-      ${(ids => ids.length ? `<button ${S.busy ? "disabled" : ""} title="Makes the fingerprints of the photos of the groups listed (not of all photos) and compares their pictures. A group with different pictures is split. Decisions stay." onclick="actions.check(visible().filter(toCheck).map(g => g.id))">Check ${num(ids.length)} group${ids.length === 1 ? "" : "s"} with pHash</button>` : "")(list.filter(toCheck))}
+      ${(ids => ids.length ? `<button ${S.busy ? "disabled" : ""} title="Makes the fingerprints of the photos of the groups listed (not of all photos) and compares their pictures. A group with different pictures is split. Decisions stay." onclick="actions.check(withoutFilters(true).filter(toCheck).map(g => g.id))">Check ${num(ids.length)} group${ids.length === 1 ? "" : "s"} with pHash</button>` : "")(withoutFilters(true).filter(toCheck))}
       ${st.discard_outside ? `<span class="warnt" title="Discards of photos that are in no group (decided before the last Find duplicates). Clean & export still handles them.">· ${num(st.discard_outside)} of them in no group</span>` : ""}</div>
     ${MODE === "seq" ? seqPanel() : flowPanel()}
     <div class="rv"><div class="rv-left">
@@ -554,7 +574,7 @@ function reviewPage() {
       <div class="sub" style="padding:6px 12px;border-bottom:1px solid var(--ln)">${num(list.length)} groups listed${hiddenNote(list)}</div>
       <div class="glist" id="glist">${list.map(g => `<div class="gi ${ACTIVE === g.id ? "on" : ""}" onclick="actions.open(${g.id})">
           <div class="nm">${g.accepted ? `<span class="pill ok">accepted</span> ` : ""}${esc(g.label || "group " + g.id)}</div><div class="sub">${g.n} photos${g.discards ? `, ${g.discards} discarded` : ""}${dots(g)}</div>${checkNote(g)}</div>`).join("")
-          || `<div class="empty">${GROUPS.length ? "No group to list." : `No groups yet: <a href="#/find">find duplicates</a>.`}</div>`}</div>
+          || noGroups()}</div>
     </div><div class="rv-right" id="detail">${detailHtml()}</div></div>`;
 }
 
@@ -788,7 +808,8 @@ function coverage() {
 
 let PENDING = null;
 function cleanPage() {
-  if (!PENDING) { get("pending").then(p => { PENDING = p; render(); }); return `<p class="sub">Loading…</p>`; }
+  const vid = videoRoute(), what = vid ? "videos" : "photos";
+  if (!PENDING) { get("pending/" + what).then(p => { if (route() === "clean" && vid === videoRoute()) { PENDING = p; render(); } }); return `<p class="sub">Loading…</p>`; }
   const rows = PENDING.map(p => {
     const what = p.kind === "folder" ? "Move them out of the folder…" : p.kind === "photos" || p.kind === "library" ? "Add them to an album in Photos…" : "Mark them in Lightroom…";
     return `<tr><td><b>${esc(p.name)}</b> <span class="sub">${KIND[p.kind]} · ${esc(p.place)}</span></td>
@@ -797,13 +818,13 @@ function cleanPage() {
       <td class="r num">${p.done ? num(p.done) : "–"}${p.shared ? `<div class="sub warnt" title="Another source (a Lightroom catalog, a folder around it) keeps the same file: it stays where it is. Discard it there too, or keep it here.">${num(p.shared)} left in place</div>` : ""}</td>
       <td class="r">${p.here ? `<button ${S.busy ? "disabled" : ""} onclick="actions.clean('${p.source}', '${p.kind}')">${what}</button>` : ""}</td></tr>`;
   }).join("");
-  return `<h2>Discarded photos and videos</h2>
+  return `<h2>Discarded ${what}</h2>
     <div class="tw">${PENDING.length ? `<table><tr><th>Source</th><th class="r">Here, to do</th><th class="r">Elsewhere</th><th class="r">Missing</th><th class="r">Done</th><th></th></tr>${rows}</table>`
       : `<div class="empty">Nothing discarded yet.</div>`}</div>
     <p class="sub"><b>Here</b>: on this Mac or a connected drive. <b>Elsewhere</b>: on another Mac (do it there after Sync) or on a drive that is not connected.
     <b>Missing</b>: should be here but the file is gone; refreshing the folder tidies the catalog.
-    Nothing is deleted: folder photos are moved to a folder you choose (by date), Photos and Lightroom photos are put in an album, collection or keyword for you to delete there.</p>
-    <h2>Export</h2><div class="card">Copy the photos into one folder, arranged by date (YYYY/MM/DD). Only photos this Mac can reach are copied; Photos library originals are downloaded from iCloud when needed.
+    Nothing is deleted: ${vid ? "each video is compared with the copy that stays, then " : ""}files in folders are moved to a folder you choose (by date), those of Photos and Lightroom are put in an album, collection or keyword for you to delete there.</p>
+    <h2>Export</h2><div class="card">Copy the ${what} into one folder, arranged by date (YYYY/MM/DD). Only those this Mac can reach are copied; Photos library originals are downloaded from iCloud when needed.
       <div class="btns"><button onclick="actions.exportPhotos(false)">Export all not discarded…</button><button onclick="actions.exportPhotos(true)">Export only kept…</button></div></div>`;
 }
 
@@ -818,7 +839,7 @@ function helpPage() {
     Click photos to choose them, then give them <b>tags</b> (PhotoCatalog's own), a <b>Lightroom</b> keyword or collection, put them in a <b>Photos</b> album or a local catalog, or copy them to a folder. Details of files are read when a folder is added; those of Lightroom and Photos at once.</p>
     <p><b>Backup Manager keeps the files.</b> Its drives and Mac folders are where a local catalog's folders are chosen, connected or not, and where the files of the catalogs are looked up. What PhotoCatalog moves is reported to it. After moving files in Finder, scan there, or Refresh a catalog here.
     Its folders are in PhotoCatalog only once a catalog has them.</p>
-    <p><b>Videos.</b> Duplicates → Videos lists videos of exactly the same size. Clean compares their content before it moves one. Videos in Final Cut libraries are only shown.</p>
+    <p><b>Videos.</b> In Duplicates choose Videos, then the same steps: Find shows how many have exactly the same size, Review lists them, the biggest first. Clean compares their content before it moves one. Videos in Final Cut libraries are only shown.</p>
     <p><b>Duplicates.</b> In all the catalogs, or those you choose. <b>1. Find</b> groups photos by the signals you choose. Some need the photos' <b>details</b> (quick, read when a folder is added), some their <b>fingerprints</b> (slow: the whole picture is read; stop and continue any time).
     To fingerprint only the likely copies, choose quick signals and pHash with “all of them (AND)”, or find by quick signals and then <b>Check with pHash</b> in Review. <b>2. Review</b> shows each group side by side (differences in red): keep or discard,
     one by one, or with a flow: rules applied in order, saved as presets. <b>3. Clean</b> does something with the discards, never deleting them.</p>
@@ -995,6 +1016,7 @@ window.actions = {
   rename: (id, name, local) => { const n = prompt("Name of the catalog", name); if (n) act(() => local ? post("catalog/rename", { id, name: n }) : post("rename-source", { source: id, name: n })); },
   find: prepare => act(() => post("find", { signals: FIND.signals, logic: FIND.logic, keep_resolved: FIND.keep, prepare: !!prepare, catalogs: SCOPE })),
   prepare: fingerprints => act(() => post("prepare", { catalogs: SCOPE, fingerprints })),
+  noFilters: () => { FILT = new Set(); ONLY_VIDEO = ONLY_HERE = ACROSS = ONLY_CATS = false; saveFlow(); render(); },
   check: ids => act(() => post("check", { groups: ids })),
   open: async id => {
     ACTIVE = id;
@@ -1122,7 +1144,7 @@ window.actions = {
   },
   reveal: id => act(() => post("reveal", { id })),
   clean: async (id, kind) => {
-    let body = { source: id };
+    let body = { source: id, videos: videoRoute() };
     const pend = PENDING?.find(p => p.source === id), lr = Object.entries(pend?.lightroom || {});
     if (kind === "folder" && lr.length) {
       const d = await dialog({ title: "Discards that Lightroom lists", html: `<p>${lr.map(([n, c]) => `${num(c)} in <b>${esc(n)}</b>`).join(", ")}.
@@ -1178,7 +1200,7 @@ window.actions = {
     FILT = new Set(["phash"]); ONLY_VIDEO = false; ONLY_HERE = false; ACROSS = false; ONLY_CATS = true; saveFlow();
     location.hash = "#/review";
   },
-  exportPhotos: keptOnly => act(() => post("export", { kept_only: keptOnly })),
+  exportPhotos: keptOnly => act(() => post("export", { kept_only: keptOnly, videos: videoRoute() })),
   checkUpdate: async verbose => {
     try { UPDATE = await get("update"); } catch (e) { UPDATE = null; }
     if (verbose) MSG = UPDATE?.error ? "Could not check for updates: " + UPDATE.error : UPDATE?.newer ? "" : `PhotoCatalog ${UPDATE?.current} is up to date.`;

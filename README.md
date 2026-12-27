@@ -56,7 +56,8 @@ Choose some of the photos found, or all, and:
 
 ### Duplicates
 
-In all the catalogs, or those chosen under **Look in**. Photos in no catalog take no part.
+Choose **Photos** or **Videos**, then Find, Review, Clean & export. In all the catalogs, or those chosen under **Look in**.
+Photos in no catalog take no part.
 
 - **1 Find** groups photos by any of nine signals. Some need the photos' details (capture date, dimensions: quick, read
   when a folder is added), some their fingerprints (pHash, the picture itself: slow; stop and continue any time).
@@ -65,8 +66,8 @@ In all the catalogs, or those chosen under **Look in**. Photos in no catalog tak
     quick signals match are fingerprinted.
 - **2 Review**: groups side by side; **Check with pHash** compares the pictures of the groups listed, or of one, and
   splits those with different pictures; keep or discard by hand or with flows of rules.
-- **Videos**: videos of exactly the same size, whatever their names; choose which place keeps its copy, no drive needed.
-- **Clean & export**:
+- **Videos**: those of exactly the same size, whatever their names, the biggest first; choose which place keeps its copy, no drive needed.
+- **3 Clean & export**, photos and videos apart:
   - Folder discards are moved to a folder you choose (by date). Those a Lightroom catalog lists are first put in a
     collection or keyword there (Lightroom closed, backed up first), so you remove them in Lightroom.
   - Photos discards are added to an album (a library must be the System Photo Library then).

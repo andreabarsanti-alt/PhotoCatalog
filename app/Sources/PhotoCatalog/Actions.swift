@@ -23,13 +23,16 @@ enum Actions {
         return nil
     }
 
+    /// Photos and videos are cleaned and exported apart: `videos` true, only videos; false, only photos; nil, both.
+    static func wanted(_ p: Photo, _ videos: Bool?) -> Bool { videos == nil || (p.video == true) == videos }
+
     /// Discards not handled yet, per source.
-    static func pending(_ cat: Catalog) -> [Pending] {
+    static func pending(_ cat: Catalog, videos: Bool? = nil) -> [Pending] {
         cat.lock.lock(); defer { cat.lock.unlock() }
         var out: [String: Pending] = [:]
         let twins = cat.twins
         for d in cat.decisions.values where d.action == "discard" {
-            guard let (s, p) = cat.photo(d.id), s.kind == .lightroom || cat.isMember(d.id) else { continue }
+            guard let (s, p) = cat.photo(d.id), s.kind == .lightroom || cat.isMember(d.id), wanted(p, videos) else { continue }
             var x = out[s.id] ?? Pending(source: s.id, name: s.name, kind: s.kind.rawValue, place: Place.label(s, nil), here: 0, hereBytes: 0, elsewhere: 0, missing: 0, done: 0, shared: 0, lightroom: [:])
             if d.done != nil { x.done += 1 }
             else if s.kind == .folder, keptElsewhere(cat, d.id, twins) != nil { x.shared += 1 }
@@ -45,10 +48,10 @@ enum Actions {
     }
 
     /// The discards of a source that can be handled here now. A photo in no catalog any more is left alone.
-    static func discardsHere(_ cat: Catalog, _ sid: String) -> [(String, Source, Photo)] {
+    static func discardsHere(_ cat: Catalog, _ sid: String, videos: Bool? = nil) -> [(String, Source, Photo)] {
         cat.lock.lock(); defer { cat.lock.unlock() }
         return cat.decisions.values.filter { $0.action == "discard" && $0.done == nil && $0.id.hasPrefix(sid + "/") && (cat.sources[sid]?.kind == .lightroom || cat.isMember($0.id)) }
-            .compactMap { d in cat.photo(d.id).flatMap { Place.here($0.0, $0.1) ? (d.id, $0.0, $0.1) : nil } }
+            .compactMap { d in cat.photo(d.id).flatMap { wanted($0.1, videos) && Place.here($0.0, $0.1) ? (d.id, $0.0, $0.1) : nil } }
             .sorted { $0.0 < $1.0 }
     }
 
@@ -100,10 +103,10 @@ enum Actions {
     /// Folder discards: moved into `dest` (YYYY/MM/DD), then forgotten by the catalog (they are no longer in the folder).
     /// Those that Lightroom catalogs list are first marked in them (`mark`), so Lightroom shows what to remove; a
     /// discard listed by a catalog this Mac cannot change now stays in place.
-    static func moveFolderDiscards(_ cat: Catalog, source sid: String, to dest: URL, mark: Mark?, bm: BackupManager?, job: Job) throws -> String {
+    static func moveFolderDiscards(_ cat: Catalog, source sid: String, to dest: URL, mark: Mark?, bm: BackupManager?, job: Job, only: Bool? = nil) throws -> String {
         let twins = cat.twins
         var shared = 0
-        var (list, videos) = try checkedVideos(cat, discardsHere(cat, sid), bm, job)
+        var (list, videos) = try checkedVideos(cat, discardsHere(cat, sid, videos: only), bm, job)
         list = list.filter { x in
             guard let other = keptElsewhere(cat, x.0, twins) else { return true }
             shared += 1
@@ -171,9 +174,9 @@ enum Actions {
 
     /// Photos library discards: added to an album (Photos asks before anything is deleted, so deleting stays yours).
     /// A library at a path is reached through Photos too, so it must be the System Photo Library while this runs.
-    static func addToAlbum(_ cat: Catalog, source sid: String, album: String, bm: BackupManager?, job: Job) throws -> String {
+    static func addToAlbum(_ cat: Catalog, source sid: String, album: String, bm: BackupManager?, job: Job, only: Bool? = nil) throws -> String {
         try Importer.photosAccess(write: true)
-        let (list, videos) = try checkedVideos(cat, discardsHere(cat, sid), bm, job)
+        let (list, videos) = try checkedVideos(cat, discardsHere(cat, sid, videos: only), bm, job)
         let library = cat.sources[sid]?.kind == .library
         let byKey = Dictionary(list.map { ($0.2.key, $0.0) }, uniquingKeysWith: { a, _ in a })
         let keys = try putInAlbum(cat.sources[sid]!, keys: Array(byKey.keys), library: library, album: album, job: job)
@@ -227,9 +230,9 @@ enum Actions {
 
     /// Discards decided on a Lightroom entry in 2.x whose file is in no folder source: a collection or a keyword
     /// in the catalog (Lightroom must be closed).
-    static func markInLightroom(_ cat: Catalog, source sid: String, name: String, keyword: Bool, backup: Bool, job: Job) throws -> String {
+    static func markInLightroom(_ cat: Catalog, source sid: String, name: String, keyword: Bool, backup: Bool, job: Job, only: Bool? = nil) throws -> String {
         guard let s = cat.sources[sid] else { throw AppError("Unknown source.") }
-        let list = discardsHere(cat, sid)
+        let list = discardsHere(cat, sid, videos: only)
         _ = try Lightroom.prepare(s.path, backup: backup, job: job)
         let n = try Lightroom.mark(s.path, paths: list.map(\.2.key), name: name, keyword: keyword)
         let have = Set(list.map(\.2.key))
@@ -240,9 +243,9 @@ enum Actions {
     }
 
     /// Copies the photos not discarded (or only those kept) that this Mac can reach into `dest` (YYYY/MM/DD).
-    static func export(_ cat: Catalog, keptOnly: Bool, to dest: URL, job: Job) throws -> String {
+    static func export(_ cat: Catalog, keptOnly: Bool, videos: Bool? = nil, to dest: URL, job: Job) throws -> String {
         let all = cat.all().filter { x in
-            guard cat.isMember(x.0) else { return false }
+            guard wanted(x.2, videos), cat.isMember(x.0) else { return false }
             let d = cat.decisions[x.0]?.action
             return keptOnly ? d == "keep" : d != "discard"
         }

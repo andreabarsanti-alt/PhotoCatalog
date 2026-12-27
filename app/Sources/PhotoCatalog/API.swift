@@ -156,7 +156,7 @@ final class API: @unchecked Sendable {
         let grouped = Set(cat.groups.flatMap(\.photos))
         for x in cat.decisions.values where cat.photo(x.id) != nil && cat.isMember(x.id) {
             if x.action == "keep" { k += 1 } else if x.action == "discard" { d += 1; db += cat.photo(x.id)?.1.size ?? 0 }
-            if x.action == "discard", x.done == nil, !grouped.contains(x.id) { outside += 1 }
+            if x.action == "discard", x.done == nil, !grouped.contains(x.id), cat.photo(x.id)?.1.video != true { outside += 1 }
         }
         return ["keep": k, "discard": d, "discard_bytes": db, "discard_outside": outside, "groups": cat.groups.count,
                 "photos": photoCount()]
@@ -273,7 +273,7 @@ final class API: @unchecked Sendable {
                 if first { pre = try prepareFor(sigs, and: and, keepResolved: keep, catalogs: scope, job); if job.isCancelled { return pre + "find not run" } }
                 job.detail = "Comparing…"
                 let (g, p) = try Duplicates.find(cat, signals: sigs, and: and, keepResolved: keep, catalogs: scope, job: job)
-                return pre + "\(g) groups, \(p) photos"
+                return pre + "\(g) groups, \(p) photos" + notCompared(sigs, and: and, keepResolved: keep, catalogs: scope)
             }
         case ("POST", "check"):
             // the pictures of these groups are compared: only their photos are fingerprinted
@@ -396,14 +396,14 @@ final class API: @unchecked Sendable {
             guard FileManager.default.fileExists(atPath: u.path) else { throw AppError("\(u.path) is no longer there.") }
             reveal(u)
             return #"{"ok":true}"#
-        case ("GET", "pending"): return try JSON.string(Actions.pending(cat))
+        case ("GET", "pending"): return try JSON.string(Actions.pending(cat, videos: parts.count > 1 ? parts[1] == "videos" : nil))
         case ("POST", "clean"): return try clean(body)
         case ("POST", "export"):
-            let keptOnly = body["kept_only"] as? Bool ?? false
-            guard let dest = choose("Choose the folder to copy the photos into (by date: YYYY/MM/DD)", "Export Here", true, [], true) else { return #"{"cancelled":true}"# }
+            let keptOnly = body["kept_only"] as? Bool ?? false, videos = body["videos"] as? Bool
+            guard let dest = choose("Choose the folder to copy the \(videos == true ? "videos" : "photos") into (by date: YYYY/MM/DD)", "Export Here", true, [], true) else { return #"{"cancelled":true}"# }
             guard !busy else { throw AppError("Wait until the running task ends.") }
             try leaveOutDestination(dest)
-            return try start("Exporting", commit: { _ in "Export" }) { [cat] job in try Actions.export(cat, keptOnly: keptOnly, to: dest, job: job) }
+            return try start("Exporting", commit: { _ in "Export" }) { [cat] job in try Actions.export(cat, keptOnly: keptOnly, videos: videos, to: dest, job: job) }
         case ("POST", "reveal"):
             guard let id = body["id"] as? String, let (s, p) = cat.photo(id), Place.here(s, p), let f = Place.file(s, p),
                   FileManager.default.fileExists(atPath: f) else { throw AppError("The file is not on this Mac.") }
@@ -498,9 +498,26 @@ final class API: @unchecked Sendable {
         job.detail = "Comparing…"
         let c = Duplicates.candidates(cat, signals: quick, keepResolved: keepResolved, catalogs: catalogs)
         job.say("\(c.count) photos share \(quick.joined(separator: " and ")) with another: only they are fingerprinted")
-        out += try prepare(job, catalogs: catalogs, only: c) + "; "
-        let left = c.filter { cat.photo($0)?.1.hash == nil }.count
-        if left > 0, !job.isCancelled { out += "\(left) candidates can't be compared now (not reachable here, or no picture); " }
+        return out + (try prepare(job, catalogs: catalogs, only: c)) + "; "
+    }
+
+    /// Says how many photos a search could not compare, and where they are: "0 groups" alone would look like an answer.
+    func notCompared(_ sigs: [String], and: Bool, keepResolved: Bool, catalogs: [String]?) -> String {
+        let quick = sigs.filter { !Duplicates.printSignals.contains($0) }, prints = quick.count < sigs.count
+        cat.lock.lock(); defer { cat.lock.unlock() }
+        func count(_ what: String, _ only: Set<String>?, _ lacks: (Source, Photo) -> Bool) -> String {
+            let inScope = cat.inScope(catalogs)
+            var n = 0, places = Set<String>()
+            for (sid, m) in cat.photos {
+                guard let s = cat.sources[sid], s.kind != .lightroom else { continue }
+                let k = m.values.reduce(0) { let id = Catalog.id(sid, $1.key); return $0 + ($1.video != true && lacks(s, $1) && only?.contains(id) != false && inScope(id) ? 1 : 0) }
+                if k > 0 { n += k; if !Place.sourceHere(s) { places.insert(Place.label(s, nil)) } }
+            }
+            return n == 0 ? "" : "; \(n) photos not compared: no \(what)" + (places.isEmpty ? "" : " (\(places.sorted().joined(separator: ", ")))")
+        }
+        var out = ""
+        if quick.contains(where: Duplicates.detailSignals.contains) { out += count("details", nil) { !Importer.detailsRead($0, $1) } }
+        if prints { out += count("fingerprint", and && !quick.isEmpty ? Duplicates.candidates(cat, signals: quick, keepResolved: keepResolved, catalogs: catalogs) : nil) { $1.hash == nil } }
         return out
     }
 
@@ -510,16 +527,17 @@ final class API: @unchecked Sendable {
         let inScope = cat.inScope(catalogs)
         var total = 0
         var n = ["details": ["ready": 0, "here": 0, "elsewhere": 0], "prints": ["ready": 0, "here": 0, "elsewhere": 0]]
+        var places = ["details": Set<String>(), "prints": Set<String>()]       // where those that can't be read now are
         for (sid, m) in cat.photos {
             guard let s = cat.sources[sid], s.kind != .lightroom else { continue }
-            let other = Place.sourceHere(s) ? "here" : "elsewhere"
+            let other = Place.sourceHere(s) ? "here" : "elsewhere", place = Place.label(s, nil)
+            func add(_ k: String, _ done: Bool) { n[k]![done ? "ready" : other]! += 1; if !done, other == "elsewhere" { places[k]!.insert(place) } }
             for p in m.values where inScope(Catalog.id(sid, p.key)) {
                 total += 1
-                n["details"]![Importer.detailsRead(s, p) ? "ready" : other]! += 1
-                n["prints"]![Importer.fingerprinted(s, p) ? "ready" : other]! += 1
+                add("details", Importer.detailsRead(s, p)); add("prints", Importer.fingerprinted(s, p))
             }
         }
-        return ["photos": total, "details": n["details"]!, "prints": n["prints"]!]
+        return ["photos": total, "details": n["details"]!, "prints": n["prints"]!, "places": places.mapValues { $0.sorted() }]
     }
 
     func addSource(_ kind: String, path: String? = nil) throws -> String {
@@ -630,21 +648,22 @@ final class API: @unchecked Sendable {
     func clean(_ body: [String: Any]) throws -> String {
         guard let sid = body["source"] as? String, let s = cat.sources[sid] else { throw AppError("Unknown source.") }
         let name = (body["name"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+        let only = body["videos"] as? Bool
         switch s.kind {
         case .folder:
-            guard let dest = choose("Choose where to move the discarded photos of \(s.name) (by date: YYYY/MM/DD)", "Move Here", true, [], true) else { return #"{"cancelled":true}"# }
+            guard let dest = choose("Choose where to move the discarded \(only == true ? "videos" : "photos") of \(s.name) (by date: YYYY/MM/DD)", "Move Here", true, [], true) else { return #"{"cancelled":true}"# }
             guard !busy else { throw AppError("Wait until the running task ends.") }
             try leaveOutDestination(dest, from: s)
             let mark = name.isEmpty ? nil : Actions.Mark(name: name, keyword: (body["mode"] as? String) == "keyword", backup: body["backup"] as? Bool ?? true)
-            return try start("Moving discards of \(s.name)", commit: { "Clean \(s.name): \($0)" }) { [cat, bm] job in try Actions.moveFolderDiscards(cat, source: sid, to: dest, mark: mark, bm: bm, job: job) }
+            return try start("Moving discards of \(s.name)", commit: { "Clean \(s.name): \($0)" }) { [cat, bm] job in try Actions.moveFolderDiscards(cat, source: sid, to: dest, mark: mark, bm: bm, job: job, only: only) }
         case .photos, .library:
             let album = name.isEmpty ? "PhotoCatalog Discards" : name
-            return try start("Adding discards to “\(album)”", commit: { "Clean \(s.name): \($0)" }) { [cat, bm] job in try Actions.addToAlbum(cat, source: sid, album: album, bm: bm, job: job) }
+            return try start("Adding discards to “\(album)”", commit: { "Clean \(s.name): \($0)" }) { [cat, bm] job in try Actions.addToAlbum(cat, source: sid, album: album, bm: bm, job: job, only: only) }
         case .lightroom:
             let keyword = (body["mode"] as? String) == "keyword"
             let n = name.isEmpty ? "PhotoCatalog Discards" : name
             let backup = body["backup"] as? Bool ?? true
-            return try start("Marking discards in \(s.name)", commit: { "Clean \(s.name): \($0)" }) { [cat] job in try Actions.markInLightroom(cat, source: sid, name: n, keyword: keyword, backup: backup, job: job) }
+            return try start("Marking discards in \(s.name)", commit: { "Clean \(s.name): \($0)" }) { [cat] job in try Actions.markInLightroom(cat, source: sid, name: n, keyword: keyword, backup: backup, job: job, only: only) }
         }
     }
 
