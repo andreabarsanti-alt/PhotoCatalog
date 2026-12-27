@@ -533,7 +533,7 @@ function hiddenNote(list) {
 }
 
 // Whether the pictures of a group are still to be compared, and what comparing them said.
-const toCheck = g => !g.signals.phash && !g.accepted && g.unchecked > 0;
+const toCheck = g => !g.signals.phash && !g.accepted && g.unchecked > 0 && g.here > 0;
 function checkNote(g) {
   if (g.signals.phash) return "";
   if (g.unchecked) return `<div class="sub" title="No fingerprint yet, or the photo can't be read from here">${g.unchecked === g.n ? "pictures not compared" : `${num(g.unchecked)} not compared`}</div>`;
@@ -730,7 +730,7 @@ function detailHtml() {
     ${DETAIL.accepted ? `<div class="sub" style="margin:6px 0"><span class="pill ok">Accepted</span> Not duplicates: all photos kept for good; hidden from the list and left alone by rules.
       <a href="javascript:void(0)" onclick="actions.accept(${DETAIL.id}, true)">Undo</a></div>` : ""}
     <div class="sigs">${SIGNALS.map(k => `<span class="sig ${DETAIL.signals[k] ? "y" : ""}" title="${SIG_HELP[k]}">${DETAIL.signals[k] ? "✓" : "✗"} ${SIG[k]}</span>`).join("")}</div>
-    ${checkNote({ ...DETAIL, n: ps.length })}${toCheck(DETAIL) ? `<div class="btns"><button ${S.busy ? "disabled" : ""} onclick="actions.check([${DETAIL.id}])">Check with pHash</button></div>` : ""}
+    ${checkNote({ ...DETAIL, n: ps.length })}${toCheck({ ...DETAIL, here: ps.filter(p => p.here).length }) ? `<div class="btns"><button ${S.busy ? "disabled" : ""} onclick="actions.check([${DETAIL.id}])">Check with pHash</button></div>` : ""}
     <div class="cards">${ps.map(card).join("")}</div>`;
 }
 

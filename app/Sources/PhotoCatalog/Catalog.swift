@@ -266,15 +266,35 @@ final class Catalog: @unchecked Sendable {
     }
 
     /// The only photos that can be the same file: those of folder sources inside one another, and those Lightroom lists.
+    /// The folders (as `Place.fileKey` writes them) of the Lightroom entries whose photo was not moved away and marked.
+    private var lrDirs: Set<String>?
+    /// Whether a Lightroom catalog lists a photo inside this folder source. Asked of many folders: the entries are gone through once.
+    func hasLightroomInside(_ s: Source) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard let k = Place.fileKey(s, Photo(key: "x")) else { return false }
+        if lrDirs == nil { index() }
+        let prefix = String(k.dropLast(1))
+        return lrDirs!.contains { ($0 + "/").hasPrefix(prefix) }
+    }
+
     private func index() {
         // folder source → its place as `Place.fileKey` writes it, up to the photo's key
         var base: [String: String] = [:]
         for s in sources.values where s.kind == .folder { if let k = Place.fileKey(s, Photo(key: "x")) { base[s.id] = String(k.dropLast()) } }
         var lrByFile: [String: [String]] = [:]
+        var dirs = Set<String>()
         for s in sources.values where s.kind == .lightroom {
             let list = Array((photos[s.id] ?? [:]).values)
-            for part in Self.inParts(list.count, { r in list[r].map { (Place.fileKey(s, $0), Self.id(s.id, $0.key)) } }) {
+            for (part, d) in Self.inParts(list.count, { r in
+                var d = Set<String>()
+                return (list[r].map { p in
+                    let f = Place.fileKey(s, p)
+                    if p.marked == nil, let f, let cut = f.utf8.lastIndex(of: 47) { d.insert(String(f[..<cut])) }
+                    return (f, Self.id(s.id, p.key))
+                }, d)
+            }) {
                 for (f, id) in part { if let f { lrByFile[f, default: []].append(id) } }
+                dirs.formUnion(d)
             }
         }
         var both: [String: [String]] = [:]
@@ -304,11 +324,11 @@ final class Catalog: @unchecked Sendable {
         if !lrByFile.isEmpty {
             for sid in base.keys { for (f, id) in files(sid, under: nil) { let es = lrByFile[f]!; folder[id] = es; for e in es { entry[e, default: []].append(id) } } }
         }
-        twinCache = t; lrCache = (folder, entry)
+        twinCache = t; lrCache = (folder, entry); lrDirs = dirs
     }
 
     var namesakeCache: [String: [Lightroom.Namesake]]?
-    private func invalidate() { twinCache = nil; lrCache = nil; sharedCache = nil; namesakeCache = nil; version += 1 }
+    private func invalidate() { twinCache = nil; lrCache = nil; lrDirs = nil; sharedCache = nil; namesakeCache = nil; version += 1 }
 
     init(root: URL) {
         self.root = root
@@ -730,6 +750,13 @@ enum Place {
 
     /// The external drive a path is on ("/Volumes/NAME/…" → NAME).
     static func volume(_ path: String) -> String? {
+        // asked for every photo of every group: absolute paths without splitting them whole
+        let u = path.utf8, root = "/Volumes/".utf8
+        if u.first == 47, u.dropFirst().first != 47 {
+            guard u.starts(with: root) else { return nil }
+            let rest = u.dropFirst(root.count)
+            if let f = rest.first, f != 47 { return String(rest.prefix { $0 != 47 }) }
+        }
         let c = path.split(separator: "/", omittingEmptySubsequences: true)
         return c.count >= 2 && c[0] == "Volumes" ? String(c[1]) : nil
     }

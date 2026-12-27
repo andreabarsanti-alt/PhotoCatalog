@@ -367,7 +367,7 @@ extension API {
     var unlisted: [Source] {
         cat.sources.values.filter { s in
             s.bm != nil && cat.inUse(s) && cat.shared[s.id]?.read != true
-                && (cat.locals.contains { !$0.marks(s.id).m.isEmpty } || !Lightroom.entriesInside(cat, folder: s, marked: false).isEmpty)
+                && (cat.locals.contains { !$0.marks(s.id).m.isEmpty } || cat.hasLightroomInside(s))
         }.sorted { $0.name < $1.name }
     }
 
