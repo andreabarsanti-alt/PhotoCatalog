@@ -98,6 +98,8 @@ final class API: @unchecked Sendable {
         var left: Int           // different files not discarded (the same file in several sources counts once)
         var catalogs: Int       // catalogs with a photo of it not discarded
         var accepted: Bool      // accepted as not duplicates (all kept, for good)
+        var unchecked: Int      // photos with no fingerprint: their picture is not compared
+        var match: Int?         // photos whose picture another one of the group has
     }
 
     /// How many catalogs these photos are in.
@@ -117,7 +119,7 @@ final class API: @unchecked Sendable {
                             label: names.prefix(2).joined(separator: " / "), score: g.score, signals: g.signals,
                             video: ps.contains { $0.1.video == true }, here: ps.filter { Place.here($0.0, $0.1) }.count,
                             disks: Set(ps.map { Place.disk($0.0, $0.1) }).count, left: Duplicates.files(alive, twins), catalogs: catalogCount(alive),
-                            accepted: cat.isAccepted(g.photos))
+                            accepted: cat.isAccepted(g.photos), unchecked: ps.filter { $0.1.hash == nil }.count, match: g.match)
         }
     }
 
@@ -145,7 +147,7 @@ final class API: @unchecked Sendable {
         }
         let alive = g.photos.filter { cat.decisions[$0]?.action != "discard" }
         return ["id": g.id, "signals": g.signals, "photos": photos, "left": Duplicates.files(alive, twins), "catalogs": catalogCount(alive),
-                "accepted": cat.isAccepted(g.photos)]
+                "accepted": cat.isAccepted(g.photos), "unchecked": g.photos.filter { cat.photo($0)?.1.hash == nil }.count, "match": g.match as Any]
     }
 
     func stats() -> [String: Any] {
@@ -235,8 +237,10 @@ final class API: @unchecked Sendable {
             guard let sid = body["source"] as? String, let s = cat.sources[sid] else { throw AppError("Unknown source.") }
             return s.bm != nil ? try scan(s) : try startImport(sid)
         case ("POST", "prepare"):
-            return try start("Preparing for duplicates", commit: { "Prepare for duplicates: \($0)" }) { [self] job in
-                try prepare(job, catalogs: body["catalogs"] as? [String], download: body["download"] as? Bool ?? false)
+            // `fingerprints` false: only the details (quick)
+            let prints = body["fingerprints"] as? Bool ?? true
+            return try start(prints ? "Making fingerprints" : "Reading details", commit: { "Prepare for duplicates: \($0)" }) { [self] job in
+                try prepare(job, catalogs: body["catalogs"] as? [String], download: body["download"] as? Bool ?? false, fingerprints: prints)
             }
         case ("POST", "readiness"): return try json(readiness(body["catalogs"] as? [String]))
         case ("POST", "remove"):
@@ -266,10 +270,19 @@ final class API: @unchecked Sendable {
             let scope = (body["catalogs"] as? [String]).flatMap { $0.isEmpty ? nil : $0 }, on = scope.map { " in " + $0.map(cat.catalogName).joined(separator: ", ") } ?? ""
             return try start(first ? "Preparing and finding duplicates" : "Finding duplicates", commit: { "Find duplicates\(on) (\(sigs.joined(separator: and ? " AND " : " OR "))): \($0)" }) { [self] job in
                 var pre = ""
-                if first { pre = try prepare(job, catalogs: scope, download: false) + "; "; if job.isCancelled { return pre + "find not run" } }
+                if first { pre = try prepareFor(sigs, and: and, keepResolved: keep, catalogs: scope, job); if job.isCancelled { return pre + "find not run" } }
                 job.detail = "Comparing…"
                 let (g, p) = try Duplicates.find(cat, signals: sigs, and: and, keepResolved: keep, catalogs: scope, job: job)
                 return pre + "\(g) groups, \(p) photos"
+            }
+        case ("POST", "check"):
+            // the pictures of these groups are compared: only their photos are fingerprinted
+            let ids = Set(body["groups"] as? [Int] ?? [])
+            let photos = Set(cat.groups.filter { ids.contains($0.id) }.flatMap(\.photos))
+            guard !photos.isEmpty else { throw AppError("No group to check.") }
+            return try start("Checking \(ids.count) groups with pHash", commit: { "Check groups with pHash: \($0)" }) { [self] job in
+                let pre = try prepare(job, catalogs: nil, only: photos)
+                return pre + "; " + (try Duplicates.confirm(cat, groups: ids))
             }
         case ("GET", "groups"): return try JSON.string(groupsView())
         case ("GET", "group"):
@@ -426,50 +439,87 @@ final class API: @unchecked Sendable {
             }
             if !job.isCancelled { try cat.updateSource(sid) { $0.imported = isoNow() } }
             try cat.pruneGroups()
+            if s.kind == .folder { text += self.readDetails(job, [sid]) }
             return text
         }
     }
 
-    /// Prepares for Find duplicates the photos not prepared yet that this Mac can reach (in all catalogs, or some):
-    /// details read and fingerprints made. Stops and continues where it stopped.
+    /// Gets photos that this Mac can reach ready for Find duplicates (in all catalogs, or some; `only` these ids, `sources`):
+    /// their details read and, with `fingerprints`, their fingerprints made. Stops and continues where it stopped.
     @discardableResult
-    func prepare(_ job: Job, catalogs: [String]?, download: Bool) throws -> String {
-        let inScope = cat.inScope(catalogs)
-        func todo(_ s: Source) -> Int { (cat.photos[s.id] ?? [:]).values.filter { !Importer.prepared(s, $0) && inScope(Catalog.id(s.id, $0.key)) }.count }
-        let list = cat.sources.values.filter { $0.kind != .lightroom && Place.sourceHere($0) }.sorted { $0.name < $1.name }
+    func prepare(_ job: Job, catalogs: [String]?, download: Bool = false, fingerprints: Bool = true, only: Set<String>? = nil, sources: Set<String>? = nil) throws -> String {
+        let member = cat.inScope(catalogs)
+        let inScope = { (id: String) in only?.contains(id) != false && member(id) }
+        let ready = fingerprints ? Importer.prepared : Importer.detailsRead
+        func todo(_ s: Source) -> Int { (cat.photos[s.id] ?? [:]).values.filter { !ready(s, $0) && inScope(Catalog.id(s.id, $0.key)) }.count }
+        let list = cat.sources.values.filter { $0.kind != .lightroom && sources?.contains($0.id) != false && Place.sourceHere($0) }.sorted { $0.name < $1.name }
         var done = 0, failed = 0, names: [String] = []
         for s in list where !job.isCancelled {
             let n = todo(s)
             guard n > 0 else { continue }
-            job.say("\(s.name): \(n) photos to prepare")
+            job.say("\(s.name): \(n) photos to \(fingerprints ? "fingerprint" : "read the details of")")
             job.detail = s.name
             let r: ImportResult
             switch s.kind {
-            case .folder: r = Importer.prepareFolder(s, cat: cat, task: job, only: inScope)
-            case .library: r = try Library.prepareLibrary(s, cat: cat, task: job)
-            case .photos: r = try Importer.preparePhotos(s, cat: cat, task: job, download: download)
+            case .folder: r = Importer.prepareFolder(s, cat: cat, task: job, fingerprints: fingerprints, only: inScope)
+            case .library: r = try Library.prepareLibrary(s, cat: cat, task: job, only: inScope)
+            case .photos: r = try Importer.preparePhotos(s, cat: cat, task: job, download: download, only: inScope)
             case .lightroom: continue
             }
             done += n - (job.isCancelled ? todo(s) : 0)
             failed += r.failed; names.append(s.name)
         }
-        return done == 0 ? "nothing to prepare" : "\(done) photos prepared (\(names.joined(separator: ", ")))" + (failed > 0 ? ", \(failed) compared by their details only" : "")
+        let what = fingerprints ? "fingerprints made" : "details read"
+        return done == 0 ? "no \(what)" : "\(what) of \(done) photos (\(names.joined(separator: ", ")))" + (failed > 0 ? ", \(failed) compared by their details only" : "")
     }
 
-    /// How many photos are ready for Find duplicates, and how many can be prepared here.
+    /// The details of the photos just listed in these folders (those in a catalog), in the same task. The list stands whatever happens.
+    func readDetails(_ job: Job, _ sources: Set<String>) -> String {
+        guard !job.isCancelled, detailsWaiting(sources) else { return "" }
+        do { return "; " + (try prepare(job, catalogs: nil, fingerprints: false, sources: sources)) } catch { job.say(error.localizedDescription); return "" }
+    }
+
+    func detailsWaiting(_ sources: Set<String>) -> Bool {
+        cat.lock.lock(); defer { cat.lock.unlock() }
+        return sources.contains { sid in
+            guard let s = cat.sources[sid], s.kind == .folder, Place.sourceHere(s) else { return false }
+            return (cat.photos[sid] ?? [:]).values.contains { !Importer.detailsRead(s, $0) && cat.isMember(Catalog.id(sid, $0.key)) }
+        }
+    }
+
+    /// Find duplicates prepares only what its signals need. When all must match (AND), the quick ones choose the photos first
+    /// and only those are fingerprinted.
+    func prepareFor(_ sigs: [String], and: Bool, keepResolved: Bool, catalogs: [String]?, _ job: Job) throws -> String {
+        let quick = sigs.filter { !Duplicates.printSignals.contains($0) }, prints = quick.count < sigs.count
+        if prints, !and || quick.isEmpty { return try prepare(job, catalogs: catalogs) + "; " }
+        var out = ""
+        if quick.contains(where: Duplicates.detailSignals.contains) { out = try prepare(job, catalogs: catalogs, fingerprints: false) + "; " }
+        guard prints, !job.isCancelled else { return out }
+        job.detail = "Comparing…"
+        let c = Duplicates.candidates(cat, signals: quick, keepResolved: keepResolved, catalogs: catalogs)
+        job.say("\(c.count) photos share \(quick.joined(separator: " and ")) with another: only they are fingerprinted")
+        out += try prepare(job, catalogs: catalogs, only: c) + "; "
+        let left = c.filter { cat.photo($0)?.1.hash == nil }.count
+        if left > 0, !job.isCancelled { out += "\(left) candidates can't be compared now (not reachable here, or no picture); " }
+        return out
+    }
+
+    /// How many photos have their details and their fingerprints, and how many can get them here.
     func readiness(_ catalogs: [String]?) -> [String: Any] {
         cat.lock.lock(); defer { cat.lock.unlock() }
         let inScope = cat.inScope(catalogs)
-        var total = 0, ready = 0, here = 0, away = 0
+        var total = 0
+        var n = ["details": ["ready": 0, "here": 0, "elsewhere": 0], "prints": ["ready": 0, "here": 0, "elsewhere": 0]]
         for (sid, m) in cat.photos {
             guard let s = cat.sources[sid], s.kind != .lightroom else { continue }
-            let canHere = Place.sourceHere(s)
+            let other = Place.sourceHere(s) ? "here" : "elsewhere"
             for p in m.values where inScope(Catalog.id(sid, p.key)) {
                 total += 1
-                if Importer.prepared(s, p) { ready += 1 } else if canHere { here += 1 } else { away += 1 }
+                n["details"]![Importer.detailsRead(s, p) ? "ready" : other]! += 1
+                n["prints"]![Importer.fingerprinted(s, p) ? "ready" : other]! += 1
             }
         }
-        return ["photos": total, "prepared": ready, "here": here, "elsewhere": away]
+        return ["photos": total, "details": n["details"]!, "prints": n["prints"]!]
     }
 
     func addSource(_ kind: String, path: String? = nil) throws -> String {

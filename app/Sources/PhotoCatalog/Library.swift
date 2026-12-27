@@ -154,9 +154,9 @@ enum Library {
 
     /// Makes the fingerprints (and reads the camera details) of the library's pictures not prepared yet, from the
     /// original, or Photos' largest rendering when the original is only in iCloud.
-    static func prepareLibrary(_ s: Source, cat: Catalog, task: Job) throws -> ImportResult {
+    static func prepareLibrary(_ s: Source, cat: Catalog, task: Job, only: (String) -> Bool) throws -> ImportResult {
         guard Place.sourceHere(s) else { return ImportResult() }
-        let todo = (cat.photos[s.id] ?? [:]).values.filter { !Importer.prepared(s, $0) }.sorted { $0.key < $1.key }
+        let todo = (cat.photos[s.id] ?? [:]).values.filter { !Importer.prepared(s, $0) && only(Catalog.id(s.id, $0.key)) }.sorted { $0.key < $1.key }
         guard !todo.isEmpty else { return ImportResult() }
         var r = ImportResult()
         var m = cat.photos[s.id] ?? [:]

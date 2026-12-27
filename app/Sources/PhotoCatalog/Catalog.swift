@@ -60,6 +60,7 @@ struct Photo: Codable {
     var hash8: String?  // perceptual hash, 64 bits (hex), for near matches
     var sent: String?  // folder photo added to this account's Photos library by PhotoCatalog: when (it counts as catalogued)
     var v: Int?  // Media.detailsVersion of the file's details (folders, Lightroom); none: 1.x or older
+    var tried: Bool?  // folder photo whose fingerprints could not be made (not tried again until the file changes)
     private var d: Details?
 
     init(key: String) { self.key = key }
@@ -142,7 +143,7 @@ struct Photo: Codable {
 
     var tags: [String]? { get { self[\.tags] } set { self[\.tags] = newValue } }
 
-    private enum CodingKeys: String, CodingKey { case key, name, type, video, size, mtime, hash, hash8, sent, v }
+    private enum CodingKeys: String, CodingKey { case key, name, type, video, size, mtime, hash, hash8, sent, v, tried }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         key = try c.decode(String.self, forKey: .key)
@@ -155,6 +156,7 @@ struct Photo: Codable {
         hash8 = try c.decodeIfPresent(String.self, forKey: .hash8)
         sent = try c.decodeIfPresent(String.self, forKey: .sent)
         v = try c.decodeIfPresent(Int.self, forKey: .v)
+        tried = try c.decodeIfPresent(Bool.self, forKey: .tried)
         d = Details(try Values(from: decoder))
     }
     func encode(to encoder: Encoder) throws {
@@ -169,6 +171,7 @@ struct Photo: Codable {
         try c.encodeIfPresent(hash8, forKey: .hash8)
         try c.encodeIfPresent(sent, forKey: .sent)
         try c.encodeIfPresent(v, forKey: .v)
+        try c.encodeIfPresent(tried, forKey: .tried)
         try d?.x.encode(to: encoder)
     }
 }
@@ -212,6 +215,7 @@ struct Group: Codable {
     var score: Int
     var signals: [String: Bool]
     var photos: [String]
+    var match: Int? = nil       // photos whose picture (pHash) another photo of the group has; none: an older search
 }
 
 final class Catalog: @unchecked Sendable {

@@ -37,14 +37,14 @@ All text, one record per line, sorted:
 | File | Record |
 |---|---|
 | `sources.jsonl` | `id`, `kind` (folder / lightroom / library / photos), `path`, `name`, `machine` (none for an external drive), `user`, `added`, `imported`, `photos`; `roots` (Lightroom); `copies` (folders that are copies of a catalog's); `bm`, `excluded`, `useCopy`, `changed` (Backup Manager's folders) |
-| `photos/<source>.jsonl` | one photo: `key` (path relative to the folder, absolute path for Lightroom, UUID in a library, Photos identifier) and its details (`file`: the original inside a library); `hash` (256-bit pHash), `hash8` (64-bit); `size` + `mtime` to notice changes; `sent`: added to Photos by PhotoCatalog (counts as catalogued). Records of one file in several folder sources (folders inside one another) are found by `Place.fileKey` (`Catalog.twins`); a Lightroom catalog's records are its index (see below) |
+| `photos/<source>.jsonl` | one photo: `key` (path relative to the folder, absolute path for Lightroom, UUID in a library, Photos identifier) and its details (`file`: the original inside a library); `hash` (256-bit pHash), `hash8` (64-bit), `tried` (they could not be made); `size` + `mtime` to notice changes; `sent`: added to Photos by PhotoCatalog (counts as catalogued). Records of one file in several folder sources (folders inside one another) are found by `Place.fileKey` (`Catalog.twins`); a Lightroom catalog's records are its index (see below) |
 | `v` in `photos/<source>.jsonl` | details version (`Media.detailsVersion`): files read by an older version (or 1.x) get their details read again on import, hashes kept; folder `added` is the file's creation date (when it arrived) |
 | `catalogs.jsonl` | local catalogs: `id`, `name`, `folders` (marks: `source`, `dir`, `out`), `changed` (the newest wins after a Sync), `deleted` |
 | `searches.jsonl` | the last Find duplicates: `at`, `signals`, `and`, `catalogs` (none: all) |
 | `decisions.jsonl` | `id` (`<source>/<key>`), `action` (keep / discard), `at`, `done` (what was done with a discard), `by` ("rule" when a rule made it; none: by hand) |
 | `tags.jsonl` | the tags given in Explore: `id` (photo), `tags`, `at` (the newest wins after a Sync); an empty list is kept, so a Sync does not bring them back |
 | `presets.jsonl` | Review flows: `name`, `at`, `steps` (`action`, `field`, `op`, `value`, `negate`), `signals`, `video`, `here`, `replace`, `finish`; a sequence has `presets` (names, run in order) instead of steps; `deleted` marks a deleted one, so a Sync does not bring it back |
-| `groups.jsonl` | `id`, `score`, `signals` (all eight), `photos` |
+| `groups.jsonl` | `id`, `score`, `signals` (all nine), `photos`, `match` (photos whose picture another one of the group has; none: an older search) |
 | `accepted.jsonl` | **Keep all for good**: `photos` (sorted ids) accepted as not duplicates of each other, `at`; `deleted` marks an undone one, so a Sync does not bring it back. A group made only of such photos (`Catalog.isAccepted`) is hidden in Review and skipped by rules; Find duplicates still forms it, so a new copy joining it shows the group again. Its photos are kept by hand, and Clear decisions leaves them kept |
 
 `.gitattributes` merges `*.jsonl` with `merge=union`: two Macs changing the catalog at the same time keep both
@@ -126,12 +126,26 @@ after Sync; it reads only lists whose files changed.
 
 Adding a folder or Photos library lists it at once (`Importer.listFolder`, `Library.importLibrary`,
 `Importer.importPhotos`): folders from the file system only (name, type, size, dates), libraries from their database
-or PhotoKit; no picture is opened, so Lightroom matching and the catalog overview are there in seconds. **Prepare**
-(`API.prepare`, only photos of the chosen catalogs, Duplicates tab, also before Find when asked) opens each photo not prepared yet once: details and
-fingerprints (folders: `Media.read`; libraries: hashes from the original or a rendering). `Importer.prepared`: a folder
-photo whose `v` is the current details version (set also when the file can't be decoded: not tried again), a library
-photo with a hash or `v`. A file changed since it was listed is listed again (to prepare again). Data of 2.x counts as
-prepared. Name, size and type signals work on listed photos; the others need Prepare.
+or PhotoKit; no picture is opened, so Lightroom matching and the catalog overview are there in seconds. Then, in two steps
+(`API.prepare`, only photos of the chosen catalogs, each photo once, stopped and continued any time):
+
+- **Details** (`fingerprints: false`; `Importer.detailsRead`): capture date, dimensions, camera of folder photos, from the
+  start of the file (1.4 ms a photo; the pHash 35–65 ms for 1 MB). Libraries have them from the listing. Read in the same
+  task after a folder is added, listed, refreshed or scanned (`API.readDetails`), only photos in a catalog. Not after
+  ticking folders in a local catalog, nor when Backup Manager's lists change by themselves: Find reads them.
+- **Fingerprints** (`Importer.fingerprinted`): folders `Media.read` (details too), libraries from the original or a
+  rendering. A folder photo that can't be decoded gets `tried`, a library photo `v`: not tried again. Data before 4.3
+  has no `tried`: those that failed are tried once more.
+
+Find (`API.prepareFor`, when asked to prepare) does only what its signals need (`printSignals`, `detailSignals`). With AND and
+at least one quick signal, the quick ones choose the photos (`Duplicates.candidates`) and only those are fingerprinted.
+A file changed since it was listed is listed again (details and fingerprints again). Size, type and file name signals
+work on listed photos.
+
+**Check with pHash** (Review, `/api/check`, `groups`): fingerprints only the photos of these groups, then
+`Duplicates.confirm`: all the same picture: the group gets `phash`; some: each picture gets its own group and the other
+photos stay together; none: the group stays, shown as different. It is not split when a photo of it is discarded, or
+when the only photo left over could not be compared: that photo would silently leave Review.
 
 ## Photos library at a path (`library`)
 
@@ -201,8 +215,8 @@ horizontal pass first), 2-D DCT, n×n lowest frequencies above their median (n =
 Pillow could not open) are hashed from an upright 1024-px rendering. Checked on samples of the 1.x catalog: 97–100%
 within 4 bits of the 1.x hash, most equal; HEIC differs by a few bits because Apple's decoder and libheif differ.
 So `phash` (the same picture) is 256-bit hashes within 4 bits (`sameDistance`), found through 5 slices of the hash.
-Signals (`Duplicates.signals`): `phash`, `fuzzy`, `dims`, `date`, `type`, `size`, `name`, `blank`; they and the scores are
-as in 1.x: score = 10 + others when the 256-bit hashes match, else the number of matching signals; `fuzzy` = 64-bit
+Signals (`Duplicates.signals`): `phash`, `fuzzy`, `dims`, `date`, `type`, `size`, `name`, `samename`, `blank`; they and the scores are
+as in 1.x, but for `samename` (file name whatever the date; the original name in a library), which counts once with `name`: score = 10 + others when the 256-bit hashes match, else the number of matching signals; `fuzzy` = 64-bit
 hashes within 10 bits (pairs sharing one of 8 bytes are checked); `blank` = fewer than 10 bits set. "Keep settled
 groups" leaves groups with exactly one kept photo as they are.
 

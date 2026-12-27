@@ -12,11 +12,11 @@ const bytes = n => !n ? "0 B" : n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).t
 const when = s => s ? new Date(s).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "never";
 const $ = id => document.getElementById(id);
 
-const SIGNALS = ["phash", "fuzzy", "dims", "date", "type", "size", "name", "blank"];
-const SIG = { phash: "pHash", fuzzy: "Fuzzy", dims: "Dims", date: "Date", type: "Type", size: "Size", name: "Name", blank: "Blank" };
+const SIGNALS = ["phash", "fuzzy", "dims", "date", "type", "size", "name", "samename", "blank"];
+const SIG = { phash: "pHash", fuzzy: "Fuzzy", dims: "Dims", date: "Date", type: "Type", size: "Size", name: "Name", samename: "File name", blank: "Blank" };
 const SIG_HELP = { phash: "the same picture (perceptual hash)", fuzzy: "nearly the same picture (light edits, other compression)",
   dims: "same width and height (either way round)", date: "same capture date and time, to the second", type: "same file type", size: "same file size",
-  name: "same file name and capture minute", blank: "nearly uniform pictures (black frames, blank scans)" };
+  name: "same file name and capture minute", samename: "same file name, whatever the date (many different photos share one: confirm with pHash)", blank: "nearly uniform pictures (black frames, blank scans)" };
 const KIND = { local: "Local catalog", folder: "Folder", lightroom: "Lightroom catalog", library: "Photos library", photos: "System Photos library" };
 
 // A dialog over the page: resolves with { value: the button's value (null: cancelled), input: the text typed }.
@@ -79,7 +79,10 @@ async function load() {
   try {
     [S, CATS, JOB] = await Promise.all([get("state"), get("catalogs"), get("job")]);
     SCOPE = SCOPE.filter(id => CATS.some(c => c.id === id));
-    if (route() === "review") [GROUPS, PRESETS] = await Promise.all([get("groups"), get("presets")]);
+    if (route() === "review") {
+      [GROUPS, PRESETS] = await Promise.all([get("groups"), get("presets")]);
+      if (ACTIVE != null) DETAIL = GROUPS.some(g => g.id === ACTIVE) ? await get("group/" + ACTIVE) : null;     // a check may have split it
+    }
     if (route() === "clean") PENDING = null;
     if (route() === "catalogs") { FOUND = await get("found"); SH = await post("shared/view"); COVER = null; }
     if (route() === "catalog") await loadCatalog();
@@ -117,7 +120,7 @@ async function act(fn, ok) {
 // Duplicates: one job in three steps.
 function stepsBar(r) {
   const st = (k, n, t) => `<a href="#/${k}" class="${r === k ? "on" : ""}"><b>${n}</b> ${t}</a>`;
-  return `<nav class="steps"><span class="sub">Photos</span>${st("find", 1, "Prepare & find")}<span>›</span>${st("review", 2, "Review")}
+  return `<nav class="steps"><span class="sub">Photos</span>${st("find", 1, "Find")}<span>›</span>${st("review", 2, "Review")}
     <span class="sub" style="margin-left:18px">Videos</span>${st("videos", "", "Same size")}<span style="margin-left:18px">›</span>${st("clean", "", "Clean & export")}</nav>`;
 }
 
@@ -413,7 +416,7 @@ function exploreResults() {
   if (XERR) return `<p class="warnt">${esc(XERR)}</p>`;
   if (!XR) return `<p class="sub">Loading…</p>`;
   const card = (h, i) => photoCard(h.photo, { pick: { on: xOn(h.photo.id), click: `actions.xPick(${i}, event.shiftKey)` }, tip: h.keywords.length ? "Keywords: " + h.keywords.join(", ") : "",
-    date: !h.date ? "no date" : h.file_date ? `<span title="The file's date: when it was taken is not known (Prepare, in Duplicates, reads it)">file ${esc(h.date.slice(0, 10))}</span>` : esc(h.date.slice(0, 10)),
+    date: !h.date ? "no date" : h.file_date ? `<span title="The file's date: when it was taken is not known (Read details, in Duplicates → Find, reads it)">file ${esc(h.date.slice(0, 10))}</span>` : esc(h.date.slice(0, 10)),
     more: h.catalogs.map(c => `<a class="pill" href="#/catalog/${c.id}" title="Open ${esc(c.name)}" onclick="event.stopPropagation()">${esc(c.name)}</a>`).join(" ") + h.tags.map(t => ` <span class="pill ok" title="Tag">${esc(t)}</span>`).join("") });
   const left = XR.total - XR.photos.length;
   return `${XR.total ? `<div class="phs" id="xphs">${XR.photos.map(card).join("")}</div>` : `<div class="empty">${xAsked() || XQ.catalogs.length ? "No photos found." : "The catalogs have no photos yet."}</div>`}
@@ -466,32 +469,39 @@ function videosPage() {
 // ---------- find ----------
 
 let FIND = { signals: ["phash"], logic: "OR", keep: true }, READY = null;
-// what each signal needs: the fingerprints (Prepare), the details (Prepare), or only the list
-const NEEDS = { phash: "prep", fuzzy: "prep", date: "prep", dims: "prep", blank: "prep", name: "prep" };
+// what each signal needs besides the list: the details (quick to read) or the fingerprints (slow)
+const NEEDS = { phash: "prints", fuzzy: "prints", blank: "prints", date: "details", dims: "details", name: "details" };
 function findPage() {
-  const st = S.stats, rd = READY || { photos: 0, prepared: 0, here: 0, elsewhere: 0 };
-  const needPrep = FIND.signals.some(k => NEEDS[k]) && rd.here > 0;
-  const pct = rd.photos ? Math.floor(100 * rd.prepared / rd.photos) : 100;
-  const prep = `<div class="card" style="margin-top:14px"><div class="hd" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-      <div><div class="lbl">Prepare</div><b>${pct}%</b> of ${num(rd.photos)} photos prepared
-        ${rd.here ? ` · <b>${num(rd.here)}</b> to prepare on this Mac` : ""}${rd.elsewhere ? ` · <span class="sub">${num(rd.elsewhere)} on another Mac or a drive not connected</span>` : ""}</div>
-      ${rd.here ? `<button ${S.busy ? "disabled" : ""} onclick="actions.prepare()">Prepare ${num(rd.here)} photos</button>` : `<span class="pill ok">ready</span>`}</div>
-      <p class="sub" style="margin:6px 0 0">Preparing opens each photo once: it reads its details (capture date, camera, dimensions) and makes its fingerprints, to compare pictures by their content.
-      It takes a while on a big drive; stop it any time, it goes on where it stopped. Photos not prepared are compared by name, size and type only.</p></div>`;
+  const none = { ready: 0, here: 0, elsewhere: 0 }, st = S.stats, rd = READY || { photos: 0, details: none, prints: none };
+  const prints = FIND.signals.some(k => NEEDS[k] === "prints"), quick = FIND.signals.filter(k => NEEDS[k] !== "prints");
+  // all must match: the quick signals choose the photos, only those are fingerprinted
+  const some = prints && FIND.logic === "AND" && quick.length > 0, all = prints && !some;
+  const needDetails = rd.details.here > 0 && FIND.signals.some(k => NEEDS[k] === "details");
+  const needPrep = needDetails || prints && rd.prints.here > 0;
+  const label = !needPrep ? "Find duplicates" : some ? "Find, fingerprinting only the candidates"
+    : all && rd.prints.here ? `Make ${num(rd.prints.here)} fingerprints and find` : `Read ${num(rd.details.here)} details and find`;
+  const row = (x, title, what, text, click) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:8px">
+      <div><div class="lbl">${title}</div><b>${rd.photos ? Math.floor(100 * x.ready / rd.photos) : 100}%</b> of ${num(rd.photos)} photos${x.elsewhere ? ` · <span class="sub">${num(x.elsewhere)} on another Mac or a drive not connected</span>` : ""}
+        <div class="sub">${text}</div></div>
+      ${x.here ? `<button style="flex:none" ${S.busy ? "disabled" : ""} onclick="${click}">${what} ${num(x.here)}</button>` : `<span class="pill ok" style="flex:none">ready</span>`}</div>`;
+  const prep = `<div class="card" style="margin-top:14px">
+      ${row(rd.details, "Details", "Read", "Capture date, camera, dimensions. Quick: read when a folder is added or refreshed.", "actions.prepare(false)")}
+      ${row(rd.prints, "Fingerprints", "Make", "To compare pictures by their content. Slow: each whole picture is read; stop any time, it goes on where it stopped. Not needed for all photos: see below.", "actions.prepare(true)")}</div>`;
   return `${prep}<div class="cols" style="margin-top:14px"><div class="card">
       <div class="lbl">Photos are grouped when they share</div>
-      ${SIGNALS.map(k => `<div><label class="ck"><input type="checkbox" ${FIND.signals.includes(k) ? "checked" : ""} onchange="FIND.signals = this.checked ? [...FIND.signals, '${k}'] : FIND.signals.filter(x => x !== '${k}'); render()"> <b>${SIG[k]}</b></label><span class="sub">${SIG_HELP[k]}${NEEDS[k] && rd.prepared < rd.photos ? " · needs Prepare" : ""}</span></div>`).join("")}
+      ${SIGNALS.map(k => `<div><label class="ck"><input type="checkbox" ${FIND.signals.includes(k) ? "checked" : ""} onchange="FIND.signals = this.checked ? [...FIND.signals, '${k}'] : FIND.signals.filter(x => x !== '${k}'); render()"> <b>${SIG[k]}</b></label><span class="sub">${SIG_HELP[k]}${NEEDS[k] && rd[NEEDS[k]].ready < rd.photos ? ` · needs ${NEEDS[k] === "prints" ? "fingerprints" : "details"}` : ""}</span></div>`).join("")}
       <div class="lbl" style="margin-top:12px">Logic</div>
-      <label class="ck"><input type="radio" name="lg" ${FIND.logic === "OR" ? "checked" : ""} onchange="FIND.logic='OR'"> any of them (OR)</label>
-      <label class="ck"><input type="radio" name="lg" ${FIND.logic === "AND" ? "checked" : ""} onchange="FIND.logic='AND'"> all of them (AND)</label>
+      <label class="ck"><input type="radio" name="lg" ${FIND.logic === "OR" ? "checked" : ""} onchange="FIND.logic='OR'; render()"> any of them (OR)</label>
+      <label class="ck"><input type="radio" name="lg" ${FIND.logic === "AND" ? "checked" : ""} onchange="FIND.logic='AND'; render()"> all of them (AND)</label>
+      <p class="sub" style="margin:6px 0 0">${some ? `Photos are first compared by ${quick.map(k => SIG[k]).join(" and ")}; only those that match are fingerprinted.` : prints && quick.length ? "With OR every photo needs its fingerprint. To fingerprint only the likely copies, choose AND, or leave pHash out and check the groups in Review." : !prints ? "In Review, Check with pHash compares the pictures of the groups found." : ""}</p>
       <div style="margin-top:12px"><label class="ck"><input type="checkbox" ${FIND.keep ? "checked" : ""} onchange="FIND.keep=this.checked"> Keep the groups already decided (one photo kept) as they are</label></div>
-      <div class="btns"><button class="primary" ${S.busy ? "disabled" : ""} onclick="actions.find(${needPrep})">${needPrep ? `Prepare ${num(rd.here)} photos and find` : "Find duplicates"}</button>
-        ${needPrep ? `<button ${S.busy ? "disabled" : ""} onclick="actions.find(false)" title="Only the photos already prepared are compared by these signals">Find now</button>` : ""}</div>
+      <div class="btns"><button class="primary" ${S.busy ? "disabled" : ""} onclick="actions.find(${needPrep})">${label}</button>
+        ${needPrep ? `<button ${S.busy ? "disabled" : ""} onclick="actions.find(false)" title="With the details and fingerprints there are now">Find now</button>` : ""}</div>
     </div><div class="card"><div class="lbl">So far</div><dl>
       ${S.search ? `<dt>Last search</dt><dd>${when(S.search.at)}, in ${S.search.catalogs.length ? S.search.catalogs.map(esc).join(", ") : "all catalogs"}</dd>` : ""}
       <dt>Photos</dt><dd>${num(st.photos)}</dd><dt>Groups</dt><dd>${num(st.groups)} <a href="#/review">review →</a></dd>
       <dt>Kept</dt><dd>${num(st.keep)}</dd><dt>Discarded</dt><dd>${num(st.discard)} (${bytes(st.discard_bytes)})</dd></dl>
-      <p class="sub">A search replaces the groups of the last one, except those already decided. Every group gets all eight signals, so Review can filter on any of them. Groups whose pictures match by content come first.
+      <p class="sub">A search replaces the groups of the last one, except those already decided. Every group gets all nine signals, so Review can filter on any of them. Groups whose pictures match by content come first.
       Pictures with no preview on any Mac (videos, photos only in iCloud) are compared by their details only.</p></div></div>`;
 }
 
@@ -522,18 +532,28 @@ function hiddenNote(list) {
   return parts.length ? ` (${parts.join(", ")} hidden)` : "";
 }
 
+// Whether the pictures of a group are still to be compared, and what comparing them said.
+const toCheck = g => !g.signals.phash && !g.accepted && g.unchecked > 0;
+function checkNote(g) {
+  if (g.signals.phash) return "";
+  if (g.unchecked) return `<div class="sub" title="No fingerprint yet, or the photo can't be read from here">${g.unchecked === g.n ? "pictures not compared" : `${num(g.unchecked)} not compared`}</div>`;
+  if (g.match === 0) return `<div class="sub warnt" title="The pHash says that these are different pictures. It can miss crops and heavy edits.">checked: different pictures</div>`;
+  return g.match > 0 ? `<div class="sub warnt" title="The pHash says that only some of these are the same picture">checked: only some the same</div>` : "";
+}
+
 function reviewPage() {
   const list = visible(), st = S.stats;
   const dots = g => `<span class="dots">${SIGNALS.map(k => `<i class="${g.signals[k] ? "y" : ""} ${k === "phash" ? "ph" : k === "fuzzy" ? "fz" : ""}" title="${SIG[k]}"></i>`).join("")}</span>`;
   const chip = (on, click, label, title) => `<span class="sf ${on ? "on" : ""}" title="${esc(title)}" onclick="${click}; render()">${label}</span>`;
   return `<div class="rv-tools"><span class="sub">${num(GROUPS.length)} groups · ${num(st.keep)} kept · ${num(st.discard)} discarded (${bytes(st.discard_bytes)})${S.search?.catalogs.length ? ` · searched in ${S.search.catalogs.map(esc).join(", ")}` : ""}</span>
+      ${(ids => ids.length ? `<button ${S.busy ? "disabled" : ""} title="Makes the fingerprints of the photos of the groups listed (not of all photos) and compares their pictures. A group with different pictures is split. Decisions stay." onclick="actions.check(visible().filter(toCheck).map(g => g.id))">Check ${num(ids.length)} group${ids.length === 1 ? "" : "s"} with pHash</button>` : "")(list.filter(toCheck))}
       ${st.discard_outside ? `<span class="warnt" title="Discards of photos that are in no group (decided before the last Find duplicates). Clean & export still handles them.">· ${num(st.discard_outside)} of them in no group</span>` : ""}</div>
     ${MODE === "seq" ? seqPanel() : flowPanel()}
     <div class="rv"><div class="rv-left">
       <div class="sigf vt">${chip(SHOW_SETTLED, "SHOW_SETTLED=!SHOW_SETTLED", "Show settled", "Also list the groups with one photo left")}${chip(SHOW_ACCEPTED, "SHOW_ACCEPTED=!SHOW_ACCEPTED", "Show accepted", "Also list the groups you accepted as not duplicates (all photos kept)")}${chip(HIDE_DISCARDED, "HIDE_DISCARDED=!HIDE_DISCARDED", "Hide discarded", "Hide the discarded photos of a group")}</div>
       <div class="sub" style="padding:6px 12px;border-bottom:1px solid var(--ln)">${num(list.length)} groups listed${hiddenNote(list)}</div>
       <div class="glist" id="glist">${list.map(g => `<div class="gi ${ACTIVE === g.id ? "on" : ""}" onclick="actions.open(${g.id})">
-          <div class="nm">${g.accepted ? `<span class="pill ok">accepted</span> ` : ""}${esc(g.label || "group " + g.id)}</div><div class="sub">${g.n} photos${g.discards ? `, ${g.discards} discarded` : ""}${dots(g)}</div></div>`).join("")
+          <div class="nm">${g.accepted ? `<span class="pill ok">accepted</span> ` : ""}${esc(g.label || "group " + g.id)}</div><div class="sub">${g.n} photos${g.discards ? `, ${g.discards} discarded` : ""}${dots(g)}</div>${checkNote(g)}</div>`).join("")
           || `<div class="empty">${GROUPS.length ? "No group to list." : `No groups yet: <a href="#/find">find duplicates</a>.`}</div>`}</div>
     </div><div class="rv-right" id="detail">${detailHtml()}</div></div>`;
 }
@@ -710,6 +730,7 @@ function detailHtml() {
     ${DETAIL.accepted ? `<div class="sub" style="margin:6px 0"><span class="pill ok">Accepted</span> Not duplicates: all photos kept for good; hidden from the list and left alone by rules.
       <a href="javascript:void(0)" onclick="actions.accept(${DETAIL.id}, true)">Undo</a></div>` : ""}
     <div class="sigs">${SIGNALS.map(k => `<span class="sig ${DETAIL.signals[k] ? "y" : ""}" title="${SIG_HELP[k]}">${DETAIL.signals[k] ? "✓" : "✗"} ${SIG[k]}</span>`).join("")}</div>
+    ${checkNote({ ...DETAIL, n: ps.length })}${toCheck(DETAIL) ? `<div class="btns"><button ${S.busy ? "disabled" : ""} onclick="actions.check([${DETAIL.id}])">Check with pHash</button></div>` : ""}
     <div class="cards">${ps.map(card).join("")}</div>`;
 }
 
@@ -794,11 +815,12 @@ function helpPage() {
     Open one to see its photos by folder (a Photos library: by month) and what needs attention: photos missing (say where the folder is now, and the Lightroom catalog is changed to point there), and photos also in another catalog (take them out of one).
     A Lightroom catalog is changed only with Lightroom closed, after a backup.</p>
     <p><b>Explore.</b> Finds photos in all the catalogs, or those you choose, by name, folder, date, tag, keyword and any other detail (camera, rating, size…), on drives not connected too. A photo whose capture date is not known is found by its file's date.
-    Click photos to choose them, then give them <b>tags</b> (PhotoCatalog's own), a <b>Lightroom</b> keyword or collection, put them in a <b>Photos</b> album or a local catalog, or copy them to a folder. Details of files are known after Prepare; those of Lightroom and Photos at once.</p>
+    Click photos to choose them, then give them <b>tags</b> (PhotoCatalog's own), a <b>Lightroom</b> keyword or collection, put them in a <b>Photos</b> album or a local catalog, or copy them to a folder. Details of files are read when a folder is added; those of Lightroom and Photos at once.</p>
     <p><b>Backup Manager keeps the files.</b> Its drives and Mac folders are where a local catalog's folders are chosen, connected or not, and where the files of the catalogs are looked up. What PhotoCatalog moves is reported to it. After moving files in Finder, scan there, or Refresh a catalog here.
     Its folders are in PhotoCatalog only once a catalog has them.</p>
     <p><b>Videos.</b> Duplicates → Videos lists videos of exactly the same size. Clean compares their content before it moves one. Videos in Final Cut libraries are only shown.</p>
-    <p><b>Duplicates.</b> In all the catalogs, or those you choose. <b>1. Prepare & find</b>: Prepare opens each photo once to read its details and make its fingerprints (stop and continue any time), then Find groups photos by the signals you choose. <b>2. Review</b> shows each group side by side (differences in red): keep or discard,
+    <p><b>Duplicates.</b> In all the catalogs, or those you choose. <b>1. Find</b> groups photos by the signals you choose. Some need the photos' <b>details</b> (quick, read when a folder is added), some their <b>fingerprints</b> (slow: the whole picture is read; stop and continue any time).
+    To fingerprint only the likely copies, choose quick signals and pHash with “all of them (AND)”, or find by quick signals and then <b>Check with pHash</b> in Review. <b>2. Review</b> shows each group side by side (differences in red): keep or discard,
     one by one, or with a flow: rules applied in order, saved as presets. <b>3. Clean</b> does something with the discards, never deleting them.</p>
     <p><b>Several Macs.</b> The catalog is a branch of your private data repository (folder ${esc(S?.data_folder)}); <b>Sync</b> commits, pulls and pushes.
     Every Mac has a name you choose (<b>PhotoCatalog → This Mac's Name…</b>; kept in <code>/Users/Shared/.machine-name</code>, shared with your other apps, never synced).
@@ -972,7 +994,8 @@ window.actions = {
   addPath: path => act(() => post("add", { kind: "folder", path }), r => `Added ${r.name}: its photos are listed.`),
   rename: (id, name, local) => { const n = prompt("Name of the catalog", name); if (n) act(() => local ? post("catalog/rename", { id, name: n }) : post("rename-source", { source: id, name: n })); },
   find: prepare => act(() => post("find", { signals: FIND.signals, logic: FIND.logic, keep_resolved: FIND.keep, prepare: !!prepare, catalogs: SCOPE })),
-  prepare: () => act(() => post("prepare", { catalogs: SCOPE })),
+  prepare: fingerprints => act(() => post("prepare", { catalogs: SCOPE, fingerprints })),
+  check: ids => act(() => post("check", { groups: ids })),
   open: async id => {
     ACTIVE = id;
     try { DETAIL = await get("group/" + id); } catch (e) { ERR = e.message; }

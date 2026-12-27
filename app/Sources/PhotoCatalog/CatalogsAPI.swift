@@ -265,6 +265,11 @@ extension API {
                 try cat.updateCatalog(l.id) { c in var m = c.marks(sid); m.set(dir, true); c.set(sid, m) }
                 git.commit("\(l.name): take in \(path)")
             }
+            // a folder that was in the lists already (else the task that lists it reads them)
+            let its = Set(cat.catalogs[l.id]?.folders.map(\.source) ?? [])
+            if !busy, detailsWaiting(its) {
+                _ = try start("Reading details", commit: { "Read details: \($0)" }) { [self] job in try prepare(job, catalogs: [l.id], fingerprints: false) }
+            }
             onChange()
             return try json(["name": u.lastPathComponent])
         case "map-check":
@@ -320,7 +325,7 @@ extension API {
                     job.say("\(s.name): \(r)"); out.append("\(s.name): \(r)")
                 }
                 for s in list where !Place.sourceHere(s) { job.say("\(s.name) is on \(Place.label(s, nil)): not refreshed") }
-                return out.joined(separator: "; ") + (here.count < list.count ? "; \(list.count - here.count) not here now" : "")
+                return out.joined(separator: "; ") + readDetails(job, Set(here.map(\.id))) + (here.count < list.count ? "; \(list.count - here.count) not here now" : "")
             }
         case "take-out": return try takeOut(id, body)
         case "stay":
@@ -379,7 +384,7 @@ extension API {
             try cat.updateSource(new.id) { $0.imported = isoNow() }
             // once its files are known: what was known of them in another place can come with them
             try then(new.id, "")
-            return r
+            return r + readDetails(job, [new.id])
         }
     }
 

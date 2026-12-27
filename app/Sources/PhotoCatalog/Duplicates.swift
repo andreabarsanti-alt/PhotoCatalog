@@ -1,14 +1,17 @@
 import Foundation
 
-/// Groups photos that look like copies of each other. Eight signals are computed for every group:
+/// Groups photos that look like copies of each other. Nine signals are computed for every group:
 ///   phash  256-bit perceptual hashes within 4 bits (the same picture)   fuzzy  64-bit hashes within 10 bits
 ///   dims   same width × height (either way)     date   same capture date
 ///   type   same file type                        size   same file size
 ///   name   same file name stem, same minute      blank  all pictures nearly uniform
+///   samename  same file name stem, whatever the date (cheap candidates, to confirm with the pHash)
 /// OR joins photos that share any chosen signal; AND only those that share all of them.
 /// Score: 10 + the other signals when the pHash matches, else the number of other signals.
 enum Duplicates {
-    static let signals = ["phash", "fuzzy", "dims", "date", "type", "size", "name", "blank"]
+    static let signals = ["phash", "fuzzy", "dims", "date", "type", "size", "name", "samename", "blank"]
+    /// Signals that need the fingerprints, and those that need the details; the others need only the list.
+    static let printSignals: Set<String> = ["phash", "fuzzy", "blank"], detailSignals: Set<String> = ["dims", "date", "name"]
     static let fuzzyDistance = 10
     /// The same file hashed by 1.x (Pillow, libheif) and by this app (ImageIO) can differ by a couple of bits.
     static let sameDistance = 4
@@ -17,6 +20,8 @@ enum Duplicates {
     struct Item { let id: String; let p: Photo
         var dims: String? { guard let w = p.w, let h = p.h, w > 0, h > 0 else { return nil }; return "\(min(w, h))x\(max(w, h))" }
         var stems: Set<String> { Set([p.name, p.orig].compactMap { $0.map { ($0 as NSString).deletingPathExtension.lowercased() } }.filter { !$0.isEmpty }) }
+        /// The name it was taken with: a library names its files by UUID.
+        var stem: String? { (p.orig ?? p.name).map { ($0 as NSString).deletingPathExtension.lowercased() }.flatMap { $0.isEmpty ? nil : $0 } }
         var blank: Bool { p.hash.map { PHash.bits($0) < Duplicates.blankBits } ?? false }
         var small: UInt64? { p.hash8.flatMap { UInt64($0, radix: 16) } }
     }
@@ -29,9 +34,9 @@ enum Duplicates {
         case "type": return x.p.type?.uppercased()
         case "size": return x.p.size.map(String.init)
         case "name":
-            guard let d = x.p.taken, let fn = x.p.name ?? x.p.orig else { return nil }
-            let s = (fn as NSString).deletingPathExtension.lowercased()
-            return s.isEmpty ? nil : s + "|" + String(d.prefix(16))
+            guard let d = x.p.taken, let s = x.stem else { return nil }
+            return s + "|" + String(d.prefix(16))
+        case "samename": return x.stem
         case "blank": return x.blank ? "1" : nil
         default: return nil
         }
@@ -52,6 +57,7 @@ enum Duplicates {
                 if sig == "name" {
                     guard let d = x.p.taken else { continue }
                     for s in x.stems { add(s + "|" + String(d.prefix(16)), i) }
+                } else if sig == "samename" { for s in x.stems { add(s, i) }
                 } else if let k = key(sig, x) { add(k, i) }
             }
         }
@@ -136,13 +142,14 @@ enum Duplicates {
         if phash { outer: for i in 0..<hashes.count { for j in (i + 1)..<hashes.count where PHash.distance(hashes[i], hashes[j]) > sameDistance { phash = false; break outer } } }
         let dims = same(g.map(\.dims)), date = same(g.map(\.p.taken))
         let type = same(g.map { $0.p.type?.uppercased() }), size = same(g.map(\.p.size))
-        let name = same(g.map { $0.p.taken.map { String($0.prefix(16)) } }) && !g.map(\.stems).reduce(g[0].stems) { $0.intersection($1) }.isEmpty
+        let samename = !g.map(\.stems).reduce(g[0].stems) { $0.intersection($1) }.isEmpty
+        let name = samename && same(g.map { $0.p.taken.map { String($0.prefix(16)) } })
         let small = g.compactMap(\.small)
         var fz = false
         if small.count >= 2 { outer: for i in 0..<small.count { for j in (i + 1)..<small.count where (small[i] ^ small[j]).nonzeroBitCount <= fuzzyDistance { fz = true; break outer } } }
         let blank = g.allSatisfy(\.blank)
-        let others = [dims, date, type, size, name, fz].filter { $0 }.count
-        return (phash ? 10 + others : others, ["phash": phash, "fuzzy": fz, "dims": dims, "date": date, "type": type, "size": size, "name": name, "blank": blank])
+        let others = [dims, date, type, size, samename, fz].filter { $0 }.count
+        return (phash ? 10 + others : others, ["phash": phash, "fuzzy": fz, "dims": dims, "date": date, "type": type, "size": size, "name": name, "samename": samename, "blank": blank])
     }
 
     /// Photos in groups already settled (exactly one file kept; records of the same file in several sources count once).
@@ -158,27 +165,76 @@ enum Duplicates {
         Set(ids.map { id in ([id] + (twins[id] ?? [])).min()! }).count
     }
 
+    /// The photos a search compares. Videos have their own, simpler way (Videos.swift).
+    private static func items(_ cat: Catalog, _ excluded: Set<String>, _ catalogs: [String]?) -> [Item] {
+        let inScope = cat.inScope(catalogs)
+        return cat.all().filter { $0.2.video != true && !excluded.contains($0.0) && inScope($0.0) }.map { Item(id: $0.0, p: $0.2) }
+    }
+
+    /// The photos that share all of the quick signals with another one: only they need fingerprints when all signals must match (AND).
+    static func candidates(_ cat: Catalog, signals: [String], keepResolved: Bool, catalogs: [String]?) -> Set<String> {
+        cat.lock.lock(); defer { cat.lock.unlock() }
+        let items = items(cat, keepResolved ? resolved(cat) : [], catalogs)
+        return Set(groupAnd(items, signals).joined().map { items[$0].id })
+    }
+
+    /// The photos of a group that show the same picture, together (two or more each).
+    static func pictures(_ g: [Item]) -> [[Int]] { groupOr(g, ["phash"]).map { $0.sorted() }.sorted { $0[0] < $1[0] } }
+
+    /// Compares the pictures of groups found by other signals, once their fingerprints are made. A group whose pictures are
+    /// not all the same is split: each picture gets its own group, the other photos stay together. It is left whole when
+    /// that would hide a photo nobody looked at: one not compared (no fingerprint) left alone, or one already discarded.
+    static func confirm(_ cat: Catalog, groups ids: Set<Int>) throws -> String {
+        cat.lock.lock(); defer { cat.lock.unlock() }
+        var out: [Group] = [], next = (cat.groups.map(\.id).max() ?? 0) + 1
+        var same = 0, split = 0, different = 0, unchecked = 0, whole = 0
+        for g in cat.groups {
+            let items = g.photos.compactMap { id in cat.photo(id).map { Item(id: id, p: $0.1) } }
+            guard ids.contains(g.id), items.count >= 2 else { out.append(g); continue }
+            func group(_ id: Int, _ x: [Item]) -> Group {
+                let (s, sg) = score(x)
+                return Group(id: id, score: s, signals: sg, photos: x.map(\.id), match: pictures(x).reduce(0) { $0 + $1.count })
+            }
+            let sets = pictures(items), matched = Set(sets.joined())
+            let rest = items.indices.filter { !matched.contains($0) }.map { items[$0] }
+            if items.contains(where: { $0.p.hash == nil }) { unchecked += 1 }
+            else if sets.isEmpty { different += 1 }
+            else if sets.count == 1 && rest.isEmpty { same += 1 }
+            if sets.isEmpty || (sets.count == 1 && rest.isEmpty) { out.append(group(g.id, items)); continue }
+            if rest.count == 1 && rest[0].p.hash == nil || g.photos.contains(where: { cat.decisions[$0]?.action == "discard" }) {
+                whole += 1; out.append(group(g.id, items)); continue
+            }
+            split += 1
+            for (n, x) in (sets.map { $0.map { items[$0] } } + (rest.count >= 2 ? [rest] : [])).enumerated() {
+                out.append(group(n == 0 ? g.id : next, x)); if n > 0 { next += 1 }
+            }
+        }
+        cat.groups = out
+        try cat.saveGroups()
+        return ["\(same) groups are the same picture", "\(different) are different pictures", split > 0 ? "\(split) split by picture" : "",
+                whole > 0 ? "\(whole) partly the same, left whole (a photo is discarded or can't be compared)" : "",
+                unchecked > 0 ? "\(unchecked) with photos that can't be compared now" : ""].filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
     /// Replaces the groups. `keepResolved`: settled groups stay as they are and their photos are left out.
     static func find(_ cat: Catalog, signals sigs: [String], and: Bool, keepResolved: Bool, catalogs: [String]? = nil, job: Job) throws -> (groups: Int, photos: Int) {
         cat.lock.lock(); defer { cat.lock.unlock() }
         let excluded = keepResolved ? resolved(cat) : []
         try cat.pruneGroups()
-        let inScope = cat.inScope(catalogs)
-        // videos have their own, simpler way (Videos.swift)
-        let items = cat.all().filter { $0.2.video != true && !excluded.contains($0.0) && inScope($0.0) }.map { Item(id: $0.0, p: $0.2) }
+        let items = items(cat, excluded, catalogs)
         job.say("\(items.count) photos compared" + (excluded.isEmpty ? "" : "; \(excluded.count) in settled groups kept as they are"))
         let raw = and ? groupAnd(items, sigs) : groupOr(items, sigs)
-        var scored: [(Int, [String: Bool], [String])] = []
+        var scored: [(Int, [String: Bool], [String], Int)] = []
         for ix in raw {
             let g = ix.map { items[$0] }
             let (s, sg) = score(g)
-            scored.append((s, sg, g.map { $0.id }.sorted()))
+            scored.append((s, sg, g.map { $0.id }.sorted(), pictures(g).reduce(0) { $0 + $1.count }))
         }
         scored.sort { a, b in a.0 != b.0 ? a.0 > b.0 : a.2[0] < b.2[0] }
         let kept = keepResolved ? cat.groups.filter { $0.photos.contains { excluded.contains($0) } } : []
         var next = (kept.map(\.id).max() ?? 0) + 1
         var groups = kept
-        for (s, sg, ids) in scored { groups.append(Group(id: next, score: s, signals: sg, photos: ids)); next += 1 }
+        for (s, sg, ids, n) in scored { groups.append(Group(id: next, score: s, signals: sg, photos: ids, match: n)); next += 1 }
         cat.groups = groups
         try cat.saveGroups()
         try cat.saveSearch(Search(at: isoNow(), signals: sigs, and: and, catalogs: catalogs?.isEmpty == false ? catalogs : nil))

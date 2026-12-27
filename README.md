@@ -44,8 +44,8 @@ Requires macOS 13 or later; runs on Apple silicon and Intel Macs (universal).
 ### Explore
 
 Find photos in all the catalogs at once, or in those you choose: by file name or folder (any words, in any order), date
-(from, to; a year or a month is enough), tag or keyword, and any other detail: camera, lens, rating, type, size, location… Each photo shows the catalogs it is in. Drives need not be connected. Until a photo is
-prepared (see Duplicates) and its capture date known, its file's date is used.
+(from, to; a year or a month is enough), tag or keyword, and any other detail: camera, lens, rating, type, size, location… Each photo shows the catalogs it is in. Drives need not be connected. Until a photo's
+details are read (see Duplicates) and its capture date known, its file's date is used.
 
 Choose some of the photos found, or all, and:
 
@@ -58,9 +58,13 @@ Choose some of the photos found, or all, and:
 
 In all the catalogs, or those chosen under **Look in**. Photos in no catalog take no part.
 
-- **1 Prepare & find**: Prepare opens each photo once (details, fingerprints; stop and continue any time), Find groups
-  photos by any of eight signals.
-- **2 Review**: groups side by side; keep or discard by hand or with flows of rules.
+- **1 Find** groups photos by any of nine signals. Some need the photos' details (capture date, dimensions: quick, read
+  when a folder is added), some their fingerprints (pHash, the picture itself: slow; stop and continue any time).
+  - Everything by content: make all the fingerprints, find by pHash.
+  - Only the likely copies: choose quick signals (File name, Date, Size…) **and** pHash with AND. Only the photos the
+    quick signals match are fingerprinted.
+- **2 Review**: groups side by side; **Check with pHash** compares the pictures of the groups listed, or of one, and
+  splits those with different pictures; keep or discard by hand or with flows of rules.
 - **Videos**: videos of exactly the same size, whatever their names; choose which place keeps its copy, no drive needed.
 - **Clean & export**:
   - Folder discards are moved to a folder you choose (by date). Those a Lightroom catalog lists are first put in a

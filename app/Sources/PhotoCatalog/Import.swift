@@ -37,7 +37,7 @@ enum Importer {
 
     /// Reads files in parallel; `existing` photos whose size and date are unchanged are kept as they are (resume).
     /// Saves at most once a minute (Catalog.saveEvery) so an interrupted import continues where it stopped.
-    static func readFiles(_ items: [(path: String, key: String)], into cat: Catalog, source: String, task: Job,
+    static func readFiles(_ items: [(path: String, key: String)], into cat: Catalog, source: String, task: Job, hashing: Bool = true,
                           base: (String) -> Photo? = { _ in nil }) -> ImportResult {
         var r = ImportResult()
         var m = cat.photos[source] ?? [:]
@@ -47,7 +47,7 @@ enum Importer {
         var adopted = 0, refreshed = 0
         for (path, key) in items {
             if let old = m[key], let a = try? fm.attributesOfItem(atPath: path),
-               (a[.size] as? NSNumber)?.int64Value == old.size, old.hash != nil || old.video == true || (old.v ?? 0) >= Media.detailsVersion {
+               (a[.size] as? NSNumber)?.int64Value == old.size, old.hash != nil || old.video == true || (!hashing && (old.v ?? 0) >= Media.detailsVersion) {
                 let mtime = (a[.modificationDate] as? Date).map { Int64($0.timeIntervalSince1970) }
                 if mtime == old.mtime || old.mtime == nil {     // unchanged; no mtime: from a 1.x catalog, same size
                     var p = old
@@ -78,8 +78,9 @@ enum Importer {
             DispatchQueue.concurrentPerform(iterations: slice.count) { i in
                 if task.isCancelled { return }
                 let again = detailsOnly.contains(slice[i].1)
-                var p = autoreleasepool { Media.read(path: slice[i].0, key: slice[i].1, hashing: !again) }
-                if again, var q = p, let old = before[slice[i].1] { q.hash = old.hash; q.hash8 = old.hash8; q.mtime = q.mtime ?? old.mtime; p = q }
+                var p = autoreleasepool { Media.read(path: slice[i].0, key: slice[i].1, hashing: hashing && !again) }
+                if hashing, !again, p?.hash == nil { p?.tried = true }
+                if again, var q = p, let old = before[slice[i].1] { q.hash = old.hash; q.hash8 = old.hash8; q.tried = old.tried; q.mtime = q.mtime ?? old.mtime; p = q }
                 if var q = p, let b = base(slice[i].1) { merge(&q, from: b); p = q }
                 if var q = p, let old = before[slice[i].1], old.sent != nil { q.sent = old.sent; p = q }     // still added to Photos
                 outLock.lock(); out[i] = p; counter += 1; let c = counter; outLock.unlock()
@@ -88,7 +89,7 @@ enum Importer {
             for (i, p) in out.enumerated() {
                 guard let p else {
                     if !task.isCancelled, !fm.fileExists(atPath: slice[i].0) { task.touch(slice[i].0); task.say("No longer there: \(slice[i].0)"); continue }
-                    if !task.isCancelled { r.failed += 1; task.say("Unreadable: \(slice[i].0)"); m[slice[i].1]?.v = Media.detailsVersion }   // tried: not again
+                    if !task.isCancelled { r.failed += 1; task.say("Unreadable: \(slice[i].0)"); m[slice[i].1]?.v = Media.detailsVersion; m[slice[i].1]?.tried = true }   // not again
                     continue
                 }
                 if let old = before[p.key], old.size != p.size || old.mtime != p.mtime { task.touch(slice[i].0) }     // changed since it was listed
@@ -115,15 +116,22 @@ enum Importer {
 
     // MARK: folder
 
-    /// Whether a photo is ready for Find duplicates: its details read and, for a picture, its fingerprints made
-    /// (or tried: a file that can't be decoded is compared by its details only).
-    static func prepared(_ s: Source, _ p: Photo) -> Bool {
+    /// Whether a photo's details (capture date, dimensions, camera) are known. Libraries say them when they are listed.
+    static func detailsRead(_ s: Source, _ p: Photo) -> Bool {
+        s.kind != .folder || p.video == true || (p.v ?? 0) >= Media.detailsVersion      // videos are compared by size
+    }
+
+    /// Whether a picture's fingerprints are made (or tried: a file that can't be decoded is compared by its details only).
+    static func fingerprinted(_ s: Source, _ p: Photo) -> Bool {
+        if p.video == true || p.hash != nil { return true }
         switch s.kind {
-        case .folder: return p.video == true || (p.v ?? 0) >= Media.detailsVersion      // videos are compared by size
-        case .library, .photos: return p.video == true || p.hash != nil || p.v != nil
+        case .folder: return p.tried == true
+        case .library, .photos: return p.v != nil
         case .lightroom: return true
         }
     }
+
+    static func prepared(_ s: Source, _ p: Photo) -> Bool { detailsRead(s, p) && fingerprinted(s, p) }
 
     /// Lists a folder's files from the file system only (name, type, size, dates): fast, no file is opened. A file
     /// unchanged since it was listed keeps what Prepare read; a changed one is listed again (to be prepared again).
@@ -173,12 +181,13 @@ enum Importer {
         return r
     }
 
-    /// Reads the details and makes the fingerprints of a folder's photos not prepared yet (`only`: those of the catalogs asked for).
-    static func prepareFolder(_ s: Source, cat: Catalog, task: Job, only: (String) -> Bool) -> ImportResult {
-        let items = (cat.photos[s.id] ?? [:]).values.filter { !prepared(s, $0) && only(Catalog.id(s.id, $0.key)) }
+    /// Reads the details of a folder's photos not read yet and, with `fingerprints`, makes the fingerprints missing
+    /// (`only`: those asked for). Details need only the start of a file; fingerprints the whole picture (some 30 times slower).
+    static func prepareFolder(_ s: Source, cat: Catalog, task: Job, fingerprints: Bool, only: (String) -> Bool) -> ImportResult {
+        let items = (cat.photos[s.id] ?? [:]).values.filter { !(fingerprints ? prepared(s, $0) : detailsRead(s, $0)) && only(Catalog.id(s.id, $0.key)) }
             .map { ((s.path as NSString).appendingPathComponent($0.key), $0.key) }.sorted { $0.1 < $1.1 }
         guard !items.isEmpty else { return ImportResult() }
-        return readFiles(items, into: cat, source: s.id, task: task)
+        return readFiles(items, into: cat, source: s.id, task: task, hashing: fingerprints)
     }
 
     // MARK: Photos library
@@ -262,9 +271,9 @@ enum Importer {
 
     /// Makes the fingerprints of the Photos library's pictures not prepared yet, from Photos' previews (original
     /// version); `download`: from iCloud when the Mac has none.
-    static func preparePhotos(_ s: Source, cat: Catalog, task: Job, download: Bool = false) throws -> ImportResult {
+    static func preparePhotos(_ s: Source, cat: Catalog, task: Job, download: Bool = false, only: (String) -> Bool) throws -> ImportResult {
         guard Place.sourceHere(s) else { return ImportResult() }
-        let todo = (cat.photos[s.id] ?? [:]).values.filter { !prepared(s, $0) }.map(\.key)
+        let todo = (cat.photos[s.id] ?? [:]).values.filter { !prepared(s, $0) && only(Catalog.id(s.id, $0.key)) }.map(\.key)
         guard !todo.isEmpty else { return ImportResult() }
         try photosAccess()
         var r = ImportResult()

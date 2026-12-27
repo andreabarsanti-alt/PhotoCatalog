@@ -377,7 +377,7 @@ extension API {
         guard Place.sourceHere(s) else { throw AppError("\(s.name) can't be read from here (it is on \(Place.label(s, nil))).") }
         return try start("Backup Manager is scanning \(s.name)", commit: { "Scan \(s.name): \($0)" }) { [self] job in
             job.detail = "Listing files…"
-            return try scanNow(s)
+            return try scanNow(s) + readDetails(job, [s.id])
         }
     }
 
@@ -405,7 +405,7 @@ extension API {
             _ = try bm.ask("/api/volumes/\(id)/scan", [:])
             try cat.follow(bm, job: nil); migrate()
             try then(Catalog.sharedId(id))
-            return "\(cat.photos[Catalog.sharedId(id)]?.count ?? 0) photos"
+            return "\(cat.photos[Catalog.sharedId(id)]?.count ?? 0) photos" + readDetails(job, [Catalog.sharedId(id)])
         }
     }
 }
