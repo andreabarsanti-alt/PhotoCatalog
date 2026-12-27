@@ -137,6 +137,9 @@ or PhotoKit; no picture is opened, so Lightroom matching and the catalog overvie
   rendering. A folder photo that can't be decoded gets `tried`, a library photo `v`: not tried again. Data before 4.3
   has no `tried`: those that failed are tried once more.
 
+`API.readiness` counts both, in all and by drive or Mac (`rows`, named by `Place.label`); `/api/prepare` takes `catalogs` and
+`places`. The same table (`prepCard`) is in Find and in each catalog's page.
+
 Find (`API.prepareFor`, when asked to prepare) does only what its signals need (`printSignals`, `detailSignals`). With AND and
 at least one quick signal, the quick ones choose the photos (`Duplicates.candidates`) and only those are fingerprinted.
 The result says how many photos were not compared, for lack of details or fingerprint, and on which drive or Mac they are

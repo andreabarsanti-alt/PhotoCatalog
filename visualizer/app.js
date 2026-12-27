@@ -216,6 +216,11 @@ function catalogsPage() {
 // ---------- one catalog ----------
 
 const samePlace = () => OPEN && OPEN.row.id === routeId();
+// counted apart: the page does not wait for it
+let PREP = null;
+function loadPrep(id) {
+  post("readiness", { catalogs: [id] }).then(r => { PREP = { ...r, id }; if (routeId() === id && $("prep")) $("prep").innerHTML = r.photos ? prepCard(PREP, id) : ""; }).catch(() => {});
+}
 async function loadCatalog() {
   const id = routeId();
   if (!CATS.some(c => c.id === id)) { OPEN = null; return; }
@@ -223,7 +228,7 @@ async function loadCatalog() {
   const o = await post("catalog/open", { id });
   const kids = Object.fromEntries(await Promise.all(["", ...CT.open].map(async d => [d, await post("catalog/folders", { id, dir: d })])));
   if (id !== routeId()) return;
-  OPEN = o; CT.kids = kids; CT.pick = new Set();
+  OPEN = o; CT.kids = kids; CT.pick = new Set(); loadPrep(id);
   if (CT.filter === "fix" && !fixCount(o)) CT.filter = "";
   if (CT.filter === "multi" && !o.row.multi || CT.filter === "leaving" && !o.row.leaving) CT.filter = "";
   if (o.row.kind === "local") { SH = await post("shared/view", { catalog: id }); if (SHOW_TREE) await loadTree(); }
@@ -249,7 +254,7 @@ function catalogPage() {
         <button class="primary" ${c.photos ? "" : "disabled"} onclick="actions.duplicatesIn(${id})">Find duplicates</button>
         ${local ? (c.photos || c.folders ? `<button ${OFF()} title="List its folders again" onclick="actions.refresh(${id})">Refresh</button>` : "") : c.here ? `<button ${OFF()} onclick="actions.refresh(${id})">${c.read ? "Read again" : "Read"}</button>` : ""}
         <button onclick="actions.rename(${id}, ${name}, ${local})">Rename</button><button class="danger" ${OFF()} onclick="actions.remove(${id}, ${name}, ${local})">Remove</button></div></div>${away}`;
-  return `${head}${local ? foldersBox() : ""}
+  return `${head}${local ? foldersBox() : ""}<div id="prep">${PREP?.id === c.id ? prepCard(PREP, c.id) : ""}</div>
     <nav class="steps">${tab("", "Photos")}${bad ? tab("fix", `To fix <b>${num(bad)}</b>`) : ""}${c.multi ? tab("multi", `Also in another catalog <b>${num(c.multi)}</b>`) : ""}${c.leaving ? tab("leaving", `To take out <b>${num(c.leaving)}</b>`) : ""}</nav>
     ${CT.filter === "fix" ? fixPage() : photosPane()}`;
 }
@@ -475,6 +480,20 @@ function videosPage() {
 let FIND = { signals: ["phash"], logic: "OR", keep: true }, READY = null;
 // what each signal needs besides the list: the details (quick to read) or the fingerprints (slow)
 const NEEDS = { phash: "prints", fuzzy: "prints", blank: "prints", date: "details", dims: "details", name: "details" };
+// Details and fingerprints: how many photos have them, in all and by drive or Mac, and the buttons to read or make the
+// missing ones. In Find for the catalogs under Look in, in a catalog's page for that one (`cat`).
+function prepCard(rd, cat) {
+  const cell = (x, photos, prints, place) => {
+    const pct = photos ? Math.floor(100 * x.ready / photos) : 100, left = x.here + x.elsewhere, args = `${prints}, ${place == null ? "null" : J(place)}, ${cat ? J(cat) : "null"}`;
+    const why = !left ? "Nothing left to do" : !x.here ? `Not reachable now: ${place == null ? "connect a drive" : place.startsWith("drive ") ? "connect the " + place : "do it on " + place}` : S.busy ? "Wait until the running task ends" : x.elsewhere ? `${num(x.elsewhere)} more are not reachable now` : "";
+    return `<td><b>${pct}%</b> <span class="sub">${left ? `${num(left)} missing` : "all done"}</span></td><td class="r"><button class="small" title="${esc(why)}" ${x.here && !S.busy ? "" : "disabled"} onclick="actions.prepare(${args})">${prints ? "Add fingerprints" : "Read details"}${x.here ? ` (${num(x.here)})` : ""}</button></td>`;
+  };
+  const line = (r, name, place) => `<tr><td>${name}${r.details.elsewhere + r.prints.elsewhere && !(r.details.here + r.prints.here) ? ` <span class="pill warn">not reachable now</span>` : ""}</td><td class="r num">${num(r.photos)}</td>${cell(r.details, r.photos, false, place)}${cell(r.prints, r.photos, true, place)}</tr>`;
+  const rows = rd.rows || [];
+  return `<div class="tw" style="margin-top:14px"><table><tr><th>Where</th><th class="r">Photos</th><th colspan="2">Details</th><th colspan="2">Fingerprints (pHash)</th></tr>
+      ${rows.length === 1 ? "" : line(rd, `<b>All${cat ? "" : SCOPE.length ? " in the catalogs chosen" : ""}</b>`, null)}${rows.map(r => line(r, esc(r.place.replace(/^(drive|this) /, m => m[0].toUpperCase() + m.slice(1))), r.place)).join("")}</table></div>
+    <p class="sub" style="margin:6px 0 0"><b>Details</b> (capture date, camera, dimensions): quick, also read when a folder is added or refreshed. <b>Fingerprints</b> compare pictures by their content: slow, each whole picture is read; stop any time, they go on where they stopped.${cat ? "" : " Not needed for all photos: with AND, below, only the likely copies get them."}</p>`;
+}
 function findPage() {
   const none = { ready: 0, here: 0, elsewhere: 0 }, st = S.stats, rd = READY || { photos: 0, details: none, prints: none };
   const prints = FIND.signals.some(k => NEEDS[k] === "prints"), quick = FIND.signals.filter(k => NEEDS[k] !== "prints");
@@ -484,13 +503,7 @@ function findPage() {
   const needPrep = needDetails || prints && rd.prints.here > 0;
   const label = !needPrep ? "Find duplicates" : some ? "Find, fingerprinting only the candidates"
     : all && rd.prints.here ? `Make ${num(rd.prints.here)} fingerprints and find` : `Read ${num(rd.details.here)} details and find`;
-  const row = (key, title, what, text, click) => { const x = rd[key]; return `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:8px">
-      <div><div class="lbl">${title}</div><b>${rd.photos ? Math.floor(100 * x.ready / rd.photos) : 100}%</b> of ${num(rd.photos)} photos${x.elsewhere ? ` · <span class="sub">${num(x.elsewhere)} not reachable now: ${esc((rd.places?.[key] || []).join(", "))}</span>` : ""}
-        <div class="sub">${text}</div></div>
-      ${x.here ? `<button style="flex:none" ${S.busy ? "disabled" : ""} onclick="${click}">${what} ${num(x.here)}</button>` : x.elsewhere ? `<span class="pill warn" style="flex:none">not reachable now</span>` : `<span class="pill ok" style="flex:none">all done</span>`}</div>`; };
-  const prep = `<div class="card" style="margin-top:14px">
-      ${row("details", "Details", "Read", "Capture date, camera, dimensions. Quick: read when a folder is added or refreshed.", "actions.prepare(false)")}
-      ${row("prints", "Fingerprints", "Make", "To compare pictures by their content. Slow: each whole picture is read; stop any time, it goes on where it stopped. Not needed for all photos: see below.", "actions.prepare(true)")}</div>`;
+  const prep = prepCard(rd, null);
   return `${prep}<div class="cols" style="margin-top:14px"><div class="card">
       <div class="lbl">Photos are grouped when they share</div>
       ${SIGNALS.map(k => `<div><label class="ck"><input type="checkbox" ${FIND.signals.includes(k) ? "checked" : ""} onchange="FIND.signals = this.checked ? [...FIND.signals, '${k}'] : FIND.signals.filter(x => x !== '${k}'); render()"> <b>${SIG[k]}</b></label><span class="sub">${SIG_HELP[k]}${NEEDS[k] && rd[NEEDS[k]].ready < rd.photos ? ` · needs ${NEEDS[k] === "prints" ? "fingerprints" : "details"}` : ""}</span></div>`).join("")}
@@ -840,7 +853,7 @@ function helpPage() {
     <p><b>Backup Manager keeps the files.</b> Its drives and Mac folders are where a local catalog's folders are chosen, connected or not, and where the files of the catalogs are looked up. What PhotoCatalog moves is reported to it. After moving files in Finder, scan there, or Refresh a catalog here.
     Its folders are in PhotoCatalog only once a catalog has them.</p>
     <p><b>Videos.</b> In Duplicates choose Videos, then the same steps: Find shows how many have exactly the same size, Review lists them, the biggest first. Clean compares their content before it moves one. Videos in Final Cut libraries are only shown.</p>
-    <p><b>Duplicates.</b> In all the catalogs, or those you choose. <b>1. Find</b> groups photos by the signals you choose. Some need the photos' <b>details</b> (quick, read when a folder is added), some their <b>fingerprints</b> (slow: the whole picture is read; stop and continue any time).
+    <p><b>Duplicates.</b> In all the catalogs, or those you choose. <b>1. Find</b> groups photos by the signals you choose. Some need the photos' <b>details</b> (quick, read when a folder is added), some their <b>fingerprints</b> (slow: the whole picture is read; stop and continue any time). <b>Read details</b> and <b>Add fingerprints</b> are there by drive, and in the page of each catalog.
     To fingerprint only the likely copies, choose quick signals and pHash with “all of them (AND)”, or find by quick signals and then <b>Check with pHash</b> in Review. <b>2. Review</b> shows each group side by side (differences in red): keep or discard,
     one by one, or with a flow: rules applied in order, saved as presets. <b>3. Clean</b> does something with the discards, never deleting them.</p>
     <p><b>Several Macs.</b> The catalog is a branch of your private data repository (folder ${esc(S?.data_folder)}); <b>Sync</b> commits, pulls and pushes.
@@ -1015,7 +1028,7 @@ window.actions = {
   addPath: path => act(() => post("add", { kind: "folder", path }), r => `Added ${r.name}: its photos are listed.`),
   rename: (id, name, local) => { const n = prompt("Name of the catalog", name); if (n) act(() => local ? post("catalog/rename", { id, name: n }) : post("rename-source", { source: id, name: n })); },
   find: prepare => act(() => post("find", { signals: FIND.signals, logic: FIND.logic, keep_resolved: FIND.keep, prepare: !!prepare, catalogs: SCOPE })),
-  prepare: fingerprints => act(() => post("prepare", { catalogs: SCOPE, fingerprints })),
+  prepare: (fingerprints, place, cat) => act(() => post("prepare", { catalogs: cat ? [cat] : SCOPE, fingerprints, ...(place == null ? {} : { places: [place] }) })),
   noFilters: () => { FILT = new Set(); ONLY_VIDEO = ONLY_HERE = ACROSS = ONLY_CATS = false; saveFlow(); render(); },
   check: ids => act(() => post("check", { groups: ids })),
   open: async id => {

@@ -237,10 +237,12 @@ final class API: @unchecked Sendable {
             guard let sid = body["source"] as? String, let s = cat.sources[sid] else { throw AppError("Unknown source.") }
             return s.bm != nil ? try scan(s) : try startImport(sid)
         case ("POST", "prepare"):
-            // `fingerprints` false: only the details (quick)
+            // `fingerprints` false: only the details (quick); `places`: only on these drives or Macs, as `readiness` names them
             let prints = body["fingerprints"] as? Bool ?? true
+            let places = (body["places"] as? [String]).map(Set.init)
+            let on = places.map { p in Set(cat.sources.values.filter { p.contains(Place.label($0, nil)) }.map(\.id)) }
             return try start(prints ? "Making fingerprints" : "Reading details", commit: { "Prepare for duplicates: \($0)" }) { [self] job in
-                try prepare(job, catalogs: body["catalogs"] as? [String], download: body["download"] as? Bool ?? false, fingerprints: prints)
+                try prepare(job, catalogs: body["catalogs"] as? [String], download: body["download"] as? Bool ?? false, fingerprints: prints, sources: on)
             }
         case ("POST", "readiness"): return try json(readiness(body["catalogs"] as? [String]))
         case ("POST", "remove"):
@@ -453,7 +455,7 @@ final class API: @unchecked Sendable {
         let ready = fingerprints ? Importer.prepared : Importer.detailsRead
         func todo(_ s: Source) -> Int { (cat.photos[s.id] ?? [:]).values.filter { !ready(s, $0) && inScope(Catalog.id(s.id, $0.key)) }.count }
         let list = cat.sources.values.filter { $0.kind != .lightroom && sources?.contains($0.id) != false && Place.sourceHere($0) }.sorted { $0.name < $1.name }
-        var done = 0, failed = 0, names: [String] = []
+        var done = 0, failed = 0, gone = 0, names: [String] = []
         for s in list where !job.isCancelled {
             let n = todo(s)
             guard n > 0 else { continue }
@@ -466,11 +468,13 @@ final class API: @unchecked Sendable {
             case .photos: r = try Importer.preparePhotos(s, cat: cat, task: job, download: download, only: inScope)
             case .lightroom: continue
             }
-            done += n - (job.isCancelled ? todo(s) : 0)
+            let left = todo(s)      // stopped, or files no longer there
+            done += n - left; if !job.isCancelled { gone += left }
             failed += r.failed; names.append(s.name)
         }
         let what = fingerprints ? "fingerprints made" : "details read"
-        return done == 0 ? "no \(what)" : "\(what) of \(done) photos (\(names.joined(separator: ", ")))" + (failed > 0 ? ", \(failed) compared by their details only" : "")
+        let lost = gone > 0 ? ", \(gone) files no longer there (refresh the catalog)" : ""
+        return done == 0 ? "no \(what)" + lost : "\(what) of \(done) photos (\(names.joined(separator: ", ")))" + (failed > 0 ? ", \(failed) compared by their details only" : "") + lost
     }
 
     /// The details of the photos just listed in these folders (those in a catalog), in the same task. The list stands whatever happens.
@@ -521,23 +525,29 @@ final class API: @unchecked Sendable {
         return out
     }
 
-    /// How many photos have their details and their fingerprints, and how many can get them here.
+    /// How many photos have their details and their fingerprints, and how many can get them here: in all, and by drive or Mac (`rows`).
     func readiness(_ catalogs: [String]?) -> [String: Any] {
         cat.lock.lock(); defer { cat.lock.unlock() }
         let inScope = cat.inScope(catalogs)
         var total = 0
-        var n = ["details": ["ready": 0, "here": 0, "elsewhere": 0], "prints": ["ready": 0, "here": 0, "elsewhere": 0]]
-        var places = ["details": Set<String>(), "prints": Set<String>()]       // where those that can't be read now are
+        var n = [String: [String: Int]]()
+        let zero = ["ready": 0, "here": 0, "elsewhere": 0]
+        var rows: [String: [String: [String: Int]]] = [:], count: [String: Int] = [:]
         for (sid, m) in cat.photos {
             guard let s = cat.sources[sid], s.kind != .lightroom else { continue }
             let other = Place.sourceHere(s) ? "here" : "elsewhere", place = Place.label(s, nil)
-            func add(_ k: String, _ done: Bool) { n[k]![done ? "ready" : other]! += 1; if !done, other == "elsewhere" { places[k]!.insert(place) } }
+            var here = ["details": zero, "prints": zero], photos = 0
+            func add(_ k: String, _ done: Bool) { here[k]![done ? "ready" : other]! += 1 }
             for p in m.values where inScope(Catalog.id(sid, p.key)) {
-                total += 1
+                photos += 1
                 add("details", Importer.detailsRead(s, p)); add("prints", Importer.fingerprinted(s, p))
             }
+            guard photos > 0 else { continue }
+            total += photos; count[place, default: 0] += photos
+            for (k, v) in here { rows[place, default: [:]][k, default: zero].merge(v, uniquingKeysWith: +); n[k, default: zero].merge(v, uniquingKeysWith: +) }
         }
-        return ["photos": total, "details": n["details"]!, "prints": n["prints"]!, "places": places.mapValues { $0.sorted() }]
+        return ["photos": total, "details": n["details"] ?? zero, "prints": n["prints"] ?? zero,
+                "rows": rows.keys.sorted().map { ["place": $0, "photos": count[$0]!, "details": rows[$0]!["details"]!, "prints": rows[$0]!["prints"]!] as [String: Any] }]
     }
 
     func addSource(_ kind: String, path: String? = nil) throws -> String {

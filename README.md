@@ -61,6 +61,7 @@ Photos in no catalog take no part.
 
 - **1 Find** groups photos by any of nine signals. Some need the photos' details (capture date, dimensions: quick, read
   when a folder is added), some their fingerprints (pHash, the picture itself: slow; stop and continue any time).
+  **Read details** and **Add fingerprints** do it by drive in Find, or for one catalog in its page.
   - Everything by content: make all the fingerprints, find by pHash.
   - Only the likely copies: choose quick signals (File name, Date, Size…) **and** pHash with AND. Only the photos the
     quick signals match are fingerprinted.
