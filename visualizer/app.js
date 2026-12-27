@@ -450,7 +450,7 @@ function exploreResults() {
   if (!XR) return `<p class="sub">Loading…</p>`;
   const card = (h, i) => photoCard(h.photo, { pick: { on: xOn(h.photo.id), click: `actions.xPick(${i}, event.shiftKey)` }, tip: h.keywords.length ? "Keywords: " + h.keywords.join(", ") : "",
     date: !h.date ? "no date" : h.file_date ? `<span title="The file's date: when it was taken is not known (Read details, in Duplicates → Find, reads it)">file ${esc(h.date.slice(0, 10))}</span>` : esc(h.date.slice(0, 10)),
-    more: h.catalogs.map(c => `<a class="pill" href="#/catalog/${c.id}" title="Open ${esc(c.name)}" onclick="event.stopPropagation()">${esc(c.name)}</a>`).join(" ") + h.tags.map(t => ` <span class="pill ok" title="Tag">${esc(t)}</span>`).join("") });
+    more: `<span class="pill ${h.photo.here ? "ok" : "warn"}" title="${h.photo.here ? "Where it is" : "Where it is: not reachable now"}">${esc(placeName(h.place))}</span> ` + h.catalogs.map(c => `<a class="pill" href="#/catalog/${c.id}" title="Open ${esc(c.name)}" onclick="event.stopPropagation()">${esc(c.name)}</a>`).join(" ") + h.tags.map(t => ` <span class="pill ok" title="Tag">${esc(t)}</span>`).join("") });
   const left = XR.total - XR.photos.length;
   return `${XR.total ? `<div class="phs" id="xphs">${XR.photos.map(card).join("")}</div>` : `<div class="empty">${xAsked() || XQ.catalogs.length ? "No photos found." : "The catalogs have no photos yet."}</div>`}
     ${left > 0 ? `<div class="btns"><button onclick="actions.xMore()">Show more (${num(left)} left)</button></div>` : ""}`;

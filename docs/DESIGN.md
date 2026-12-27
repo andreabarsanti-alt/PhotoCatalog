@@ -82,7 +82,8 @@ drives not connected are in it, with the details Lightroom knows; one row per ph
 - `Explore.filters` says what can be searched: `id`, `label`, `kind` and `make`, which turns what was typed into a test of a row.
   The page asks for that list (`GET explore`) and draws each by its kind (`XFILTER` in `app.js`: `text`, `date`, `details`). A new filter on what
   `Photo` holds is one entry there; a new kind also needs its control in `XFILTER`.
-- `POST explore`: `filters` (id → value; all must pass), `catalogs` (none: all), `sort` (`Explore.sorts`), `offset`, `limit` → `total` and one page.
+- `POST explore`: `filters` (id → value; all must pass), `catalogs` (none: all), `sort` (`Explore.sorts`), `offset`, `limit` → `total` and one page,
+  each photo with its catalogs and its `place` (the drive or Mac, `Place.label`).
   Rows are tested in parallel; each order is sorted once per index.
 - `details`: conditions on any field of `Fields` (`Explore.details`, `Explore.ops` by kind), so a field added there can be searched.
   `POST explore/values` gives what to suggest for a field (`suggested`; `tags`: tags and keywords).

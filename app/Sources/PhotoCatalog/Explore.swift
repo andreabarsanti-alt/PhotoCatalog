@@ -242,12 +242,12 @@ extension API {
         let offset = max(0, body["offset"] as? Int ?? 0), limit = min(max(1, body["limit"] as? Int ?? 120), 1000)
         let x = cat.explore(), tags = exploreTags(x), found = try exploreFind(x, body, tags)
         struct Ref: Encodable { var id: String; var name: String }
-        struct Hit: Encodable { var photo: ItemView; var catalogs: [Ref]; var date: String?; var fileDate: Bool; var tags: [String]; var keywords: [String] }
+        struct Hit: Encodable { var photo: ItemView; var place: String; var catalogs: [Ref]; var date: String?; var fileDate: Bool; var tags: [String]; var keywords: [String] }
         struct Page: Encodable { var total: Int; var photos: [Hit] }
         cat.lock.lock(); defer { cat.lock.unlock() }
         return try JSON.string(Page(total: found.count, photos: found.dropFirst(offset).prefix(limit).map { i in
             let r = x.rows[i]
-            return Hit(photo: itemView(r.item, others: []), catalogs: r.catalogs.map { Ref(id: $0, name: cat.catalogName($0)) }, date: r.date, fileDate: r.fileDate,
+            return Hit(photo: itemView(r.item, others: []), place: Place.label(x.sources[r.source], r.photo), catalogs: r.catalogs.map { Ref(id: $0, name: cat.catalogName($0)) }, date: r.date, fileDate: r.fileDate,
                        tags: tags[i] ?? [], keywords: r.photo.keywords ?? [])
         }))
     }
