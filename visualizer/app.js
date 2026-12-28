@@ -53,7 +53,7 @@ let CATS = [], HIDDEN = [], OPEN = null, CT = { dir: "", kids: {}, open: new Set
 // the catalogs Duplicates works on (none chosen: all)
 let SCOPE = [], PLACES = [];      // the catalogs and the drives (or Macs) Duplicates works on: [] all, [NONE] none
 const NONE = "none";
-let FOLD = { cats: false, places: true, hidden: false };      // the lists that are open
+let FOLD = { cats: false, places: true, hidden: false, lightroom: false, library: false };      // the lists that are open
 // the kind of catalogs the Catalogs tab lists ("": all); only what is shown there
 let CKIND = "";
 const CKINDS = [["lightroom", "Lightroom", ["lightroom"]], ["photos", "Photos", ["library", "photos"]], ["local", "Local", ["local"]]];
@@ -397,11 +397,10 @@ function foundTable(kind) {
       <td class="r">${kind === "finalcut" ? "" : f.here ? `<button ${S.busy ? "disabled" : ""} onclick="actions.readFound([${esc(JSON.stringify(f.path))}])">Read</button>`
         : `<span class="sub">${f.machine && f.machine !== S.machine ? "read it on its Mac" : f.machine ? "not found" : "connect the drive to read it"}</span>`}</td></tr>`;
   const table = l => `<div class="tw"><table><tr><th>${kind === "lightroom" ? "Catalog" : "Library"}</th><th>Where</th><th class="r">${kind === "lightroom" ? "Size" : "Originals"}</th><th></th></tr>${l.map(row).join("")}</table></div>`;
-  const what = kind === "lightroom" ? "catalogs" : "libraries";
   if (kind === "finalcut") return `<details style="margin-top:14px"><summary>${plural(all.length, "Final Cut library").replace("librarys", "libraries")} in Backup Manager's lists</summary><p class="sub">Shown only: PhotoCatalog never changes them. Their videos are compared in <a href="#/videos">Duplicates → Videos</a>, so you see what they also hold.</p>${table(all)}</details>`;
-  return `<div class="hd" style="margin:14px 0 8px"><div class="sub">${`<b>${num(list.length)}</b> ${what} found in Backup Manager's lists, not read yet. Reading takes the ${kind === "lightroom" ? "list of photos, ratings and keywords" : "list of photos and their details"}; nothing in them is changed.${list.some(f => f.zip) ? " The zipped ones go under Hidden." : ""}`}</div>
+  return fold(kind, `<b>Not read yet</b>: ${plural(list.length || backups.length, kind === "lightroom" ? "Lightroom catalog" : "Photos library").replace("librarys", "libraries")} found in Backup Manager's lists${list.length ? "" : ", in backup folders"}`, `<div class="hd" style="margin:8px 0"><div class="sub">${`Reading takes the ${kind === "lightroom" ? "list of photos, ratings and keywords" : "list of photos and their details"}; nothing in them is changed.${list.some(f => f.zip) ? " The zipped ones go under Hidden." : ""}`}</div>
       ${here.length > 1 ? `<button class="primary" ${S.busy ? "disabled" : ""} onclick="actions.readFound(null, '${kind}')">Read the ${num(here.length)} connected</button>` : ""}</div>
-    ${list.length ? table(list) : ""}${backups.length ? `<details style="margin-top:8px"><summary>${num(backups.length)} in backup folders</summary>${table(backups)}</details>` : ""}`;
+    ${list.length ? table(list) : ""}${backups.length ? `<details style="margin-top:8px"><summary>${num(backups.length)} in backup folders</summary>${table(backups)}</details>` : ""}`);
 }
 
 // ---------- explore ----------
