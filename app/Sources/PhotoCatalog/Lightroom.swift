@@ -216,7 +216,8 @@ enum Lightroom {
 
     /// The folder at `old` is now at `new`: the catalog's folders there point to the new place, as Lightroom's
     /// "Find Missing Folder" would do. A root folder at or inside `old` moves; when `old` is inside a root folder,
-    /// its folders get a root folder of their own at `new`. Returns how many folders now point to the new place.
+    /// its folders get a root folder of their own at `new`. Folders that then are the same place as others in the
+    /// catalog are joined with them, so none is listed twice. Returns how many folders now point to the new place.
     static func moveFolder(_ catalogPath: String, from old: String, to new: String) throws -> Int {
         let db = try SQLite(catalogPath, readOnly: false)
         let o = trim(old).precomposedStringWithCanonicalMapping, n = trim(new)
@@ -225,6 +226,7 @@ enum Lightroom {
         try db.query("SELECT id_local, absolutePath FROM AgLibraryRootFolder") { r in if let i = r.int(0), let p = r.text(1) { roots.append((i, p)) } }
         func rootId(_ path: String) -> Int? { roots.first { $0.path.precomposedStringWithCanonicalMapping.lowercased() == path.precomposedStringWithCanonicalMapping.lowercased() }?.id }
         var moved = 0
+        var touched = Set<Int>()
         try db.query("BEGIN")
         do {
             for r in roots {
@@ -232,9 +234,21 @@ enum Lightroom {
                 if al == ol || al.hasPrefix(ol + "/") {
                     // the whole root folder moved
                     let to = n + String(a.dropFirst(o.count)) + "/"
-                    if let other = rootId(to), other != r.id { throw AppError("\((catalogPath as NSString).lastPathComponent) already has a folder at \(to): fix it in Lightroom.") }
+                    if let other = roots.first(where: { $0.id == rootId(to) }), other.id != r.id {
+                        // the catalog has that place already: one root folder for both (unless that one moves too)
+                        let ot = trim(other.path).precomposedStringWithCanonicalMapping.lowercased()
+                        var n = 0
+                        try db.query("SELECT count(*) FROM AgLibraryFolder WHERE rootFolder = ?", [r.id]) { n = $0.int(0) ?? 0 }
+                        guard ot != ol, !ot.hasPrefix(ol + "/"), try joinRoot(db, r.id, into: other.id, at: "") else {
+                            throw AppError("\((catalogPath as NSString).lastPathComponent) already has a folder at \(to): fix it in Lightroom.")
+                        }
+                        moved += n
+                        touched.insert(other.id)
+                        continue
+                    }
                     try db.query("UPDATE AgLibraryRootFolder SET absolutePath = ?, name = ?, relativePathFromCatalog = NULL WHERE id_local = ?",
                                  [to, (trim(to) as NSString).lastPathComponent, r.id])
+                    touched.insert(r.id)
                     try db.query("SELECT count(*) FROM AgLibraryFolder WHERE rootFolder = ?", [r.id]) { moved += $0.int(0) ?? 0 }
                 } else if ol.hasPrefix(al + "/") {
                     // a folder inside this root moved: its folders go to a root folder at the new place
@@ -251,17 +265,95 @@ enum Lightroom {
                         target = db.lastId
                         roots.append((target!, to))
                     }
-                    for (i, p) in folders {
-                        let sub = String(p.precomposedStringWithCanonicalMapping.dropFirst(rel.count))
-                        try db.query("UPDATE AgLibraryFolder SET rootFolder = ?, pathFromRoot = ? WHERE id_local = ?", [target!, sub, i])
-                        if sub.isEmpty { try db.query("UPDATE AgLibraryFolder SET parentId = NULL WHERE id_local = ?", [i]) }
+                    let places = folders.map { ($0.0, String($0.1.precomposedStringWithCanonicalMapping.dropFirst(rel.count))) }
+                    guard try place(db, places, in: target!) else {
+                        throw AppError("\((catalogPath as NSString).lastPathComponent) already lists photos with the same names in \(to): fix it in Lightroom.")
                     }
+                    for (i, sub) in places where sub.isEmpty { try db.query("UPDATE AgLibraryFolder SET parentId = NULL WHERE id_local = ?", [i]) }
+                    touched.insert(target!)
                     moved += folders.count
                 }
             }
+            try joinNested(db, touched)
             try db.query("COMMIT")
         } catch { try? db.query("ROLLBACK"); throw error }
         return moved
+    }
+
+    /// Root folders inside another one that lists the folder they are in, or others in it (one of the two is in `changed`) become folders
+    /// of that one: Lightroom would show the same folder twice.
+    private static func joinNested(_ db: SQLite, _ changed: Set<Int>) throws {
+        var touched = changed, gone = Set<Int>()
+        var roots: [(id: Int, path: String)] = []
+        try db.query("SELECT id_local, absolutePath FROM AgLibraryRootFolder ORDER BY length(absolutePath), id_local") { r in
+            if let i = r.int(0), let p = r.text(1) { roots.append((i, trim(p).precomposedStringWithCanonicalMapping + "/")) } }
+        for (k, inner) in roots.enumerated() {
+            for outer in roots[..<k] where !gone.contains(outer.id) && (touched.contains(inner.id) || touched.contains(outer.id)) {
+                guard inner.path != outer.path, inner.path.lowercased().hasPrefix(outer.path.lowercased()) else { continue }
+                let rel = String(inner.path.dropFirst(outer.path.count))
+                let parent = (rel as NSString).deletingLastPathComponent
+                var known = parent.isEmpty, exact = false, at = rel
+                try db.query("SELECT pathFromRoot FROM AgLibraryFolder WHERE rootFolder = ?", [outer.id]) { r in
+                    guard let p = r.text(0) else { return }
+                    let q = p.precomposedStringWithCanonicalMapping
+                    // written as the outer one has it; the parent may be listed only by what is in it
+                    if q.lowercased() == rel.lowercased() { known = true; exact = true; at = p }
+                    else if !exact, !parent.isEmpty, q.lowercased().hasPrefix((parent + "/").lowercased()) {
+                        known = true; at = String(q.prefix(parent.count + 1)) + (rel as NSString).lastPathComponent + "/"
+                    }
+                }
+                if known, try joinRoot(db, inner.id, into: outer.id, at: at) { gone.insert(inner.id); touched.insert(outer.id); break }
+            }
+        }
+    }
+
+    /// The folders of a root folder go into another one, at `rel` ("" or "a/b/"), and the emptied root folder goes. False
+    /// (nothing changed) when both list a photo of the same name in the same folder.
+    private static func joinRoot(_ db: SQLite, _ root: Int, into target: Int, at rel: String) throws -> Bool {
+        var folders: [(Int, String)] = []
+        try db.query("SELECT id_local, pathFromRoot FROM AgLibraryFolder WHERE rootFolder = ?", [root]) { r in
+            if let i = r.int(0) { folders.append((i, rel + (r.text(1) ?? ""))) } }
+        guard try place(db, folders, in: target) else { return false }
+        try db.query("DELETE FROM AgLibraryRootFolder WHERE id_local = ?", [root])
+        return true
+    }
+
+    /// Puts folders at these paths of a root folder. Where it has one already, the photos go to that one and the
+    /// other row goes. False (nothing changed) when the two list a photo of the same name.
+    private static func place(_ db: SQLite, _ folders: [(Int, String)], in root: Int) throws -> Bool {
+        func norm(_ p: String) -> String { p.precomposedStringWithCanonicalMapping.lowercased() }
+        let moving = Set(folders.map(\.0))
+        var have: [String: Int] = [:]
+        try db.query("SELECT id_local, pathFromRoot FROM AgLibraryFolder WHERE rootFolder = ?", [root]) { r in
+            if let i = r.int(0), !moving.contains(i) { have[norm(r.text(1) ?? "")] = i } }
+        for (i, p) in folders {
+            guard let there = have[norm(p)] else { continue }
+            var same = 0
+            try db.query("""
+                SELECT count(*) FROM AgLibraryFile a JOIN AgLibraryFile b ON a.lc_idx_filename = b.lc_idx_filename
+                WHERE a.folder = ? AND b.folder = ?
+                """, [i, there]) { same = $0.int(0) ?? 0 }
+            if same > 0 { return false }
+        }
+        // what else belongs to a folder (not in every version of the catalog)
+        var others: [(String, String)] = []
+        for (t, c) in [("AgFolderContent", "containingFolder"), ("AgLibraryFolderLabel", "folder"), ("AgLibraryFolderFavorite", "folder")] {
+            try db.query("SELECT 1 FROM pragma_table_info(?) WHERE name = ?", [t, c]) { _ in others.append((t, c)) }
+        }
+        for (i, p) in folders {
+            guard let there = have[norm(p)] else {
+                try db.query("UPDATE AgLibraryFolder SET rootFolder = ?, pathFromRoot = ? WHERE id_local = ?", [root, p, i])
+                continue
+            }
+            try db.query("UPDATE AgLibraryFile SET folder = ? WHERE folder = ?", [there, i])
+            for (t, c) in others {
+                try db.query("UPDATE OR IGNORE \(t) SET \(c) = ? WHERE \(c) = ?", [there, i])
+                try db.query("DELETE FROM \(t) WHERE \(c) = ?", [i])     // the folder that stays has its own
+            }
+            try db.query("UPDATE AgLibraryFolder SET parentId = ? WHERE parentId = ?", [there, i])
+            try db.query("DELETE FROM AgLibraryFolder WHERE id_local = ?", [i])
+        }
+        return true
     }
 
     static func trim(_ p: String) -> String { p.hasSuffix("/") && p.count > 1 ? String(p.dropLast()) : p }

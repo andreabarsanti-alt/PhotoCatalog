@@ -219,6 +219,9 @@ Only when asked, with Lightroom closed (`pgrep` and the `.lock` file) and after 
 - Moved… of a folder: `Lightroom.moveFolder` repoints the root folders at or inside the old place
   (`AgLibraryRootFolder.absolutePath`), or gives the folders inside a root a new root folder at the new place
   (`AgLibraryFolder.rootFolder`, `pathFromRoot`), as Lightroom's Find Missing Folder does; then the catalog is read.
+  Folders that end up in the same place are joined (`joinNested`, `joinRoot`, `place`): a root folder inside another one
+  that lists its parent becomes a folder of it, else Lightroom shows it twice. Where both list a photo of the same name
+  they are left apart (or the move is refused, when they are the very same folder).
 A keyword goes under the catalog's root keyword (the one without a name, parent of all the top ones), or is the only one of that name anywhere.
 Rows are written with only the columns the catalog's version has (`Lightroom.insert`; version 13 has no
 `id_global` in collections), dates as Lightroom writes them (seconds since 2001).
