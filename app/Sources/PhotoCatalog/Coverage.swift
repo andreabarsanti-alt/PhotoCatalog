@@ -1,7 +1,7 @@
 import Foundation
 import Photos
 
-/// Catalog hygiene: which listed photos are in no catalog, which are in one, and which pictures are in more than one. A
+/// Catalog hygiene (hidden catalogs don't count): which listed photos are in no catalog, which are in one, and which pictures are in more than one. A
 /// folder photo is catalogued when a local catalog takes it, a Lightroom catalog lists its file, it is in a duplicate group
 /// of the same picture (pHash) with a photo of a catalog (not discarded), or PhotoCatalog added it to Photos.
 enum Coverage {
@@ -20,6 +20,7 @@ enum Coverage {
         var one: Int                    // of those, in exactly one
         var sent: Int                   // of those, added to Photos by PhotoCatalog
         var copies: Int                 // of those, copies of files a Lightroom catalog lists at another place
+        var hidden: Int                 // not of those: only in hidden catalogs
         var loose: [Loose]              // the others, by source and folder
         var multi: [Combo]              // pictures in more than one catalog or library
         var multiGroups: Int            // duplicate groups among them (copies)
@@ -29,7 +30,7 @@ enum Coverage {
 
     static func report(_ cat: Catalog, groupsSaved: String?) -> Report {
         guard !cat.catalogIds.isEmpty else {     // no catalog yet: nothing to say
-            return Report(catalogs: 0, folderPhotos: 0, catalogued: 0, one: 0, sent: 0, copies: 0, loose: [], multi: [], multiGroups: 0, multiFiles: 0, stale: false)
+            return Report(catalogs: 0, folderPhotos: 0, catalogued: 0, one: 0, sent: 0, copies: 0, hidden: 0, loose: [], multi: [], multiGroups: 0, multiFiles: 0, stale: false)
         }
         let twins = Lightroom.namesakes(cat).values.flatMap { $0 }
         var copyOf: [String: String] = [:]          // folder photo → catalog (said to be a copy)
@@ -53,7 +54,7 @@ enum Coverage {
                 multiGroups += 1; inMultiGroup.formUnion(g.photos)
             }
         }
-        var total = 0, catalogued = 0, one = 0, sent = 0, copies = 0, multiFiles = 0
+        var total = 0, catalogued = 0, one = 0, sent = 0, copies = 0, hidden = 0, multiFiles = 0
         var loose: [String: [Folder]] = [:]
         for (sid, m) in cat.photos {
             guard let s = cat.sources[sid], s.kind == .folder else { continue }
@@ -73,6 +74,7 @@ enum Coverage {
                 if !all.isEmpty { catalogued += 1; if all.count == 1 { one += 1 }; continue }
                 if p.sent != nil { catalogued += 1; one += 1; sent += 1; continue }
                 if copyOf[id] != nil { catalogued += 1; one += 1; copies += 1; continue }
+                if !cat.hiddenCatalogs(of: id).isEmpty { hidden += 1; continue }
                 files[dir]!.chosen += 1
                 var f = mine[dir] ?? Folder(dir: dir, photos: 0, videos: 0, bytes: 0, unhashed: 0, ids: [], namesakes: twinsAt[sid + "|" + dir] ?? [])
                 f.photos += 1; f.bytes += p.size ?? 0; f.ids.append(id)
@@ -96,7 +98,7 @@ enum Coverage {
         let lastImport = cat.sources.values.filter { $0.kind != .lightroom }.compactMap(\.imported).max()   // a catalog read needs no new search
         let stale = groupsSaved.map { saved in lastImport.map { $0 > saved } ?? false } ?? !cat.photos.isEmpty
         return Report(catalogs: cat.catalogIds.count, folderPhotos: total, catalogued: catalogued,
-                      one: one, sent: sent, copies: copies, loose: out,
+                      one: one, sent: sent, copies: copies, hidden: hidden, loose: out,
                       multi: combos.values.sorted { $0.groups + $0.files > $1.groups + $1.files },
                       multiGroups: multiGroups, multiFiles: multiFiles, stale: stale)
     }

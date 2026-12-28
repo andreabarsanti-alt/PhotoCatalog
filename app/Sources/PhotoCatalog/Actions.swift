@@ -11,6 +11,7 @@ enum Actions {
         var missing: Int                    // supposed to be here but the file is gone
         var done: Int                       // already handled
         var shared: Int                     // folder discards left in place: another source keeps the same file
+        var hidden: Int                     // folder discards to do here that hidden or zipped catalogs have too: these are not changed, and will miss them
         var lightroom: [String: Int]        // folder discards to do here that Lightroom catalogs list: catalog name → how many
     }
 
@@ -23,6 +24,17 @@ enum Actions {
         return nil
     }
 
+    /// Whether Clean sees this photo: in a catalog, or (decided in 2.x) an entry of a Lightroom catalog that is not hidden or zipped.
+    static func cleaned(_ cat: Catalog, _ id: String) -> Bool {
+        let sid = Catalog.split(id).0
+        return cat.sources[sid]?.kind == .lightroom ? !cat.isHidden(sid) && cat.sources[sid]?.isZip == false : cat.isMember(id)
+    }
+
+    /// Whether a hidden or a zipped catalog has this file: Clean does not mark it there.
+    static func inUnchanged(_ cat: Catalog, _ id: String) -> Bool {
+        !cat.hiddenCatalogs(of: id).isEmpty || cat.lightroomEntries(id).contains { $0.0.isZip && $0.1.marked == nil && $0.1.leaving == nil }
+    }
+
     /// Photos and videos are cleaned and exported apart: `videos` true, only videos; false, only photos; nil, both.
     static func wanted(_ p: Photo, _ videos: Bool?) -> Bool { videos == nil || (p.video == true) == videos }
 
@@ -32,13 +44,14 @@ enum Actions {
         var out: [String: Pending] = [:]
         let twins = cat.twins
         for d in cat.decisions.values where d.action == "discard" {
-            guard let (s, p) = cat.photo(d.id), s.kind == .lightroom || cat.isMember(d.id), wanted(p, videos) else { continue }
-            var x = out[s.id] ?? Pending(source: s.id, name: s.name, kind: s.kind.rawValue, place: Place.label(s, nil), here: 0, hereBytes: 0, elsewhere: 0, missing: 0, done: 0, shared: 0, lightroom: [:])
+            guard let (s, p) = cat.photo(d.id), cleaned(cat, d.id), wanted(p, videos) else { continue }
+            var x = out[s.id] ?? Pending(source: s.id, name: s.name, kind: s.kind.rawValue, place: Place.label(s, nil), here: 0, hereBytes: 0, elsewhere: 0, missing: 0, done: 0, shared: 0, hidden: 0, lightroom: [:])
             if d.done != nil { x.done += 1 }
             else if s.kind == .folder, keptElsewhere(cat, d.id, twins) != nil { x.shared += 1 }
             else if Place.here(s, p) {
                 x.here += 1; x.hereBytes += p.size ?? 0
-                for (l, _) in cat.lightroomEntries(d.id) { x.lightroom[l.name, default: 0] += 1 }
+                if s.kind == .folder, inUnchanged(cat, d.id) { x.hidden += 1 }
+                for (l, _) in cat.lightroomEntries(d.id) where !l.isZip { x.lightroom[l.name, default: 0] += 1 }
             }
             else if Place.onThisMac(s, p) { x.missing += 1 }
             else { x.elsewhere += 1 }
@@ -50,7 +63,7 @@ enum Actions {
     /// The discards of a source that can be handled here now. A photo in no catalog any more is left alone.
     static func discardsHere(_ cat: Catalog, _ sid: String, videos: Bool? = nil) -> [(String, Source, Photo)] {
         cat.lock.lock(); defer { cat.lock.unlock() }
-        return cat.decisions.values.filter { $0.action == "discard" && $0.done == nil && $0.id.hasPrefix(sid + "/") && (cat.sources[sid]?.kind == .lightroom || cat.isMember($0.id)) }
+        return cat.decisions.values.filter { $0.action == "discard" && $0.done == nil && $0.id.hasPrefix(sid + "/") && cleaned(cat, $0.id) }
             .compactMap { d in cat.photo(d.id).flatMap { wanted($0.1, videos) && Place.here($0.0, $0.1) ? (d.id, $0.0, $0.1) : nil } }
             .sorted { $0.0 < $1.0 }
     }
@@ -115,7 +128,7 @@ enum Actions {
         }
         // Lightroom first: if a catalog can't be changed, nothing is moved
         var byCatalog: [String: [(String, String)]] = [:]      // catalog id → (discard id, entry key)
-        for (id, _, _) in list { for e in cat.lightroom.folder[id] ?? [] { let (l, k) = Catalog.split(e); byCatalog[l, default: []].append((id, k)) } }
+        for (id, _, _) in list { for e in cat.lightroom.folder[id] ?? [] { let (l, k) = Catalog.split(e); if cat.sources[l]?.isZip == false { byCatalog[l, default: []].append((id, k)) } } }
         var blocked = Set<String>(), markedText: [String] = []
         if !byCatalog.isEmpty {
             guard let mark else { throw AppError("Some of these discards are in Lightroom catalogs: choose how to mark them there.") }
@@ -139,8 +152,10 @@ enum Actions {
             }
             list = list.filter { !blocked.contains($0.0) }
         }
+        let hidden = Set(list.map(\.0).filter { inUnchanged(cat, $0) })
+        if !hidden.isEmpty { job.say("\(hidden.count) of these files are also in hidden or zipped catalogs, which will list them as missing") }
         let fm = FileManager.default
-        var moved = Set<String>(), failed = 0, gone = 0
+        var moved = Set<String>(), failed = 0, gone = 0, missed = 0
         for (i, (id, s, p)) in list.enumerated() {
             if job.isCancelled { break }
             guard let f = Place.file(s, p) else { continue }
@@ -151,7 +166,7 @@ enum Actions {
                 let to = freeName(dir, p.name ?? (f as NSString).lastPathComponent)
                 try fm.moveItem(at: URL(fileURLWithPath: f), to: to)
                 job.touch(f, gone: true); job.touch(to.path)
-                moved.insert(id); gone += 1
+                moved.insert(id); gone += 1; if hidden.contains(id) { missed += 1 }
                 if list.count <= 200 { job.say("Moved \(p.key)") }
             } catch { failed += 1; job.say("Could not move \(f): \(error.localizedDescription)") }
             job.step(i + 1, list.count, p.name ?? "")
@@ -161,6 +176,7 @@ enum Actions {
         try cat.forget(moved)
         return "Moved \(gone) file\(gone == 1 ? "" : "s") to \(dest.path)" + videos + (failed > 0 ? "; \(failed) could not be moved" : "")
             + (markedText.isEmpty ? "" : "; marked in Lightroom (\(markedText.joined(separator: ", ")) with the \(mark!.keyword ? "keyword" : "collection") “\(mark!.name)”): remove them there")
+            + (missed > 0 ? "; \(missed) of them are now missing from hidden or zipped catalogs" : "")
             + (blocked.isEmpty ? "" : "; \(blocked.count) left in place: a Lightroom catalog that lists them is not on this Mac")
             + (shared > 0 ? "; \(shared) left in place because another folder source keeps the same file: keep them here, or discard them there too" : "")
     }

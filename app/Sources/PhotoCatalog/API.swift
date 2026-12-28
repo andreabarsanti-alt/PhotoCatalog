@@ -104,7 +104,7 @@ final class API: @unchecked Sendable {
 
     /// How many catalogs these photos are in.
     func catalogCount(_ ids: [String]) -> Int {
-        Set(ids.flatMap(cat.catalogs(of:))).count
+        Set(ids.flatMap { cat.catalogs(of: $0) }).count
     }
 
     func groupsView() -> [GroupRow] {
@@ -385,7 +385,7 @@ final class API: @unchecked Sendable {
             let chosen = (coverage().loose.first { $0.source == sid }?.folders ?? []).filter { dirs == nil || dirs!.contains($0.dir) }
             guard !chosen.isEmpty else { throw AppError("No folder chosen.") }
             let paths = chosen.map { f -> String in let d = Marks.ownParent(f.dir) ?? f.dir; return d.isEmpty ? s.path : (s.path as NSString).appendingPathComponent(d) }
-            let lrcat = (body["catalog"] as? String).flatMap { cat.sources[$0] }.flatMap { $0.kind == .lightroom && Place.sourceHere($0) ? $0 : nil }
+            let lrcat = (body["catalog"] as? String).flatMap { cat.sources[$0] }.flatMap { $0.kind == .lightroom && !$0.isZip && Place.sourceHere($0) ? $0 : nil }
             let r = try runCommand("/usr/bin/open", ["-a", "Adobe Lightroom Classic"] + (lrcat.map { [$0.path] } ?? []))
             guard r.status == 0 else { throw AppError("Lightroom Classic could not be opened: is it installed on this Mac?") }
             DispatchQueue.main.async { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(paths.joined(separator: "\n"), forType: .string) }
@@ -561,8 +561,9 @@ final class API: @unchecked Sendable {
             onChange()
             return try json(["name": (path as NSString).lastPathComponent])
         case "lightroom":
-            guard let u = choose("Choose a Lightroom Classic catalog (.lrcat)", "Add", false, ["lrcat"], false) else { return #"{"cancelled":true}"# }
-            s.kind = .lightroom; s.path = u.standardizedFileURL.path; s.name = u.deletingPathExtension().lastPathComponent
+            guard let u = choose("Choose a Lightroom Classic catalog (.lrcat, or a .zip with one)", "Add", false, ["lrcat", "zip"], false) else { return #"{"cancelled":true}"# }
+            s.kind = .lightroom; s.path = u.standardizedFileURL.path; s.name = Lightroom.name(s.path)
+            if s.isZip { try Lightroom.checkZip(s.path); s.hidden = true; s.changed = isoNow() }
             if Place.volume(s.path) != nil { s.machine = nil }
         case "library":
             guard let u = choose("Choose a Photos library (.photoslibrary), on this Mac or on a drive", "Add", false, ["photoslibrary"], false) else { return #"{"cancelled":true}"# }
@@ -592,9 +593,10 @@ final class API: @unchecked Sendable {
         guard let s = cat.sources[sid], s.kind != .photos else { throw AppError("The System Photos library can't be moved.") }
         guard s.bm == nil else { throw AppError("\(s.name) is one of Backup Manager's folders: it follows what Backup Manager lists.") }
         if s.kind == .lightroom {
-            guard let u = choose("Choose where the Lightroom catalog \(s.name) is now", "Choose", false, ["lrcat"], false) else { return #"{"cancelled":true}"# }
+            guard let u = choose("Choose where the Lightroom catalog \(s.name) is now", "Choose", false, ["lrcat", "zip"], false) else { return #"{"cancelled":true}"# }
             let path = u.standardizedFileURL.path
             guard !cat.sources.values.contains(where: { $0.kind == .lightroom && $0.path == path }) else { throw AppError("\(path) is in the list already.") }
+            if Lightroom.isZip(path) { try Lightroom.checkZip(path) }
             try cat.relocateSource(sid, to: path, machine: Place.machine(for: path), name: s.name)
             git.commit("\(s.name) is now \(path)")
             _ = try startImport(sid)
@@ -621,7 +623,8 @@ final class API: @unchecked Sendable {
             return Place.volume(p).map { "\(n) (\($0))" } ?? n
         }
         let name = s.name == auto(s.path) ? auto(path) : s.name
-        let catalogs = s.kind == .folder ? Lightroom.entriesInside(cat, folder: s) : []
+        // a hidden catalog is changed only from its own page, a zipped one never
+        let catalogs = s.kind == .folder ? Lightroom.entriesInside(cat, folder: s).filter { $0.0.hidden != true && !$0.0.isZip } : []
         try cat.relocateSource(sid, to: path, machine: moved.machine, name: name)
         git.commit("Move \(s.name) to \(path) (\(Place.label(moved, nil)))")
         onChange()

@@ -284,7 +284,7 @@ extension API {
     }
 
     struct FoundView: Encodable { var kind: String; var name: String; var path: String; var place: String; var here: Bool; var files: Int; var videos: Int; var size: Int64
-        var source: String?; var backup: Bool; var machine: String? }
+        var source: String?; var backup: Bool; var zip: Bool; var machine: String? }
 
     /// The Lightroom catalogs, Photos libraries and Final Cut libraries in Backup Manager's lists (not in folders left out).
     func foundView() -> [FoundView] {
@@ -297,10 +297,9 @@ extension API {
             for l in f.found where !ex.hasFiles(in: (l.path as NSString).deletingLastPathComponent) {
                 let path = s.path + "/" + l.path, key = Videos.libraryKey(s.machine, path)
                 guard seen.insert(key).inserted else { continue }
-                let dirs = l.path.lowercased().split(separator: "/").dropLast()
-                out.append(FoundView(kind: l.kind.rawValue, name: ((l.path as NSString).lastPathComponent as NSString).deletingPathExtension, path: path, place: Place.label(s, nil),
+                out.append(FoundView(kind: l.kind.rawValue, name: Lightroom.name(l.path), path: path, place: Place.label(s, nil),
                                      here: (s.machine == nil || s.machine == Machine.name) && FileManager.default.fileExists(atPath: path), files: l.files, videos: l.videos.count, size: l.size,
-                                     source: read[key], backup: dirs.contains { $0 == "backups" || $0 == "photocatalog backups" }, machine: s.machine))
+                                     source: read[key], backup: BackupManager.inBackups(l.path), zip: l.kind == .lightroom && Lightroom.isZip(l.path), machine: s.machine))
             }
         }
         return out.sorted { ($0.backup ? 1 : 0, $0.place, $0.name) < ($1.backup ? 1 : 0, $1.place, $1.name) }
@@ -320,14 +319,15 @@ extension API {
                     let key = Videos.libraryKey(l.machine, l.path)
                     let id = l.source ?? "S" + String(format: "%08x%04x", SQLite.fnv(key), SQLite.fnv("2" + key) & 0xffff)
                     let new = cat.sources[id] == nil
-                    let s = cat.sources[id] ?? Source(id: id, kind: kind, path: l.path, name: l.name + (l.machine == nil ? " (\(Place.volume(l.path) ?? ""))" : ""), machine: l.machine, user: Machine.user, added: isoNow())
+                    var s = cat.sources[id] ?? Source(id: id, kind: kind, path: l.path, name: l.name + (l.machine == nil ? " (\(Place.volume(l.path) ?? ""))" : ""), machine: l.machine, user: Machine.user, added: isoNow())
+                    if new, s.isZip { s.hidden = true; s.changed = isoNow() }
                     if new { try cat.addSource(s) }
                     do {
                         let r = kind == .lightroom ? try Lightroom.read(s, cat: cat, task: job) : try Library.importLibrary(s, cat: cat, task: job).text
                         job.say("\(l.name): \(r)")
                     } catch { if new { try cat.removeSource(id) }; throw error }
                     try cat.updateSource(id) { $0.imported = isoNow() }
-                    done.append(l.name)
+                    done.append(l.name + (new && s.isZip ? " (zipped: under Hidden)" : ""))
                 } catch { failed += 1; job.say("\(l.name): \(error.localizedDescription)") }
             }
             if cat.adoptLightroomDecisions() > 0 { try cat.saveDecisions() }

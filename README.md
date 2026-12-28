@@ -9,6 +9,7 @@ discard, and then moves the discards out of the way. It never deletes anything.
 
 Data written by 2.x and 3.x is converted when this version opens it (folders added by hand go to a local catalog named
 "Folders"; Backup Manager's drives are no longer in by themselves: add their folders to a catalog), so update every Mac.
+Hidden catalogs too need every Mac updated before a Sync: an older version may drop the setting.
 
 ## Install
 
@@ -39,6 +40,10 @@ Requires macOS 13 or later; runs on Apple silicon and Intel Macs (universal).
   - **Also in another catalog**: the same file, or a copy. Choose photos and take them out of this one: a local catalog
     leaves them out; in Lightroom they go to the collection "PhotoCatalog: take out" (in Photos, an album), for you to remove there.
     A picture is never taken out of the last catalog it is in.
+- **Hide** a catalog you keep for special reasons: Explore, Duplicates, Clean and Export leave it out, and its ratings and keywords
+  are not used. Nothing is forgotten; it is under **Hidden**, to open or show again (then run Find duplicates again).
+- **Zipped Lightroom catalogs** (`Name.lrcat.zip`, or the `.zip` of a Lightroom backup) can be read without unzipping them. They
+  start hidden and are never changed.
 - **Are all photos in a catalog?** The folders in none, to add to a local catalog, copy to Photos or import in Lightroom.
 
 ### Explore

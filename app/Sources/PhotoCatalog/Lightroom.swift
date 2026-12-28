@@ -31,7 +31,10 @@ enum Lightroom {
     static func read(_ s: Source, cat: Catalog, task: Job) throws -> String {
         guard Place.sourceHere(s) else { throw AppError("\(s.path) can't be read from here (it is on \(Place.label(s, nil))).") }
         task.detail = "Reading the Lightroom catalog…"
-        let db = try SQLite.cachedCopy(s.path, folder: "lightroom", key: s.path)
+        // a zipped one is unzipped only while it is read: some are gigabytes
+        let unzipped = s.isZip ? try unzip(s.path, task) : nil
+        defer { if let unzipped { try? FileManager.default.removeItem(at: unzipped.deletingLastPathComponent()) } }
+        let db = try unzipped.map { try SQLite($0.path, readOnly: false) } ?? SQLite.cachedCopy(s.path, folder: "lightroom", key: s.path)
         var m: [String: Photo] = [:]
         try db.query(query) { r in
             guard let path = r.text(0) else { return }
@@ -66,10 +69,60 @@ enum Lightroom {
             + (adopted > 0 ? "; \(adopted) earlier decisions moved to their folder photos" : "")
     }
 
+    // MARK: zipped catalogs
+
+    static func isZip(_ path: String) -> Bool { (path as NSString).pathExtension.lowercased() == "zip" }
+
+    /// A catalog's name: its file's, without ".lrcat", ".zip" or ".lrcat.zip".
+    static func name(_ path: String) -> String {
+        let n = ((path as NSString).lastPathComponent as NSString).deletingPathExtension as NSString
+        return isZip(path) && n.pathExtension.lowercased() == "lrcat" ? n.deletingPathExtension : n as String
+    }
+
+    /// Refuses a zip that does not hold exactly one catalog. (Finder's zips have a "._" file for each, in __MACOSX.)
+    static func checkZip(_ path: String) throws {
+        let name = (path as NSString).lastPathComponent, r = try runCommand("/usr/bin/unzip", ["-Z1", path])
+        guard r.status <= 1 else { throw AppError("\(name) can't be read: it is not a zip file, or it is damaged.") }     // 1: only a warning
+        let n = r.output.split(separator: "\n").filter { f in
+            f.lowercased().hasSuffix(".lrcat") && !f.hasPrefix("__MACOSX/") && !(f.split(separator: "/").last ?? "").hasPrefix("._")
+        }.count
+        guard n == 1 else { throw AppError(n == 0 ? "There is no Lightroom catalog (.lrcat) in \(name)." : "There are \(n) Lightroom catalogs in \(name): PhotoCatalog reads a zip with only one.") }
+    }
+
+    /// Takes only the .lrcat out of a zip, into a new folder of the app's cache (the caller deletes that folder). A backup's
+    /// other files can be many gigabytes.
+    private static func unzip(_ path: String, _ task: Job) throws -> URL {
+        try checkZip(path)
+        task.detail = "Unzipping the Lightroom catalog…"
+        let fm = FileManager.default, base = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("com.andreabarsanti.photocatalog/unzipped", isDirectory: true)
+        // left there when the app was stopped while reading
+        for old in (try? fm.contentsOfDirectory(at: base, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
+            if let d = try? old.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, d < Date().addingTimeInterval(-86400) { try? fm.removeItem(at: old) }
+        }
+        let dir = base.appendingPathComponent(UUID().uuidString), out = dir.appendingPathComponent("catalog.lrcat")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        do {
+            guard fm.createFile(atPath: out.path, contents: nil) else { throw AppError("Can't write in \(dir.path).") }
+            let file = try FileHandle(forWritingTo: out)
+            defer { try? file.close() }
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+            // to a file of ours, whatever its name in the zip; -P: never asks for a password
+            p.arguments = ["-P", "", "-p", "-C", path, "*.lrcat", "-x", "__MACOSX/*", "._*", "*/._*"]
+            p.standardInput = FileHandle.nullDevice; p.standardOutput = file; p.standardError = FileHandle.nullDevice
+            try p.run(); p.waitUntilExit()
+            guard p.terminationStatus <= 1 else {
+                throw AppError("Can't unzip \((path as NSString).lastPathComponent): " + (p.terminationStatus == 50 ? "the disk is full." : p.terminationStatus == 82 ? "it has a password." : "it is damaged, or can't be read (unzip error \(p.terminationStatus))."))
+            }
+        } catch { try? fm.removeItem(at: dir); throw error }
+        return out
+    }
+
     // MARK: writing
 
-    /// Lightroom keeps its catalog open (and a .lock file next to it) while it runs.
+    /// Lightroom keeps its catalog open (and a .lock file next to it) while it runs. A zipped one is never written.
     static func checkClosed(_ path: String) throws {
+        guard !isZip(path) else { throw AppError("\((path as NSString).lastPathComponent) is a zipped catalog: it is only read, never changed.") }
         let running = !((try? runCommand("/usr/bin/pgrep", ["-x", "Adobe Lightroom Classic"]).output) ?? "").isEmpty
         if running || FileManager.default.fileExists(atPath: path + ".lock") {
             throw AppError("Quit Lightroom Classic first: it keeps \((path as NSString).lastPathComponent) open.")
@@ -213,7 +266,7 @@ enum Lightroom {
 
     static func trim(_ p: String) -> String { p.hasSuffix("/") && p.count > 1 ? String(p.dropLast()) : p }
 
-    /// The Lightroom catalogs with entries inside the folder at `path` (a folder source before it moved), and how many.
+    /// The Lightroom catalogs (the hidden ones too) with entries inside the folder at `path` (a folder source before it moved), and how many.
     /// `marked`: count the discards already moved away and marked too (they are still in the catalog).
     static func entriesInside(_ cat: Catalog, folder s: Source, marked: Bool = true) -> [(Source, Int)] {
         cat.lock.lock(); defer { cat.lock.unlock() }
@@ -247,7 +300,7 @@ enum Lightroom {
         let last = { (d: String) in low(((d.hasSuffix("/") ? String(d.dropLast()) : d) as NSString).lastPathComponent) }
         // catalogs' folders, by their name: (catalog, absolute dir) → file names
         var lrDirs: [String: [(String, String)]] = [:], names: [String: Set<String>] = [:]
-        for l in cat.sources.values where l.kind == .lightroom {
+        for l in cat.sources.values where l.kind == .lightroom && l.hidden != true {
             for (k, p) in cat.photos[l.id] ?? [:] where p.marked == nil {
                 let d = (k as NSString).deletingLastPathComponent, key = l.id + "|" + d
                 if names[key] == nil { lrDirs[last(d), default: []].append((l.id, d)) }

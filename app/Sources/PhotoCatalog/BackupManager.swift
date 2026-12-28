@@ -68,7 +68,7 @@ final class BackupManager: @unchecked Sendable {
 
     struct File { var path: String; var size: Int64; var mtime: Int64 }
 
-    /// A Lightroom catalog, or an app's library, found in a list.
+    /// A Lightroom catalog (zipped too), or an app's library, found in a list.
     struct Found { enum Kind: String { case lightroom, library, finalcut }
         var kind: Kind; var path: String        // relative to the item
         var files = 0                           // originals listed inside a library
@@ -78,7 +78,7 @@ final class BackupManager: @unchecked Sendable {
     /// One pass over a list: every photo and video as listing the folder itself would find them (none hidden or inside an
     /// app's library or package), and the catalogs and libraries.
     func read(_ id: String, photo each: (File) -> Void) throws -> [Found] {
-        let media = Set((Media.imageExtensions.union(Media.videoExtensions)).map { Array($0.utf8) }), lrcat = Array("lrcat".utf8)
+        let media = Set((Media.imageExtensions.union(Media.videoExtensions)).map { Array($0.utf8) }), lrcat = Array("lrcat".utf8), zip = Array("zip".utf8)
         var lastDir: [UInt8] = [255], lastOK = true, lastLib: String?
         var catalogs: [Found] = [], libs: [String: Found] = [:]
         for u in lists(id) {
@@ -94,7 +94,7 @@ final class BackupManager: @unchecked Sendable {
                     guard dot >= 0, tab - dot <= 6, tab < end else { continue }
                     let e = b[(dot + 1)..<tab].map { $0 >= 65 && $0 <= 90 ? $0 + 32 : $0 }
                     let isMedia = media.contains(e)
-                    guard isMedia || e == lrcat, b[slash >= 0 ? slash + 1 : i] != 46 else { continue }
+                    guard isMedia || e == lrcat || e == zip, b[slash >= 0 ? slash + 1 : i] != 46 else { continue }
                     let d = slash >= 0 ? b[i..<slash] : b[i..<i]
                     if !d.elementsEqual(lastDir) {
                         lastDir = Array(d); lastOK = true; lastLib = nil
@@ -106,6 +106,7 @@ final class BackupManager: @unchecked Sendable {
                         }
                     }
                     guard lastOK || lastLib != nil else { continue }
+                    if e == zip, !Self.isZippedCatalog(Self.unescape(String(decoding: b[i..<tab], as: UTF8.self))) { continue }
                     let c = String(decoding: b[(tab + 1)..<end], as: UTF8.self).split(separator: "\t")
                     guard c.count >= 2, let size = Int64(c[0]), let mtime = Int64(c[1]) else { continue }
                     let file = File(path: Self.unescape(String(decoding: b[i..<tab], as: UTF8.self)), size: size, mtime: mtime)
@@ -120,6 +121,14 @@ final class BackupManager: @unchecked Sendable {
         }
         return (catalogs + libs.values).sorted { $0.path < $1.path }
     }
+
+    /// Folders of old catalogs: Lightroom's backups, those PhotoCatalog makes, and those Lightroom leaves after an upgrade.
+    static let backupFolders: Set<String> = ["backups", "photocatalog backups", "old lightroom catalogs"]
+    static func inBackups(_ path: String) -> Bool { path.lowercased().split(separator: "/").dropLast().contains { backupFolders.contains(String($0)) } }
+
+    /// Whether a zip seems to hold a Lightroom catalog: "Name.lrcat.zip" anywhere, any zip in a folder of old catalogs. The
+    /// name of another one doesn't tell: it can be added by hand.
+    static func isZippedCatalog(_ path: String) -> Bool { path.lowercased().hasSuffix(".lrcat.zip") || inBackups(path) }
 
     private static func libraryKind(_ path: String) -> Found.Kind? {
         switch (path as NSString).pathExtension.lowercased() { case "photoslibrary": .library; case "fcpbundle": .finalcut; default: nil }

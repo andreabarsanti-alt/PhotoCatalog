@@ -12,14 +12,17 @@ extension API {
         var multi: Int                  // in another catalog too
         var leaving: Int                // being taken out
         var broken: Int                 // local: folders not found; a library or .lrcat that is not at its place: 1
-        var folders: Int }
+        var folders: Int
+        var hidden: Bool
+        var zip: Bool }                 // a zipped Lightroom catalog: only read
 
+    /// Every catalog, the hidden ones too.
     func catalogRows() -> [CatalogRow] {
         cat.lock.lock(); defer { cat.lock.unlock() }
         let multi = cat.multiCounts()
         func row(_ id: String, _ kind: String, _ name: String, _ c: Content) -> CatalogRow {
             CatalogRow(id: id, kind: kind, name: name, path: "", place: "", here: true, machine: nil, photos: c.items.count, videos: c.videos, bytes: c.bytes, prepared: c.prepared, read: nil,
-                       missing: c.count(.missing) + c.count(.unknown), unlisted: c.count(.unlisted), multi: multi[id] ?? 0, leaving: c.items.filter(\.leaving).count, broken: 0, folders: 0)
+                       missing: c.count(.missing) + c.count(.unknown), unlisted: c.count(.unlisted), multi: multi[id] ?? c.multi, leaving: c.items.filter(\.leaving).count, broken: 0, folders: 0, hidden: cat.isHidden(id), zip: cat.sources[id]?.isZip == true)
         }
         return cat.locals.compactMap { l in
             guard let c = cat.content(l.id) else { return nil }
@@ -204,7 +207,7 @@ extension API {
         case "new":
             let name = (body["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { throw AppError("Give the catalog a name.") }
-            guard !cat.locals.contains(where: { $0.name.lowercased() == name.lowercased() }) else { throw AppError("There is already a local catalog named \(name).") }
+            if let same = cat.locals.first(where: { $0.name.lowercased() == name.lowercased() }) { throw AppError("There is already a \(same.hidden == true ? "hidden " : "")local catalog named \(name).") }
             let c = LocalCatalog(id: "C" + String(UUID().uuidString.prefix(8)).lowercased(), name: name, added: isoNow(), changed: isoNow(), folders: [])
             cat.lock.lock(); cat.catalogs[c.id] = c; cat.lock.unlock()
             try cat.saveCatalogs()
@@ -215,6 +218,12 @@ extension API {
             guard !name.isEmpty else { throw AppError("No name.") }
             try cat.updateCatalog(l.id) { $0.name = name }
             git.commit("Rename \(l.name) to \(name)")
+        case "hide":
+            try free()
+            let on = body["on"] as? Bool ?? true, name = cat.catalogName(id)
+            try cat.setHidden(id, on)
+            git.commit("\(on ? "Hide" : "Show") \(name)")
+            return try json(["name": name, "hidden": on])
         case "delete":
             try free()
             let l = try local(body)
@@ -409,16 +418,18 @@ extension API {
     // MARK: taking photos out of a catalog
 
     /// Photos in more than one catalog, taken out of this one: a local catalog leaves them out; in Lightroom they go to a
-    /// collection and in Photos to an album, for the user to remove there. Never the last catalog a picture is in.
+    /// collection and in Photos to an album, for the user to remove there. Never the last catalog a picture is in: hidden and zipped
+    /// ones don't count.
     private func takeOut(_ id: String, _ body: [String: Any]) throws -> String {
         let want = Set(body["ids"] as? [String] ?? []), backup = body["backup"] as? Bool ?? true
         cat.lock.lock(); defer { cat.lock.unlock() }
         guard let c = cat.content(id) else { throw AppError("Unknown catalog.") }
-        let pictures = cat.pictureCatalogs()
+        guard cat.sources[id]?.isZip != true else { throw AppError("\(cat.catalogName(id)) is zipped: it is only read, never changed.") }
+        let pictures = cat.pictureCatalogs(), zips = Set(cat.sources.values.filter(\.isZip).map(\.id))
         let chosen = c.items.filter { !$0.leaving && want.contains($0.entry ?? $0.id) }
-        let list = chosen.filter { !Set($0.others).union(pictures[$0.id] ?? []).subtracting([id]).isEmpty }
-        guard !list.isEmpty else { throw AppError("Choose photos that are in another catalog too.") }
-        let stay = chosen.count - list.count, note = stay > 0 ? "; \(stay) stay: they are in no other catalog" : ""
+        let list = chosen.filter { !Set($0.others).union(pictures[$0.id] ?? []).subtracting([id]).subtracting(zips).isEmpty }
+        guard !list.isEmpty else { throw AppError("Choose photos that are in another catalog too" + (zips.isEmpty ? "." : " (a zipped one doesn't count).")) }
+        let stay = chosen.count - list.count, note = stay > 0 ? "; \(stay) stay: they are in no other catalog\(zips.isEmpty ? "" : " that isn't zipped")" : ""
         if let l = cat.catalogs[id] {
             try free()
             try cat.updateCatalog(id) { c in

@@ -16,14 +16,14 @@ extension API {
 
     private func kind(_ r: Explore.Row) -> SourceKind? { cat.sources[Catalog.split(r.item.id).0]?.kind }
 
-    /// Lightroom catalog → the paths of these photos it lists.
+    /// Lightroom catalog (not the zipped ones: they are never changed) → the paths of these photos it lists.
     private func entries(_ rows: [Explore.Row]) -> [String: [String]] {
         var out: [String: Set<String>] = [:]
         for r in rows {
             let id = r.item.id
             for e in kind(r) == .lightroom ? [id] + (cat.sharedEntries[id] ?? []) : cat.lightroom.folder[id] ?? [] {
                 let (l, k) = Catalog.split(e)
-                if cat.photos[l]?[k]?.marked == nil { out[l, default: []].insert(k) }
+                if cat.sources[l]?.isZip == false, cat.photos[l]?[k]?.marked == nil { out[l, default: []].insert(k) }
             }
         }
         return out.mapValues { $0.sorted() }
@@ -83,7 +83,7 @@ extension API {
             let keyword = body["keyword"] as? Bool ?? true, backup = body["backup"] as? Bool ?? true
             let all = entries(rows).compactMap { id, k in cat.sources[id].map { ($0, k) } }, list = all.filter { Place.sourceHere($0.0) }
             unlock()
-            guard !list.isEmpty else { throw AppError(all.isEmpty ? "None of these photos is in a Lightroom catalog." : "\(all.map(\.0.name).joined(separator: ", ")) can't be changed from here now.") }
+            guard !list.isEmpty else { throw AppError(all.isEmpty ? "None of these photos is in a Lightroom catalog that can be changed." : "\(all.map(\.0.name).joined(separator: ", ")) can't be changed from here now.") }
             for (s, _) in list { try Lightroom.checkClosed(s.path) }
             let how = "\(keyword ? "keyword" : "collection") “\(name)”"
             return try start("Lightroom: \(how)", commit: { "Lightroom: \($0)" }) { [cat] job in

@@ -36,10 +36,10 @@ All text, one record per line, sorted:
 
 | File | Record |
 |---|---|
-| `sources.jsonl` | `id`, `kind` (folder / lightroom / library / photos), `path`, `name`, `machine` (none for an external drive), `user`, `added`, `imported`, `photos`; `roots` (Lightroom); `copies` (folders that are copies of a catalog's); `bm`, `excluded`, `useCopy`, `changed` (Backup Manager's folders) |
+| `sources.jsonl` | `id`, `kind` (folder / lightroom / library / photos), `path`, `name`, `machine` (none for an external drive), `user`, `added`, `imported`, `photos`; `roots` (Lightroom); `copies` (folders that are copies of a catalog's); `bm`, `excluded`, `useCopy`, `changed` (Backup Manager's folders); `hidden` (a catalog; sets `changed` too) |
 | `photos/<source>.jsonl` | one photo: `key` (path relative to the folder, absolute path for Lightroom, UUID in a library, Photos identifier) and its details (`file`: the original inside a library); `hash` (256-bit pHash), `hash8` (64-bit), `tried` (they could not be made); `size` + `mtime` to notice changes; `sent`: added to Photos by PhotoCatalog (counts as catalogued). Records of one file in several folder sources (folders inside one another) are found by `Place.fileKey` (`Catalog.twins`); a Lightroom catalog's records are its index (see below) |
 | `v` in `photos/<source>.jsonl` | details version (`Media.detailsVersion`): files read by an older version (or 1.x) get their details read again on import, hashes kept; folder `added` is the file's creation date (when it arrived) |
-| `catalogs.jsonl` | local catalogs: `id`, `name`, `folders` (marks: `source`, `dir`, `out`), `changed` (the newest wins after a Sync), `deleted` |
+| `catalogs.jsonl` | local catalogs: `id`, `name`, `folders` (marks: `source`, `dir`, `out`), `changed` (the newest wins after a Sync), `hidden`, `deleted` |
 | `searches.jsonl` | the last Find duplicates: `at`, `signals`, `and`, `catalogs` (none: all) |
 | `decisions.jsonl` | `id` (`<source>/<key>`), `action` (keep / discard), `at`, `done` (what was done with a discard), `by` ("rule" when a rule made it; none: by hand) |
 | `tags.jsonl` | the tags given in Explore: `id` (photo), `tags`, `at` (the newest wins after a Sync); an empty list is kept, so a Sync does not bring them back |
@@ -72,6 +72,20 @@ what is known and decided of its photos, but nothing is done with them; groups l
 - **Taking out**: Lightroom collection or Photos album `Lightroom.takeOut`; the entry gets `leaving` and counts as out. Reading
   the Lightroom catalog sets it again from the collection; for Photos it stays until the photo is gone or the user takes it back.
 - `Content` is cached until `Catalog.version` or the connected drives change.
+
+### Hidden catalogs
+
+`hidden` on a `Source` or `LocalCatalog` (`Catalog.setHidden`) is only a flag. `catalogs(of:)` and `catalogIds` leave hidden catalogs
+out, and with them Duplicates, Videos, Clean, Export, Explore, Coverage and Take out. An older version may drop the flag when it saves.
+
+- `content` of a hidden catalog passes itself as `opened`, so that it counts for its own page.
+- `Catalog.lightroom`: `folder` (ratings, keywords, what Clean marks) and `sharedEntries` are without hidden catalogs, whose entries
+  are in `hidden`; `entry` has them all, or the photos of an opened one would look missing.
+- `locals`, `dropUnusedFolders` and `entriesInside` include them: hiding forgets nothing. Suggestions (`findNamesakes`), a missing list
+  that stops Find (`unlisted`) and Moved… (`relocate`) don't: a hidden catalog is changed only from its own page.
+- `hiddenCatalogs(of:)`: those that have a file. Coverage counts photos only in them apart (`hidden`), not in `loose`; Clean says how
+  many of the files to move they have (`Pending.hidden`), and does not mark them there.
+- Hiding prunes the groups; showing does not bring them back: Find does.
 
 ## Explore
 
@@ -183,6 +197,17 @@ adjustments, white balance, grayscale, camera details), plus its root folders (`
 photos by `Place.fileKey`; `Catalog.photo` gives a folder photo the catalogs' details (`withLightroom`: the file's
 own details first; the highest rating, picked if one picked it, edited if one edited it, every keyword, the first
 label) and `lightroom` (the catalogs' names: field "In Lightroom", rule `prefer_in_lightroom`).
+
+### Zipped catalogs
+
+A `lightroom` source whose path ends in `.zip` (`Source.isZip`): `Name.lrcat.zip`, or a Lightroom backup with other files in it.
+Added hidden; once shown it is like any other, except that it is never written and never the other catalog that allows Take out.
+
+- `Lightroom.unzip` takes only the `.lrcat` out, to the app's cache, for as long as it is read. `checkZip` refuses a zip without exactly
+  one (macOS's `__MACOSX` files don't count).
+- `checkClosed`, which every write goes through, refuses a zip; the flows skip them before that. In Clean a zip does not hold up
+  discards, and its files count in `Pending.hidden`.
+- `BackupManager.isZippedCatalog`: found in the lists are every `.lrcat.zip`, and any `.zip` in a folder of old catalogs (`backupFolders`).
 
 ### Writing
 

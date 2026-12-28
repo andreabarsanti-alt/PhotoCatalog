@@ -17,6 +17,8 @@ const SIG = { phash: "pHash", fuzzy: "Fuzzy", dims: "Dims", date: "Date", type: 
 const SIG_HELP = { phash: "the same picture (perceptual hash)", fuzzy: "nearly the same picture (light edits, other compression)",
   dims: "same width and height (either way round)", date: "same capture date and time, to the second", type: "same file type", size: "same file size",
   name: "same file name and capture minute", samename: "same file name, whatever the date (many different photos share one: confirm with pHash)", blank: "nearly uniform pictures (black frames, blank scans)" };
+// a catalog's kind, and what else to know of it
+const kindPill = c => `<span class="pill">${KIND[c.kind]}</span>${c.zip ? ` <span class="pill warn" title="PhotoCatalog never changes it">zipped, read only</span>` : ""}`;
 const KIND = { local: "Local catalog", folder: "Folder", lightroom: "Lightroom catalog", library: "Photos library", photos: "System Photos library" };
 
 // A dialog over the page: resolves with { value: the button's value (null: cancelled), input: the text typed }.
@@ -46,12 +48,12 @@ async function askBackup(names, what) {
 
 // Backup Manager's drives and folders, the folders open in "What to include", and the catalogs and libraries in its lists
 let SH = null, TREE = {}, TOPEN = new Set(), SHOW_TREE = false, SHOW_COPIES = false, FOUND = [];
-// the catalogs; the one open: what it says of itself, its folders, the photos shown and those chosen
-let CATS = [], OPEN = null, CT = { dir: "", kids: {}, open: new Set(), filter: "", page: null, limit: 120, pick: new Set() };
+// the catalogs, and apart the hidden ones (only their own page works on them); the one open: what it says of itself, its folders, the photos shown and those chosen
+let CATS = [], HIDDEN = [], OPEN = null, CT = { dir: "", kids: {}, open: new Set(), filter: "", page: null, limit: 120, pick: new Set() };
 // the catalogs Duplicates works on (none chosen: all)
 let SCOPE = [], PLACES = [];      // the catalogs and the drives (or Macs) Duplicates works on: [] all, [NONE] none
 const NONE = "none";
-let FOLD = { cats: false, places: true };      // the lists that are open
+let FOLD = { cats: false, places: true, hidden: false };      // the lists that are open
 // Explore: what can be searched (from the app), what is asked, the photos found
 let XF = null, XQ = { filters: {}, catalogs: [], sort: "newest" }, XR = null, XERR = "", XSEQ = 0, XTIMER = null;
 let VID = null, VOPT = { place: "", find: "", settled: false, limit: 100 }, VORDER = null;
@@ -79,7 +81,8 @@ async function loadFlow() {
 
 async function load() {
   try {
-    [S, CATS, JOB] = await Promise.all([get("state"), get("catalogs"), get("job")]);
+    let all; [S, all, JOB] = await Promise.all([get("state"), get("catalogs"), get("job")]);
+    CATS = all.filter(c => !c.hidden); HIDDEN = all.filter(c => c.hidden);
     SCOPE = SCOPE.filter(id => id === NONE || CATS.some(c => c.id === id));
     if (route() === "review") {
       [GROUPS, PRESETS] = await Promise.all([get("groups"), get("presets")]);
@@ -207,7 +210,7 @@ function scopeBar(chosen = SCOPE, action = "scope") {
   const row = (id, name, sub, checked, part, photos) => `<tr><td><label class="ck"><input type="checkbox" ${checked ? "checked" : ""} data-part="${part ? 1 : 0}" onchange="actions.${action}(${id})"> ${name}</label> ${sub}</td><td class="r num">${photos}</td></tr>`;
   return fold("cats", `<b>Look in</b>: ${chosenText(on.map(c => c.name), CATS.length, "catalog")}`, `<div class="tw" style="margin-top:8px"><table>
     ${row("null", "<b>All</b>", on.length < CATS.length ? `<span class="sub">${num(on.length)} of ${num(CATS.length)} chosen</span>` : "", on.length > 0, on.length > 0 && on.length < CATS.length, "")}
-    ${CATS.map(c => row(J(c.id), esc(c.name), `<span class="pill">${KIND[c.kind]}</span> <span class="sub">${esc(c.place || "")}</span>`, ticked(chosen, c.id), false, num(c.photos))).join("")}</table></div>`);
+    ${CATS.map(c => row(J(c.id), esc(c.name), `${kindPill(c)} <span class="sub">${esc(c.place || "")}</span>`, ticked(chosen, c.id), false, num(c.photos))).join("")}</table></div>`);
 }
 
 // A photo in a grid (Catalogs, Explore). `pick`: chosen by a click ({ on, click }); `date`, `more`: html to show instead of the date taken, and below; `tip`: shown over it.
@@ -225,22 +228,25 @@ function catalogsPage() {
   const checks = c => [c.broken ? `<span class="badt">${c.kind === "local" ? `${plural(c.broken, "folder")} not found` : "not found at its place"}</span>` : "",
     c.missing ? `<span class="warnt">${num(c.missing)} missing</span>` : "", c.unlisted ? `<span class="warnt">${num(c.unlisted)} not listed</span>` : "",
     c.multi ? `${num(c.multi)} also in another catalog` : "", c.leaving ? `${num(c.leaving)} to take out` : ""].filter(Boolean).map(x => `<div class="sub">${x}</div>`).join("");
-  const rows = CATS.map(c => `<tr class="link" onclick="location.hash='#/catalog/${c.id}'"><td><b><a href="#/catalog/${c.id}">${esc(c.name)}</a></b> <span class="pill">${KIND[c.kind]}</span>
+  const row = c => `<tr class="link" onclick="location.hash='#/catalog/${c.id}'"><td><b><a href="#/catalog/${c.id}">${esc(c.name)}</a></b> ${kindPill(c)}
         <div class="sub mono">${c.kind === "local" ? plural(c.folders, "folder") : esc(c.path)}</div></td>
       <td>${c.place ? `<span class="where ${c.here ? "" : "away"}">${esc(c.place)}</span>` : ""}</td>
       <td class="r num">${num(c.photos)}<div class="sub">${c.videos ? plural(c.videos, "video") : ""}</div></td>
       <td>${checks(c) || (c.photos ? `<span class="pill ok">nothing to fix</span>` : `<span class="sub">${c.kind === "local" ? "empty" : "not read yet"}</span>`)}</td>
-      <td class="sub">${c.read ? when(c.read) : ""}</td></tr>`).join("");
-  const none = !CATS.length ? `<div class="empty">No catalogs yet. Read a Lightroom catalog or a Photos library, or make a local catalog and add folders to it.</div>` : "";
+      <td class="sub">${c.read ? when(c.read) : ""}</td></tr>`;
+  const table = l => `<table><tr><th>Catalog</th><th>Where</th><th class="r">Photos</th><th>Checks</th><th>Last read</th></tr>${l.map(row).join("")}</table>`;
+  const hidden = !HIDDEN.length ? "" : fold("hidden", `<b>Hidden</b>: ${plural(HIDDEN.length, "catalog")}`, `<p class="sub">Left out of Explore, Duplicates and the counts below. Open one to see its photos, or to show it again.</p><div class="tw">${table(HIDDEN)}</div>`);
+  const none = !CATS.length ? `<div class="empty">${HIDDEN.length ? "Every catalog is hidden." : "No catalogs yet."} Read a Lightroom catalog or a Photos library, or make a local catalog and add folders to it.</div>` : "";
   return `<div class="btns" style="margin:14px 0"><button class="primary" onclick="actions.newCatalog()">New local catalog…</button>
       <button ${OFF()} onclick="actions.add('lightroom')">Add Lightroom catalog…</button><button ${OFF()} onclick="actions.add('library')">Add Photos library…</button>
       <button ${OFF()} onclick="actions.add('photos')">Add this account's System Photos library</button></div>
-    ${waitingNote()}<div class="tw">${none || `<table><tr><th>Catalog</th><th>Where</th><th class="r">Photos</th><th>Checks</th><th>Last read</th></tr>${rows}</table>`}</div>
+    ${waitingNote()}<div class="tw">${none || table(CATS)}</div>${hidden}
     ${foundTable("lightroom")}${foundTable("library")}${foundTable("finalcut")}${CATS.length ? coverage() : ""}`;
 }
 
 // ---------- one catalog ----------
 
+const isCatalog = id => [...CATS, ...HIDDEN].some(c => c.id === id);
 const samePlace = () => OPEN && OPEN.row.id === routeId();
 // counted apart: the page does not wait for it
 let PREP = null;
@@ -249,7 +255,7 @@ function loadPrep(id) {
 }
 async function loadCatalog() {
   const id = routeId();
-  if (!CATS.some(c => c.id === id)) { OPEN = null; return; }
+  if (!isCatalog(id)) { OPEN = null; return; }
   if (!samePlace()) { CT = { dir: "", kids: {}, open: new Set(), filter: "", page: null, limit: 120, pick: new Set() }; SHOW_TREE = false; TOPEN = new Set(); }
   const o = await post("catalog/open", { id });
   const kids = Object.fromEntries(await Promise.all(["", ...CT.open].map(async d => [d, await post("catalog/folders", { id, dir: d })])));
@@ -268,19 +274,21 @@ async function loadPage() {
 const fixCount = o => o.row.missing + o.row.unlisted + o.row.broken;
 
 function catalogPage() {
-  if (!samePlace()) return CATS.some(c => c.id === routeId()) ? `<p class="sub">Loading…</p>` : `<div class="empty">This catalog is no longer here. <a href="#/">All catalogs</a></div>`;
+  if (!samePlace()) return isCatalog(routeId()) ? `<p class="sub">Loading…</p>` : `<div class="empty">This catalog is no longer here. <a href="#/">All catalogs</a></div>`;
   const c = OPEN.row, local = c.kind === "local", id = J(c.id), name = J(c.name);
   const away = c.broken && !local ? `<div class="msg">It is no longer at <span class="mono">${esc(c.path)}</span>. <button class="small" ${OFF()} onclick="actions.relocate(${id})">Choose where it is now…</button></div>`
     : !c.here && !local ? `<div class="sub warnt" style="margin-top:6px">${c.machine && c.machine !== S.machine ? `On ${esc(c.machine)}: read and change it there.` : "Its drive is not connected: this is what was read last."}</div>` : "";
   const tab = (f, t) => `<a class="${CT.filter === f ? "on" : ""}" href="javascript:void(0)" onclick="actions.filter('${f}')">${t}</a>`;
   const bad = fixCount(OPEN);
-  const head = `<div class="hd" style="margin-top:16px;flex-wrap:wrap"><div><a href="#/">‹ Catalogs</a><h2 style="margin:4px 0 0">${esc(c.name)} <span class="pill">${KIND[c.kind]}</span></h2>
+  const head = `<div class="hd" style="margin-top:16px;flex-wrap:wrap"><div><a href="#/">‹ Catalogs</a><h2 style="margin:4px 0 0">${esc(c.name)} ${kindPill(c)}${c.hidden ? ` <span class="pill warn">hidden</span>` : ""}</h2>
       <div class="sub">${plural(c.photos, "photo")}${c.videos ? ` (${plural(c.videos, "video")})` : ""} · ${bytes(c.bytes)}${c.read ? ` · read ${when(c.read)}` : ""} ${c.path ? `· <span class="mono">${esc(c.path)}</span>` : ""}</div></div>
       <div class="btns" style="margin:0">
-        <button class="primary" ${c.photos ? "" : "disabled"} onclick="actions.duplicatesIn(${id})">Find duplicates</button>
+        ${c.hidden ? `<button class="primary" ${OFF()} onclick="actions.hide(${id}, ${name}, false)">Show again</button>` : `<button class="primary" ${c.photos ? "" : "disabled"} onclick="actions.duplicatesIn(${id})">Find duplicates</button>
+        <button ${OFF()} title="Leave it out of everything but this page. Nothing is forgotten" onclick="actions.hide(${id}, ${name}, true)">Hide…</button>`}
         ${local ? (c.photos || c.folders ? `<button ${OFF()} title="List its folders again" onclick="actions.refresh(${id})">Refresh</button>` : "") : c.here ? `<button ${OFF()} onclick="actions.refresh(${id})">${c.read ? "Read again" : "Read"}</button>` : ""}
-        <button onclick="actions.rename(${id}, ${name}, ${local})">Rename</button><button class="danger" ${OFF()} onclick="actions.remove(${id}, ${name}, ${local})">Remove</button></div></div>${away}`;
-  return `${head}${local ? foldersBox() : ""}<div id="prep">${PREP?.id === c.id ? prepCard(PREP, c.id) : ""}</div>
+        <button onclick="actions.rename(${id}, ${name}, ${local})">Rename</button><button class="danger" ${OFF()} onclick="actions.remove(${id}, ${name}, ${local})">Remove</button></div></div>${away}
+      ${c.hidden ? `<div class="sub" style="margin-top:6px">Hidden: Explore, Duplicates and Clean leave it out, and its ratings and keywords are not used. The file, tags and decisions stay.</div>` : ""}`;
+  return `${head}${local ? foldersBox() : ""}<div id="prep">${PREP?.id === c.id && PREP.photos ? prepCard(PREP, c.id) : ""}</div>
     <nav class="steps">${tab("", "Photos")}${bad ? tab("fix", `To fix <b>${num(bad)}</b>`) : ""}${c.multi ? tab("multi", `Also in another catalog <b>${num(c.multi)}</b>`) : ""}${c.leaving ? tab("leaving", `To take out <b>${num(c.leaving)}</b>`) : ""}</nav>
     ${CT.filter === "fix" ? fixPage() : photosPane()}`;
 }
@@ -293,7 +301,8 @@ function photosPane() {
       ${CT.open.has(d.dir) ? (CT.kids[d.dir] || []).map(k => row(k, depth + 1)).join("") : ""}`;
   const multi = CT.filter === "multi", all = multi && p?.ids?.length && CT.pick.size === p.ids.length;
   const where = c.kind === "lightroom" ? `the collection “${esc(OPEN.take_out)}”` : `the album “${esc(OPEN.take_out)}”`;
-  const bar = multi ? `<div class="card" style="margin-bottom:10px"><div class="sub">These pictures are in another catalog too: the same file, or a copy found by Find duplicates. To keep a picture in one catalog only, choose it here and take it out:
+  const bar = multi && c.zip ? `<div class="card sub" style="margin-bottom:10px">These pictures are in another catalog too. This one is zipped, so nothing can be taken out of it.</div>`
+    : multi ? `<div class="card" style="margin-bottom:10px"><div class="sub">These pictures are in another catalog too: the same file, or a copy found by Find duplicates. To keep a picture in one catalog only, choose it here and take it out (a zipped catalog doesn't count as the other one):
         ${c.kind === "local" ? "this catalog leaves it out. The file stays where it is." : `it goes to ${where}, and you remove it there. The file stays where it is until you do.`}</div>
         <div class="btns"><label class="ck"><input type="checkbox" ${all ? "checked" : ""} onchange="actions.pickAllPhotos(this.checked)"> All ${num(p?.total)}${CT.dir ? " in this folder" : ""}</label>
         <button class="primary" ${CT.pick.size && c.here && !S.busy ? "" : "disabled"} onclick="actions.takeOut()">Take ${CT.pick.size ? num(CT.pick.size) + " " : ""}out of ${esc(c.name)}…</button></div></div>`
@@ -302,7 +311,7 @@ function photosPane() {
   return `<div class="cp"><div class="tw folders"><div class="fo ${CT.dir ? "" : "on"}" onclick="actions.dir('')"><span class="tw1"></span><span class="fn"><b>All</b></span><span class="num sub">${num(c.photos)}</span></div>
       ${(CT.kids[""] || []).map(d => row(d, 0)).join("")}</div>
     <div style="min-width:0">${bar}${p ? `<div class="sub" style="margin-bottom:8px">${plural(p.total, "photo")}${CT.dir ? ` in <span class="mono">${esc(CT.dir)}</span>` : ""}</div>
-      <div class="phs">${p.photos.map(x => photoCard(x, { pick: multi && { on: CT.pick.has(x.entry || x.id), click: `actions.pickPhoto(${J(x.entry || x.id)})` } })).join("")}</div>${p.total > p.photos.length ? `<div class="btns"><button onclick="actions.more()">Show more (${num(p.total - p.photos.length)} left)</button></div>` : ""}` : ""}</div></div>`;
+      <div class="phs">${p.photos.map(x => photoCard(x, { pick: multi && !c.zip && { on: CT.pick.has(x.entry || x.id), click: `actions.pickPhoto(${J(x.entry || x.id)})` } })).join("")}</div>${p.total > p.photos.length ? `<div class="btns"><button onclick="actions.more()">Show more (${num(p.total - p.photos.length)} left)</button></div>` : ""}` : ""}</div></div>`;
 }
 
 // What the catalog lists and is not there: say where it is now, or list it.
@@ -310,13 +319,13 @@ function fixPage() {
   const c = OPEN.row, m = OPEN.missing, sug = (x, go) => x.suggestion ? `<div class="sub">Found at <span class="mono">${esc(x.suggestion.path)}</span> (${num(x.suggestion.found)} of ${num(x.suggestion.of)}, ${esc(x.suggestion.place)})</div>` : "";
   const rows = m.map(x => `<tr><td><span class="mono">${esc(x.dir)}</span>${x.own && x.photos < x.of ? `<details><summary>${num(x.photos)} of its ${num(x.of)} files</summary><div class="sub">${x.names.map(esc).join(", ")}${x.photos > x.names.length ? " …" : ""}</div></details>` : ""}
         <div class="sub">${x.unknown ? `${esc(x.place)} is not connected here, and no list says what is on it` : x.own ? "deleted, renamed or moved one by one" : "no longer there"}</div>${sug(x)}</td>
-      <td class="r num">${num(x.photos)}</td><td class="r"><div class="btns" style="justify-content:flex-end;margin:0">${x.own ? `<span class="sub">fix them in Lightroom</span>` : !c.here ? `<span class="sub">do this where the catalog is</span>`
+      <td class="r num">${num(x.photos)}</td><td class="r"><div class="btns" style="justify-content:flex-end;margin:0">${x.own ? `<span class="sub">fix them in Lightroom</span>` : c.zip ? `<span class="sub">zipped: can't be changed</span>` : !c.here ? `<span class="sub">do this where the catalog is</span>`
         : `${x.suggestion ? `<button class="primary" ${OFF()} onclick="actions.map(${J(x.dir)}, ${J(x.suggestion.path)})">It is there now…</button>` : ""}<button ${OFF()} onclick="actions.map(${J(x.dir)})">Choose where it is…</button>`}</div></td></tr>`).join("");
   const un = OPEN.unlisted.map(x => `<tr><td class="mono">${esc(x.dir)}</td><td class="r num">${num(x.photos)}</td><td class="r"><button ${OFF()} onclick="actions.addPath(${J(x.dir)})">List this folder</button></td></tr>`).join("");
   const gone = (OPEN.folders || []).filter(f => f.state === "gone").map(f => `<tr><td><span class="mono">${esc(f.path)}</span><div class="sub">${esc(f.place)}</div>${sug(f)}</td>
       <td class="r"><div class="btns" style="justify-content:flex-end;margin:0">${f.suggestion ? `<button class="primary" ${OFF()} onclick="actions.mapFolder(${J(f.source)}, ${J(f.dir)}, ${J(f.suggestion.path)})">It is there now</button>` : ""}
       <button ${OFF()} onclick="actions.mapFolder(${J(f.source)}, ${J(f.dir)})">Choose where it is…</button><button class="danger" ${OFF()} onclick="actions.include(${J(f.source)}, ${J(f.dir)}, false)">Take out</button></div></td></tr>`).join("");
-  return `${rows ? `<h2>Missing photos</h2><p class="sub">The catalog lists them where they are not. Say where the folder is now, and the Lightroom catalog is changed to point there (as its <i>Find Missing Folder</i> does), with Lightroom closed and a backup first.</p>
+  return `${rows ? `<h2>Missing photos</h2><p class="sub">The catalog lists them where they are not. ${c.zip ? "" : "Say where the folder is now, and the Lightroom catalog is changed to point there (as its <i>Find Missing Folder</i> does), with Lightroom closed and a backup first."}</p>
       <div class="tw"><table><tr><th>Folder in the catalog</th><th class="r">Photos</th><th></th></tr>${rows}</table></div>` : ""}
     ${un ? `<h2>Not listed</h2><p class="sub">The files are there, but in no folder ${SH?.folder === null ? "PhotoCatalog lists" : "Backup Manager keeps"}: they can't be compared until it is listed.</p><div class="tw"><table><tr><th>Folder</th><th class="r">Photos</th><th></th></tr>${un}</table></div>` : ""}
     ${gone ? `<h2>Folders not found</h2><div class="tw"><table>${gone}</table></div>` : ""}
@@ -349,7 +358,7 @@ function twinNote(t) {
   return `<div class="sub twin" title="Matched by folder name and file names: the files are not where the catalog says">${where}${esc(t.name)} lists ${t.files === t.of ? "the same" : `${num(t.files)} of these ${num(t.of)}`} files
     at <span class="mono">${esc(t.path)}</span><div class="btns" style="margin-top:4px">
     <button class="small" ${S.busy ? "disabled" : ""} onclick="actions.twinCopy(${j(t)}, true)" title="Both places have them: count these as catalogued by a copy (nothing written to the catalog)">It's a copy</button>
-    <button class="small" ${S.busy ? "disabled" : ""} onclick="actions.twinMove(${j(t)})" title="The folder was moved here: point ${esc(t.name)} at this place (as Lightroom's Find Missing Folder does)">Lightroom's folder moved here</button></div></div>`;
+    ${CATS.find(c => c.id === t.catalog)?.zip ? "" : `<button class="small" ${S.busy ? "disabled" : ""} onclick="actions.twinMove(${j(t)})" title="The folder was moved here: point ${esc(t.name)} at this place (as Lightroom's Find Missing Folder does)">Lightroom's folder moved here</button>`}</div></div>`;
 }
 
 // Changes made here that Backup Manager was not told yet.
@@ -373,14 +382,14 @@ async function loadTree() {
 function foundTable(kind) {
   const all = FOUND.filter(f => f.kind === kind && !f.source), list = all.filter(f => !f.backup), backups = all.filter(f => f.backup), here = list.filter(f => f.here);
   if (!all.length) return "";
-  const row = f => `<tr><td><b>${esc(f.name)}</b><div class="sub mono">${esc(f.path)}</div></td><td><span class="where ${f.here ? "" : "away"}">${esc(f.place)}</span></td>
+  const row = f => `<tr><td><b>${esc(f.name)}</b>${f.zip ? ` <span class="pill" title="Read only; hidden once read, until you show it">zipped</span>` : ""}<div class="sub mono">${esc(f.path)}</div></td><td><span class="where ${f.here ? "" : "away"}">${esc(f.place)}</span></td>
       <td class="r num">${kind === "lightroom" ? bytes(f.size) : `${num(f.files)}<div class="sub">${num(f.videos)} videos · ${bytes(f.size)}</div>`}</td>
       <td class="r">${kind === "finalcut" ? "" : f.here ? `<button ${S.busy ? "disabled" : ""} onclick="actions.readFound([${esc(JSON.stringify(f.path))}])">Read</button>`
         : `<span class="sub">${f.machine && f.machine !== S.machine ? "read it on its Mac" : f.machine ? "not found" : "connect the drive to read it"}</span>`}</td></tr>`;
   const table = l => `<div class="tw"><table><tr><th>${kind === "lightroom" ? "Catalog" : "Library"}</th><th>Where</th><th class="r">${kind === "lightroom" ? "Size" : "Originals"}</th><th></th></tr>${l.map(row).join("")}</table></div>`;
   const what = kind === "lightroom" ? "catalogs" : "libraries";
   if (kind === "finalcut") return `<details style="margin-top:14px"><summary>${plural(all.length, "Final Cut library").replace("librarys", "libraries")} in Backup Manager's lists</summary><p class="sub">Shown only: PhotoCatalog never changes them. Their videos are compared in <a href="#/videos">Duplicates → Videos</a>, so you see what they also hold.</p>${table(all)}</details>`;
-  return `<div class="hd" style="margin:14px 0 8px"><div class="sub">${`<b>${num(list.length)}</b> ${what} found in Backup Manager's lists, not read yet. Reading takes the ${kind === "lightroom" ? "list of photos, ratings and keywords" : "list of photos and their details"}; nothing in them is changed.`}</div>
+  return `<div class="hd" style="margin:14px 0 8px"><div class="sub">${`<b>${num(list.length)}</b> ${what} found in Backup Manager's lists, not read yet. Reading takes the ${kind === "lightroom" ? "list of photos, ratings and keywords" : "list of photos and their details"}; nothing in them is changed.${list.some(f => f.zip) ? " The zipped ones go under Hidden." : ""}`}</div>
       ${here.length > 1 ? `<button class="primary" ${S.busy ? "disabled" : ""} onclick="actions.readFound(null, '${kind}')">Read the ${num(here.length)} connected</button>` : ""}</div>
     ${list.length ? table(list) : ""}${backups.length ? `<details style="margin-top:8px"><summary>${num(backups.length)} in backup folders</summary>${table(backups)}</details>` : ""}`;
 }
@@ -818,7 +827,7 @@ function coverage() {
   const several = c.multi_groups + c.multi_files;
   const tiles = `<h2>Are all photos in a catalog?</h2><p class="sub">All the photos in ${S && SH?.folder ? "Backup Manager's drives and folders" : "the folders listed"}. Only those in a catalog take part in Duplicates.</p><div style="display:flex;gap:12px;flex-wrap:wrap;margin:14px 0">
       ${tile(`${pct}%`, "are in a catalog", `${num(c.catalogued)} of ${num(c.folder_photos)} (discards left out)${c.sent ? ` · ${num(c.sent)} added to Photos here` : ""}${c.copies ? ` · ${num(c.copies)} copies of catalogued files` : ""}`)}
-      ${tile(num(looseN), "in none", looseN ? `${bytes(looseB)} in ${num(dirsN)} folder${dirsN === 1 ? "" : "s"} ` : "Every photo is in a catalog.")}
+      ${tile(num(looseN), "in none", (looseN ? `${bytes(looseB)} in ${num(dirsN)} folder${dirsN === 1 ? "" : "s"} ` : c.hidden ? "" : "Every photo is in a catalog.") + (c.hidden ? `<div>${num(c.hidden)} only in hidden catalogs</div>` : ""))}
       ${tile(num(c.one), "in one", "as this file, or as a copy")}
       ${tile(num(several), "in more than one", several ? `${c.multi_groups ? `${num(c.multi_groups)} as copies (<a href="javascript:void(0)" onclick="actions.reviewMulti()">review them</a>)` : ""}${c.multi_groups && c.multi_files ? " · " : ""}${c.multi_files ? `${num(c.multi_files)} as one file in several catalogs` : ""}` : "Each picture is in one catalog at most.")}</div>`;
   const looseHtml = c.loose.map(l => {
@@ -857,7 +866,7 @@ function cleanPage() {
   const rows = PENDING.map(p => {
     const what = p.kind === "folder" ? "Move them out of the folder…" : p.kind === "photos" || p.kind === "library" ? "Add them to an album in Photos…" : "Mark them in Lightroom…";
     return `<tr><td><b>${esc(p.name)}</b> <span class="sub">${KIND[p.kind]} · ${esc(p.place)}</span></td>
-      <td class="r num">${num(p.here)}<div class="sub">${bytes(p.here_bytes)}</div></td>
+      <td class="r num">${num(p.here)}<div class="sub">${bytes(p.here_bytes)}</div>${p.hidden ? `<div class="sub warnt" title="Once moved, those catalogs will list them as missing">${num(p.hidden)} also in hidden or zipped catalogs</div>` : ""}</td>
       <td class="r num">${p.elsewhere ? num(p.elsewhere) : "–"}</td><td class="r num">${p.missing ? `<span class="warnt">${num(p.missing)}</span>` : "–"}</td>
       <td class="r num">${p.done ? num(p.done) : "–"}${p.shared ? `<div class="sub warnt" title="Another source (a Lightroom catalog, a folder around it) keeps the same file: it stays where it is. Discard it there too, or keep it here.">${num(p.shared)} left in place</div>` : ""}</td>
       <td class="r">${p.here ? `<button ${S.busy ? "disabled" : ""} onclick="actions.clean('${p.source}', '${p.kind}')">${what}</button>` : ""}</td></tr>`;
@@ -879,6 +888,8 @@ function helpPage() {
     <p><b>Catalogs.</b> Photos belong to catalogs. A <b>Lightroom catalog</b> (only the .lrcat is read, not the drives) and a <b>Photos library</b> hold what they list. A <b>local catalog</b> is made here, of the folders you add.
     Open one to see its photos by folder (a Photos library: by month) and what needs attention: photos missing (say where the folder is now, and the Lightroom catalog is changed to point there), and photos also in another catalog (take them out of one).
     A Lightroom catalog is changed only with Lightroom closed, after a backup.</p>
+    <p><b>Hidden and zipped catalogs.</b> <b>Hide…</b> in a catalog's page leaves it out of Explore, Duplicates, Clean and Export, and its ratings and keywords are not used. Nothing is forgotten: it is under <b>Hidden</b> in Catalogs, where it can be opened or shown again (then run Find duplicates again).
+    A zipped Lightroom catalog (.lrcat.zip, or a backup's .zip) can be read too. It starts hidden, is never changed, and doesn't count as the other catalog when photos are taken out of one. Clean says how many files hidden or zipped catalogs also have: those catalogs will list them as missing.</p>
     <p><b>Explore.</b> Finds photos in all the catalogs, or those you choose, by name, folder, date, tag, keyword and any other detail (camera, rating, size…), on drives not connected too. A photo whose capture date is not known is found by its file's date.
     Click photos to choose them, then give them <b>tags</b> (PhotoCatalog's own), a <b>Lightroom</b> keyword or collection, put them in a <b>Photos</b> album or a local catalog, or copy them to a folder. Details of files are read when a folder is added; those of Lightroom and Photos at once.</p>
     <p><b>Backup Manager keeps the files.</b> Its drives and Mac folders are where a local catalog's folders are chosen, connected or not, and where the files of the catalogs are looked up. What PhotoCatalog moves is reported to it. After moving files in Finder, scan there, or Refresh a catalog here.
@@ -903,7 +914,7 @@ window.actions = {
   discardLocal: () => { if (confirm("Take GitHub's version of the catalog?\n\nThis Mac's changes not synced yet (sources, decisions, groups) are dropped from the catalog. "
       + "They are kept as a git tag in the data folder, so they can be recovered. Your photos are not touched.")) act(() => post("discard-local"), r => r.message); },
   stop: () => post("job").then(load),
-  add: kind => act(() => post("add", { kind }), r => r.cancelled ? "" : `Added ${r.name}.`),
+  add: kind => act(() => post("add", { kind }), r => r.cancelled ? "" : `Added ${r.name}.${r.hidden ? " It is zipped, so it is under Hidden: open it there to show it." : ""}`),
   refresh: id => act(() => post("catalog/refresh", { id })),
   newCatalog: async () => { const n = await actions.makeCatalog(); if (n) location.hash = "#/catalog/" + n; },
   makeCatalog: async () => {
@@ -960,7 +971,7 @@ window.actions = {
   xLightroom: async () => {
     const v = await actions.xLook(); if (!v) return;
     const here = v.lightroom.filter(l => l.here), away = v.lightroom.filter(l => !l.here), names = l => l.map(x => `${num(x.photos)} in <b>${esc(x.name)}</b>`).join(", ");
-    if (!here.length) return void dialog({ title: "Lightroom", html: `<p>${away.length ? `These photos are in ${names(away)}, which can't be changed from here now.` : "None of these photos is in a Lightroom catalog."}</p><p class="sub">Tags work on any photo.</p>`, buttons: [{ label: "OK", value: null, primary: true }] });
+    if (!here.length) return void dialog({ title: "Lightroom", html: `<p>${away.length ? `These photos are in ${names(away)}, which can't be changed from here now.` : "None of these photos is in a Lightroom catalog that can be changed."}</p><p class="sub">Tags work on any photo.</p>`, buttons: [{ label: "OK", value: null, primary: true }] });
     const d = await dialog({ title: "Lightroom keyword or collection", html: `<p>${names(here)}, of the ${plural(v.total, "photo")} chosen. ${away.length ? `<span class="warnt">Not here now, not changed: ${names(away)}.</span>` : ""}</p>
         <p class="sub">Only the catalog is changed. A keyword or collection of this name is used if there is one.</p>`,
       input: { label: "Name", suggest: XV.tags }, buttons: [{ label: "Cancel", value: null }, { label: "Put in a collection", value: "collection" }, { label: "Add the keyword", value: "keyword", primary: true }] });
@@ -1020,6 +1031,10 @@ window.actions = {
     const id = d.select || await actions.makeCatalog(); if (!id) return;
     delete PICK[sid];
     act(async () => { for (const dir of dirs) await post("catalog/include", { id, source: sid, dir, on: true }); }, `Added ${plural(dirs.length, "folder")}.`);
+  },
+  hide: (id, name, on) => {
+    if (on && !confirm(`Hide ${name}?\n\nExplore, Duplicates, Videos, Clean and Export leave it out, and its ratings and keywords are not used. Nothing is forgotten: it is under Hidden in Catalogs, where it can be shown again.\n\nPhotos in no other catalog leave the duplicate groups.`)) return;
+    act(() => post("catalog/hide", { id, on }), on ? `${name} is hidden: it is under Hidden in Catalogs.` : `${name} is shown again. Run Find duplicates again to bring its photos back in the groups.`);
   },
   remove: (id, name, local) => { if (confirm(local ? `Remove the local catalog ${name}?\n\nThe photos themselves are not touched. What is known of folders added by hand that no other catalog has is forgotten.`
       : `Remove ${name} from the list?\n\nWhat PhotoCatalog knows of it is forgotten. The catalog itself and its photos are not touched.`)) act(async () => { await post(local ? "catalog/delete" : "remove", local ? { id } : { source: id }); location.hash = "#/"; }); },
@@ -1194,6 +1209,7 @@ window.actions = {
   clean: async (id, kind) => {
     let body = { source: id, videos: videoRoute() };
     const pend = PENDING?.find(p => p.source === id), lr = Object.entries(pend?.lightroom || {});
+    if (kind === "folder" && pend?.hidden && !confirm(`${num(pend.hidden)} of the ${num(pend.here)} files to move ${pend.hidden === 1 ? "is" : "are"} also in hidden or zipped catalogs.\n\nThose catalogs are not changed: once the files are moved, they will list them as missing. Continue?`)) return;
     if (kind === "folder" && lr.length) {
       const d = await dialog({ title: "Discards that Lightroom lists", html: `<p>${lr.map(([n, c]) => `${num(c)} in <b>${esc(n)}</b>`).join(", ")}.
           They are moved away like the others, and marked in the catalog first so you can remove them in Lightroom (it then shows them as missing).</p>`,
@@ -1232,7 +1248,7 @@ window.actions = {
   addInLightroom: async sid => {
     const l = COVER.loose.find(x => x.source === sid), pick = PICK[sid], dirs = pick?.size ? [...pick] : null;
     const n = dirs ? l.folders.filter(f => pick.has(f.dir)).reduce((a, f) => a + f.photos, 0) : l.photos, nf = dirs ? dirs.length : l.folders.length;
-    const cats = CATS.filter(c => c.kind === "lightroom" && c.here);
+    const cats = CATS.filter(c => c.kind === "lightroom" && c.here && !c.zip);
     const d = await dialog({ title: "Add in Lightroom", html: `<p>${num(n)} photos in ${num(nf)} folder${nf === 1 ? "" : "s"} of <b>${esc(l.name)}</b>. PhotoCatalog can't import into Lightroom itself:
         it opens Lightroom, shows ${nf === 1 ? "the folder" : "the folders"} in Finder and copies ${nf === 1 ? "its path" : "their paths"}. Then, in Lightroom:</p>
         <ol style="margin:0 0 0 18px;padding:0"><li>Drag ${nf === 1 ? "the folder" : "each folder"} from Finder onto Lightroom (or <b>File → Import Photos and Video…</b> and choose it on the left).</li>

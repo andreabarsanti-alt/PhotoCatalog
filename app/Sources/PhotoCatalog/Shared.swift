@@ -363,11 +363,11 @@ extension API {
         for (id, dir) in out { try include(id, dir, false) }
     }
 
-    /// Folders of Backup Manager with photos of a catalog, whose list can't be read on this Mac now: their photos are not gone.
+    /// Folders of Backup Manager with photos of a catalog (not hidden), whose list can't be read on this Mac now: their photos are not gone.
     var unlisted: [Source] {
         cat.sources.values.filter { s in
             s.bm != nil && cat.inUse(s) && cat.shared[s.id]?.read != true
-                && (cat.locals.contains { !$0.marks(s.id).m.isEmpty } || cat.hasLightroomInside(s))
+                && (cat.locals.contains { $0.hidden != true && !$0.marks(s.id).m.isEmpty } || cat.hasLightroomInside(s))
         }.sorted { $0.name < $1.name }
     }
 

@@ -27,7 +27,7 @@ enum KindName {
 struct Source: Codable {
     var id: String
     var kind: SourceKind
-    var path: String            // folder root, .lrcat file, .photoslibrary bundle, or "" for the system Photos library
+    var path: String            // folder root, .lrcat file (or a .zip with one), .photoslibrary bundle, or "" for the system Photos library
     var name: String
     var machine: String?        // the Mac it is on; nil for a folder on an external drive (/Volumes/…)
     var user: String            // account that added it (the Photos library is an account's)
@@ -41,6 +41,10 @@ struct Source: Codable {
     var useCopy: Bool? = nil        // a backup copy the user wants here too (copies are left out)
     var changed: String? = nil      // when the user last changed these choices (the newest wins after a Sync)
     var copies: [LightroomCopy]? = nil  // folder: its subfolders that are copies of a folder a Lightroom catalog lists
+    var hidden: Bool? = nil         // a catalog left out of everything but its own page (`changed` is set with it)
+
+    /// A zipped Lightroom catalog: only read, never written; hidden when it is added.
+    var isZip: Bool { kind == .lightroom && Lightroom.isZip(path) }
 }
 
 /// A folder's subfolder (`dir`, relative; "" for the folder itself) holding a copy of the files a Lightroom catalog
@@ -243,10 +247,10 @@ final class Catalog: @unchecked Sendable {
     private(set) var tagStamp = 0
     var exploreCache: Explore?                                    // Explore.swift
     private var sharedCache: [String: [String]]?
-    /// Lightroom entry → the entries of other catalogs that are the same file.
+    /// Lightroom entry → the entries of other catalogs (not the hidden ones) that are the same file.
     var sharedEntries: [String: [String]] { lock.lock(); defer { lock.unlock() }; if sharedCache == nil { index() }; return sharedCache! }
     private var twinCache: [String: [String]]?
-    private var lrCache: (folder: [String: [String]], entry: [String: [String]])?
+    private var lrCache: (folder: [String: [String]], entry: [String: [String]], hidden: [String: [String]])?
 
     /// Photo id → the ids of the other photos that are the same file (folders inside one another). Lightroom
     /// catalogs are not photos: see `lightroom`. Kept until photos change.
@@ -257,8 +261,9 @@ final class Catalog: @unchecked Sendable {
         return twinCache!
     }
 
-    /// Folder photo id → the Lightroom entries (ids) that are its file; `entry`: the other way round.
-    var lightroom: (folder: [String: [String]], entry: [String: [String]]) {
+    /// Folder photo id → the Lightroom entries (ids) that are its file: `folder` those of the catalogs shown, `hidden` those of
+    /// the hidden ones. `entry`: the other way round, for every catalog (one opened while hidden must find its files).
+    var lightroom: (folder: [String: [String]], entry: [String: [String]], hidden: [String: [String]]) {
         lock.lock(); defer { lock.unlock() }
         if let l = lrCache { return l }
         index()
@@ -268,7 +273,7 @@ final class Catalog: @unchecked Sendable {
     /// The only photos that can be the same file: those of folder sources inside one another, and those Lightroom lists.
     /// The folders (as `Place.fileKey` writes them) of the Lightroom entries whose photo was not moved away and marked.
     private var lrDirs: Set<String>?
-    /// Whether a Lightroom catalog lists a photo inside this folder source. Asked of many folders: the entries are gone through once.
+    /// Whether a Lightroom catalog (not hidden) lists a photo inside this folder source. Asked of many folders: the entries are gone through once.
     func hasLightroomInside(_ s: Source) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard let k = Place.fileKey(s, Photo(key: "x")) else { return false }
@@ -282,6 +287,8 @@ final class Catalog: @unchecked Sendable {
         var base: [String: String] = [:]
         for s in sources.values where s.kind == .folder { if let k = Place.fileKey(s, Photo(key: "x")) { base[s.id] = String(k.dropLast()) } }
         var lrByFile: [String: [String]] = [:]
+        let away = Set(sources.values.filter { $0.hidden == true }.map(\.id))
+        func shown(_ e: String) -> Bool { away.isEmpty || !away.contains(Self.split(e).0) }
         var dirs = Set<String>()
         for s in sources.values where s.kind == .lightroom {
             let list = Array((photos[s.id] ?? [:]).values)
@@ -294,11 +301,11 @@ final class Catalog: @unchecked Sendable {
                 }, d)
             }) {
                 for (f, id) in part { if let f { lrByFile[f, default: []].append(id) } }
-                dirs.formUnion(d)
+                if s.hidden != true { dirs.formUnion(d) }
             }
         }
         var both: [String: [String]] = [:]
-        for ids in lrByFile.values where ids.count > 1 { for id in ids { both[id] = ids.filter { $0 != id } } }
+        for ids in lrByFile.values where ids.count > 1 { for id in ids { both[id] = ids.filter { $0 != id && shown($0) } } }
         sharedCache = both
         // the photos of a source inside `under` (nil: all), with their files
         func files(_ sid: String, under: String?) -> [(String, String)] {
@@ -312,7 +319,7 @@ final class Catalog: @unchecked Sendable {
                 }
             }.flatMap { $0 }
         }
-        var t: [String: [String]] = [:], folder: [String: [String]] = [:], entry: [String: [String]] = [:]
+        var t: [String: [String]] = [:], folder: [String: [String]] = [:], entry: [String: [String]] = [:], hidden: [String: [String]] = [:]
         // sources inside another one
         var pairs: [String: Set<String>] = [:]      // file → photo ids
         for (inner, b) in base {
@@ -322,9 +329,14 @@ final class Catalog: @unchecked Sendable {
         }
         for ids in pairs.values where ids.count > 1 { for id in ids { t[id] = ids.filter { $0 != id }.sorted() } }
         if !lrByFile.isEmpty {
-            for sid in base.keys { for (f, id) in files(sid, under: nil) { let es = lrByFile[f]!; folder[id] = es; for e in es { entry[e, default: []].append(id) } } }
+            for sid in base.keys { for (f, id) in files(sid, under: nil) {
+                let es = lrByFile[f]!, seen = es.filter(shown)
+                if !seen.isEmpty { folder[id] = seen }
+                if seen.count < es.count { hidden[id] = es.filter { !shown($0) } }
+                for e in es { entry[e, default: []].append(id) }
+            } }
         }
-        twinCache = t; lrCache = (folder, entry); lrDirs = dirs
+        twinCache = t; lrCache = (folder, entry, hidden); lrDirs = dirs
     }
 
     var namesakeCache: [String: [Lightroom.Namesake]]?
@@ -536,6 +548,19 @@ final class Catalog: @unchecked Sendable {
         f(&s); sources[id] = s
         namesakeCache = nil
         try saveSources()
+    }
+
+    /// Hides a catalog of any kind, or shows it again: only a flag, what is known of it stays. The groups lose the photos that
+    /// are in no other catalog; when it is shown again, Find duplicates brings them back.
+    func setHidden(_ id: String, _ on: Bool) throws {
+        lock.lock(); defer { lock.unlock() }
+        if catalogs[id] != nil { return try updateCatalog(id) { $0.hidden = on ? true : nil } }
+        guard sources[id] != nil, sources[id]!.kind != .folder else { throw AppError("Unknown catalog.") }
+        sources[id]!.hidden = on ? true : nil
+        sources[id]!.changed = isoNow()
+        invalidate(); marksCache = [:]; dirCache = [:]
+        try saveSources()
+        try pruneGroups()
     }
 
     /// The source's folder or library is now at `path` (moved or copied elsewhere): its photos, decisions and groups

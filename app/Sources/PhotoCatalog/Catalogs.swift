@@ -14,6 +14,7 @@ struct LocalCatalog: Codable {
     var changed: String             // the newest wins after a Sync
     var folders: [Mark]
     var deleted: Bool? = nil
+    var hidden: Bool? = nil         // left out of everything but its own page
     /// `dir`: a folder of the source ("" all of it), "x/." the files directly in x, or one photo's key.
     struct Mark: Codable { var source: String; var dir: String; var out: Bool? = nil }
 
@@ -63,12 +64,14 @@ struct Marks {
 struct Search: Codable { var at: String; var signals: [String]; var and: Bool; var catalogs: [String]? = nil }
 
 extension Catalog {
+    /// The local catalogs, the hidden ones too.
     var locals: [LocalCatalog] { lock.lock(); defer { lock.unlock() }; return catalogs.values.filter { $0.deleted != true }.sorted { $0.name < $1.name } }
 
     /// The catalogs a photo is in (ids): a Photos library's own, a folder photo's local ones and the Lightroom ones that list
-    /// it; for a Lightroom entry, those of its file. Catalogs it is being taken out of don't count.
-    func catalogs(of pid: String) -> [String] { let (s, k) = Self.split(pid); return catalogs(s, k) }
-    func catalogs(_ sid: String, _ key: String) -> [String] {
+    /// it; for a Lightroom entry, those of its file. Catalogs it is being taken out of don't count, nor hidden ones, except
+    /// `opened`: the one whose page is shown.
+    func catalogs(of pid: String, opened: String? = nil) -> [String] { let (s, k) = Self.split(pid); return catalogs(s, k, opened: opened) }
+    func catalogs(_ sid: String, _ key: String, opened: String? = nil) -> [String] {
         lock.lock(); defer { lock.unlock() }
         guard let s = sources[sid] else { return [] }
         func listing(_ entries: [String]) -> [String] {
@@ -76,19 +79,35 @@ extension Catalog {
         }
         var out: [String]
         switch s.kind {
-        case .library, .photos: return photos[sid]?[key]?.leaving == nil ? [sid] : []
+        case .library, .photos: return photos[sid]?[key]?.leaving == nil && (s.hidden != true || sid == opened) ? [sid] : []
         case .lightroom:
             let id = Self.id(sid, key)
-            if let f = lightroom.entry[id]?.first { return catalogs(of: f) }
-            out = listing([id] + (sharedEntries[id] ?? []))
+            if let f = lightroom.entry[id]?.first { return catalogs(of: f, opened: opened) }
+            out = listing((s.hidden != true || sid == opened ? [id] : []) + (sharedEntries[id] ?? []))
         case .folder:
-            out = localCatalogs(sid, key)
+            out = localCatalogs(sid, key).filter { $0 == opened || catalogs[$0]?.hidden != true }
             if let es = lightroom.folder[Self.id(sid, key)] { out += listing(es) }
         }
         if out.count > 1 { var seen = Set<String>(); out = out.filter { seen.insert($0).inserted } }
         return out
     }
 
+    func isHidden(_ id: String) -> Bool { (catalogs[id]?.hidden ?? sources[id]?.hidden) == true }
+
+    /// The hidden catalogs that have this file (as this photo, or as the same file in another folder source).
+    func hiddenCatalogs(of pid: String) -> Set<String> {
+        lock.lock(); defer { lock.unlock() }
+        var out = Set<String>()
+        for id in [pid] + (twins[pid] ?? []) {
+            let (s, k) = Self.split(id)
+            guard sources[s]?.kind == .folder else { continue }
+            out.formUnion(localCatalogs(s, k).filter(isHidden))
+            for e in lightroom.hidden[id] ?? [] { let (l, x) = Self.split(e); if let p = photos[l]?[x], p.leaving == nil, p.marked == nil { out.insert(l) } }
+        }
+        return out
+    }
+
+    /// Every local catalog that takes the photo, the hidden ones too.
     private func localCatalogs(_ sid: String, _ key: String) -> [String] {
         let marks: [(String, Marks)]
         if let c = marksCache[sid] { marks = c } else {
@@ -298,7 +317,7 @@ extension Catalog {
             for sid in Set(l.folders.map(\.source)) {
                 guard let s = sources[sid] else { continue }
                 for (k, p) in photos[sid] ?? [:] {
-                    let cs = catalogs(sid, k)
+                    let cs = catalogs(sid, k, opened: id)
                     guard cs.contains(id) else { continue }
                     c.items.append(.init(id: Self.id(sid, k), entry: nil, dir: Marks.parent(s.path + "/" + k), name: Self.last(k),
                                          status: .ok, others: cs.filter { $0 != id }, leaving: false))
@@ -311,7 +330,7 @@ extension Catalog {
                 let finder = FileFinder(self, s)
                 for (k, p) in photos[id] ?? [:] where p.marked == nil {
                     let e = Self.id(id, k), f = lightroom.entry[e]?.first
-                    let cs = catalogs(of: f ?? e)
+                    let cs = catalogs(of: f ?? e, opened: id)
                     c.items.append(.init(id: f ?? e, entry: e, dir: Marks.parent(k), name: Self.last(k),
                                          status: f != nil ? .ok : finder.status(k), others: cs.filter { $0 != id }, leaving: p.leaving != nil))
                     if let f { let (fs, fk) = Self.split(f); if let src = sources[fs], let q = photos[fs]?[fk] { count(src, q) } }
@@ -342,7 +361,8 @@ extension Catalog {
         return out
     }
 
-    var catalogIds: [String] { locals.map(\.id) + sources.values.filter { $0.kind != .folder }.map(\.id) }
+    /// The catalogs of every kind, without the hidden ones.
+    var catalogIds: [String] { locals.filter { $0.hidden != true }.map(\.id) + sources.values.filter { $0.kind != .folder && $0.hidden != true }.map(\.id) }
 }
 
 /// Where the files of a Lightroom catalog are when no folder photo is one: gone, or nobody knows.
