@@ -176,7 +176,12 @@ extension API {
                         decision: cat.decisions[i.id]?.action, kind: s?.kind.rawValue ?? "")
     }
 
-    /// The photos of a catalog under a folder. `filter`: missing, multi (in another catalog too), leaving.
+    /// Whether a photo of this catalog is in no other one (not hidden), as this file or as a copy.
+    private func onlyHere(_ i: Content.Item, _ id: String, _ pictures: [String: Set<String>]) -> Bool {
+        !i.leaving && i.others.isEmpty && (pictures[i.id] ?? []).subtracting([id]).isEmpty
+    }
+
+    /// The photos of a catalog under a folder. `filter`: missing, multi (in another catalog too), only (in no other), leaving.
     private func photosView(_ id: String, _ c: Content, _ body: [String: Any]) throws -> String {
         let dir = body["dir"] as? String ?? "", filter = body["filter"] as? String ?? ""
         let offset = max(0, body["offset"] as? Int ?? 0), limit = min(max(1, body["limit"] as? Int ?? 120), 1000)
@@ -184,7 +189,7 @@ extension API {
         func others(_ i: Content.Item) -> [String] { i.leaving ? [] : Set(i.others).union(pictures[i.id] ?? []).subtracting([id]).sorted() }
         let list = c.items.filter { i in
             guard dir.isEmpty || i.dir == dir || i.dir.hasPrefix(dir + "/") else { return false }
-            switch filter { case "missing": return isMissing(i.status); case "multi": return !others(i).isEmpty; case "leaving": return i.leaving; default: return true }
+            switch filter { case "missing": return isMissing(i.status); case "multi": return !others(i).isEmpty; case "only": return onlyHere(i, id, pictures); case "leaving": return i.leaving; default: return true }
         }
         let page = list.dropFirst(offset).prefix(limit).map { itemView($0, others: others($0).map(cat.catalogName)) }
         struct Page: Encodable { var total: Int; var photos: [ItemView]; var ids: [String]? }
@@ -234,7 +239,7 @@ extension API {
             cat.lock.lock(); defer { cat.lock.unlock() }
             let c = try content()
             struct Unlisted: Encodable { var dir: String; var photos: Int }
-            struct Open: Encodable { var row: CatalogRow; var folders: [FolderRow]?; var single: Int; var missing: [MissingRow]; var unlisted: [Unlisted]; var left: Int; var takeOut: String }
+            struct Open: Encodable { var row: CatalogRow; var folders: [FolderRow]?; var single: Int; var missing: [MissingRow]; var unlisted: [Unlisted]; var left: Int; var only: Int; var takeOut: String }
             guard let row = catalogRows().first(where: { $0.id == id }) else { throw AppError("Unknown catalog.") }
             var folders = cat.catalogs[id].map(folderRows)
             if folders != nil {
@@ -245,9 +250,9 @@ extension API {
                     if !known.isEmpty { folders![i].suggestion = suggest([f.path: known], machine: cat.sources[f.source]?.machine)[f.path] }
                 }
             }
-            let s = cat.sources[id]
+            let s = cat.sources[id], pictures = cat.pictureCatalogs()
             return try JSON.string(Open(row: row, folders: folders, single: cat.catalogs[id]?.folders.filter { $0.out != true && cat.photos[$0.source]?[$0.dir] != nil }.count ?? 0, missing: s?.kind == .lightroom ? missingRows(s!, c) : [],
-                                        unlisted: rows(c) { $0.status == .unlisted }.map { Unlisted(dir: $0.dir, photos: $0.chosen) }, left: c.count(.out), takeOut: Lightroom.takeOut))
+                                        unlisted: rows(c) { $0.status == .unlisted }.map { Unlisted(dir: $0.dir, photos: $0.chosen) }, left: c.count(.out), only: c.items.reduce(0) { $0 + (onlyHere($1, id, pictures) ? 1 : 0) }, takeOut: Lightroom.takeOut))
         case "folders":
             cat.lock.lock(); defer { cat.lock.unlock() }
             let c = try content(), dir = body["dir"] as? String ?? ""

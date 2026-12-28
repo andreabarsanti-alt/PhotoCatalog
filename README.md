@@ -40,6 +40,7 @@ Requires macOS 13 or later; runs on Apple silicon and Intel Macs (universal).
   - **Also in another catalog**: the same file, or a copy. Choose photos and take them out of this one: a local catalog
     leaves them out; in Lightroom they go to the collection "PhotoCatalog: take out" (in Photos, an album), for you to remove there.
     A picture is never taken out of the last catalog it is in.
+  - **Only in this catalog**: the photos that no other catalog has, as the same file or as a copy.
 - **Hide** a catalog you keep for special reasons: Explore, Duplicates, Clean and Export leave it out, and its ratings and keywords
   are not used. Nothing is forgotten; it is under **Hidden**, to open or show again (then run Find duplicates again).
 - **Zipped Lightroom catalogs** (`Name.lrcat.zip`, or the `.zip` of a Lightroom backup) can be read without unzipping them. They

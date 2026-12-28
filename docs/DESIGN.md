@@ -71,6 +71,7 @@ what is known and decided of its photos, but nothing is done with them; groups l
   `carry` takes what was known to the files of the same name and size. Without Backup Manager, reading a catalog lists its folders.
 - **Taking out**: Lightroom collection or Photos album `Lightroom.takeOut`; the entry gets `leaving` and counts as out. Reading
   the Lightroom catalog sets it again from the collection; for Photos it stays until the photo is gone or the user takes it back.
+- **Only in this catalog** (`onlyHere`): in no other one, as the file or as a copy in the groups; those being taken out are left out.
 - `Content` is cached until `Catalog.version` or the connected drives change.
 
 ### Hidden catalogs

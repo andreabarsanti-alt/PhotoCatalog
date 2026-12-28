@@ -262,7 +262,7 @@ async function loadCatalog() {
   if (id !== routeId()) return;
   OPEN = o; CT.kids = kids; CT.pick = new Set(); loadPrep(id);
   if (CT.filter === "fix" && !fixCount(o)) CT.filter = "";
-  if (CT.filter === "multi" && !o.row.multi || CT.filter === "leaving" && !o.row.leaving) CT.filter = "";
+  if (CT.filter === "multi" && !o.row.multi || CT.filter === "only" && !o.only || CT.filter === "leaving" && !o.row.leaving) CT.filter = "";
   if (o.row.kind === "local") { SH = await post("shared/view", { catalog: id }); if (SHOW_TREE) await loadTree(); }
   await loadPage();
 }
@@ -289,7 +289,7 @@ function catalogPage() {
         <button onclick="actions.rename(${id}, ${name}, ${local})">Rename</button><button class="danger" ${OFF()} onclick="actions.remove(${id}, ${name}, ${local})">Remove</button></div></div>${away}
       ${c.hidden ? `<div class="sub" style="margin-top:6px">Hidden: Explore, Duplicates and Clean leave it out, and its ratings and keywords are not used. The file, tags and decisions stay.</div>` : ""}`;
   return `${head}${local ? foldersBox() : ""}<div id="prep">${PREP?.id === c.id && PREP.photos ? prepCard(PREP, c.id) : ""}</div>
-    <nav class="steps">${tab("", "Photos")}${bad ? tab("fix", `To fix <b>${num(bad)}</b>`) : ""}${c.multi ? tab("multi", `Also in another catalog <b>${num(c.multi)}</b>`) : ""}${c.leaving ? tab("leaving", `To take out <b>${num(c.leaving)}</b>`) : ""}</nav>
+    <nav class="steps">${tab("", "Photos")}${bad ? tab("fix", `To fix <b>${num(bad)}</b>`) : ""}${c.multi ? tab("multi", `Also in another catalog <b>${num(c.multi)}</b>`) : ""}${OPEN.only && OPEN.only < c.photos ? tab("only", `Only in this catalog <b>${num(OPEN.only)}</b>`) : ""}${c.leaving ? tab("leaving", `To take out <b>${num(c.leaving)}</b>`) : ""}</nav>
     ${CT.filter === "fix" ? fixPage() : photosPane()}`;
 }
 
@@ -306,6 +306,7 @@ function photosPane() {
         ${c.kind === "local" ? "this catalog leaves it out. The file stays where it is." : `it goes to ${where}, and you remove it there. The file stays where it is until you do.`}</div>
         <div class="btns"><label class="ck"><input type="checkbox" ${all ? "checked" : ""} onchange="actions.pickAllPhotos(this.checked)"> All ${num(p?.total)}${CT.dir ? " in this folder" : ""}</label>
         <button class="primary" ${CT.pick.size && c.here && !S.busy ? "" : "disabled"} onclick="actions.takeOut()">Take ${CT.pick.size ? num(CT.pick.size) + " " : ""}out of ${esc(c.name)}…</button></div></div>`
+    : CT.filter === "only" ? `<div class="card sub" style="margin-bottom:10px">In no other catalog, as this file or as a copy found by <a href="#/find">Find duplicates</a>. Hidden catalogs don't count.</div>`
     : CT.filter === "leaving" ? `<div class="card sub" style="margin-bottom:10px">${c.kind === "lightroom" ? `Waiting in ${where} in Lightroom: open it, select all, remove them from the catalog (not from disk), then <b>Read again</b> here. To keep one, take it out of the collection.`
         : `Waiting in ${where} in Photos: delete them there, then <b>Read again</b> here. <button class="small" ${OFF()} onclick="actions.stay()">Keep them all after all</button>`}</div>` : "";
   return `<div class="cp"><div class="tw folders"><div class="fo ${CT.dir ? "" : "on"}" onclick="actions.dir('')"><span class="tw1"></span><span class="fn"><b>All</b></span><span class="num sub">${num(c.photos)}</span></div>
