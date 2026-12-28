@@ -54,6 +54,9 @@ let CATS = [], HIDDEN = [], OPEN = null, CT = { dir: "", kids: {}, open: new Set
 let SCOPE = [], PLACES = [];      // the catalogs and the drives (or Macs) Duplicates works on: [] all, [NONE] none
 const NONE = "none";
 let FOLD = { cats: false, places: true, hidden: false };      // the lists that are open
+// the kind of catalogs the Catalogs tab lists ("": all); only what is shown there
+let CKIND = "";
+const CKINDS = [["lightroom", "Lightroom", ["lightroom"]], ["photos", "Photos", ["library", "photos"]], ["local", "Local", ["local"]]];
 // Explore: what can be searched (from the app), what is asked, the photos found
 let XF = null, XQ = { filters: {}, catalogs: [], sort: "newest" }, XR = null, XERR = "", XSEQ = 0, XTIMER = null;
 let VID = null, VOPT = { place: "", find: "", settled: false, limit: 100 }, VORDER = null;
@@ -68,13 +71,13 @@ let BAND = true, MODE = "flow", SEQ = { name: "", presets: [], replace: true }, 
 const FLOWS = () => PRESETS.filter(p => !p.presets), SEQS = () => PRESETS.filter(p => p.presets);
 let DRAFT = { action: "prefer_resolution", field: "taken", op: "earliest", value: "", negate: false };
 let EDIT = null;   // the rule being changed in the editor (its index), or null: the editor adds a new one
-function saveFlow() { post("draft", { ...FLOW, signals: [...FILT], video: ONLY_VIDEO, here: ONLY_HERE, drives: ACROSS, catalogs: ONLY_CATS, mode: MODE, seq: SEQ, scope: SCOPE, places: PLACES, fold: FOLD }).catch(() => {}); }
+function saveFlow() { post("draft", { ...FLOW, signals: [...FILT], video: ONLY_VIDEO, here: ONLY_HERE, drives: ACROSS, catalogs: ONLY_CATS, mode: MODE, seq: SEQ, scope: SCOPE, places: PLACES, fold: FOLD, ckind: CKIND }).catch(() => {}); }
 async function loadFlow() {
   try {
     const d = await get("draft"); if (!d) return;
     FLOW = { name: d.name || "", steps: d.steps || [], replace: d.replace !== false, finish: d.finish !== false };
     FILT = new Set(d.signals || []); ONLY_VIDEO = !!d.video; ONLY_HERE = !!d.here; ACROSS = !!d.drives; ONLY_CATS = !!d.catalogs;
-    SCOPE = d.scope || []; PLACES = d.places || []; FOLD = { ...FOLD, ...d.fold };
+    SCOPE = d.scope || []; PLACES = d.places || []; FOLD = { ...FOLD, ...d.fold }; CKIND = d.ckind || "";
     MODE = d.mode === "seq" ? "seq" : "flow"; if (d.seq) SEQ = { name: d.seq.name || "", presets: d.seq.presets || [], replace: d.seq.replace !== false };
   } catch (e) { }
 }
@@ -225,6 +228,11 @@ function photoCard(x, { pick, date, more = "", tip = "" } = {}) {
 
 // The first tab: every catalog, what needs attention in each, and the photos in none.
 function catalogsPage() {
+  const all = [...CATS, ...HIDDEN], found = FOUND.filter(f => !f.source), kinds = CKINDS.filter(([, , ks]) => all.some(c => ks.includes(c.kind)) || found.some(f => ks.includes(f.kind)));
+  // a kind that is no longer there: all are listed
+  const kind = kinds.length > 1 ? kinds.find(([id]) => id === CKIND) : null, of = c => !kind || kind[2].includes(c.kind), cats = CATS.filter(of), hid = HIDDEN.filter(of);
+  const pick = (id, t, n) => `<a class="${(kind?.[0] || "") === id ? "on" : ""}" href="javascript:void(0)" onclick="actions.catKind('${id}')">${t} <b>${num(n)}</b></a>`;
+  const bar = kinds.length > 1 ? `<nav class="steps">${pick("", "All", CATS.length)}${kinds.map(([id, t, ks]) => pick(id, t, CATS.filter(c => ks.includes(c.kind)).length)).join("")}</nav>` : "";
   const checks = c => [c.broken ? `<span class="badt">${c.kind === "local" ? `${plural(c.broken, "folder")} not found` : "not found at its place"}</span>` : "",
     c.missing ? `<span class="warnt">${num(c.missing)} missing</span>` : "", c.unlisted ? `<span class="warnt">${num(c.unlisted)} not listed</span>` : "",
     c.multi ? `${num(c.multi)} also in another catalog` : "", c.leaving ? `${num(c.leaving)} to take out` : ""].filter(Boolean).map(x => `<div class="sub">${x}</div>`).join("");
@@ -235,13 +243,14 @@ function catalogsPage() {
       <td>${checks(c) || (c.photos ? `<span class="pill ok">nothing to fix</span>` : `<span class="sub">${c.kind === "local" ? "empty" : "not read yet"}</span>`)}</td>
       <td class="sub">${c.read ? when(c.read) : ""}</td></tr>`;
   const table = l => `<table><tr><th>Catalog</th><th>Where</th><th class="r">Photos</th><th>Checks</th><th>Last read</th></tr>${l.map(row).join("")}</table>`;
-  const hidden = !HIDDEN.length ? "" : fold("hidden", `<b>Hidden</b>: ${plural(HIDDEN.length, "catalog")}`, `<p class="sub">Left out of Explore, Duplicates and the counts below. Open one to see its photos, or to show it again.</p><div class="tw">${table(HIDDEN)}</div>`);
-  const none = !CATS.length ? `<div class="empty">${HIDDEN.length ? "Every catalog is hidden." : "No catalogs yet."} Read a Lightroom catalog or a Photos library, or make a local catalog and add folders to it.</div>` : "";
+  const hidden = !hid.length ? "" : fold("hidden", `<b>Hidden</b>: ${plural(hid.length, "catalog")}`, `<p class="sub">Left out of Explore, Duplicates and the counts below. Open one to see its photos, or to show it again.</p><div class="tw">${table(hid)}</div>`);
+  const none = !CATS.length ? `<div class="empty">${HIDDEN.length ? "Every catalog is hidden." : "No catalogs yet."} Read a Lightroom catalog or a Photos library, or make a local catalog and add folders to it.</div>`
+    : !cats.length ? `<div class="empty">None of this kind${hid.length ? " but the hidden ones" : ""}.</div>` : "";
   return `<div class="btns" style="margin:14px 0"><button class="primary" onclick="actions.newCatalog()">New local catalog…</button>
       <button ${OFF()} onclick="actions.add('lightroom')">Add Lightroom catalog…</button><button ${OFF()} onclick="actions.add('library')">Add Photos library…</button>
       <button ${OFF()} onclick="actions.add('photos')">Add this account's System Photos library</button></div>
-    ${waitingNote()}<div class="tw">${none || table(CATS)}</div>${hidden}
-    ${foundTable("lightroom")}${foundTable("library")}${foundTable("finalcut")}${CATS.length ? coverage() : ""}`;
+    ${waitingNote()}${bar}<div class="tw">${none || table(cats)}</div>${hidden}
+    ${["lightroom", "library", "finalcut"].filter(k => !kind || kind[2].includes(k)).map(foundTable).join("")}${CATS.length ? coverage() : ""}`;
 }
 
 // ---------- one catalog ----------
@@ -1033,6 +1042,7 @@ window.actions = {
     delete PICK[sid];
     act(async () => { for (const dir of dirs) await post("catalog/include", { id, source: sid, dir, on: true }); }, `Added ${plural(dirs.length, "folder")}.`);
   },
+  catKind: k => { CKIND = k; saveFlow(); render(); },
   hide: (id, name, on) => {
     if (on && !confirm(`Hide ${name}?\n\nExplore, Duplicates, Videos, Clean and Export leave it out, and its ratings and keywords are not used. Nothing is forgotten: it is under Hidden in Catalogs, where it can be shown again.\n\nPhotos in no other catalog leave the duplicate groups.`)) return;
     act(() => post("catalog/hide", { id, on }), on ? `${name} is hidden: it is under Hidden in Catalogs.` : `${name} is shown again. Run Find duplicates again to bring its photos back in the groups.`);

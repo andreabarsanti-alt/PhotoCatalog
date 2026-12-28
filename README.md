@@ -33,6 +33,7 @@ Requires macOS 13 or later; runs on Apple silicon and Intel Macs (universal).
   drives its photos are on: its photos, ratings, labels, keywords and edits.
 - **Local catalogs** are made here: give one a name and add folders, from Backup Manager's drives (connected or not) or
   from Finder. A folder inside one can be left out.
+- List them all, or only those of **Lightroom**, **Photos** or **Local**.
 - Open a catalog to see its photos by folder (a Photos library: by month), and what to fix:
   - **Missing photos**: folders that are not where the catalog says, or on a drive nobody knows. PhotoCatalog looks for the same
     files elsewhere and proposes the place, or you choose it; the Lightroom catalog is then changed to point there
