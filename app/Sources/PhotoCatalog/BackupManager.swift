@@ -47,6 +47,12 @@ final class BackupManager: @unchecked Sendable {
             .sorted { ($0.machine == nil ? 0 : 1, $0.machine ?? "", $0.name) < ($1.machine == nil ? 0 : 1, $1.machine ?? "", $1.name) }
     }
 
+    /// Every volume and Mac folder it has, with a list or not; nil: can't be read.
+    func knownIds() -> Set<String>? {
+        guard let v = try? read("volumes.json", [String: Volume].self), let f = try? read("folders.json", [String: MacFolder].self) else { return nil }
+        return Set(v.keys).union(f.keys)
+    }
+
     /// The id of this Mac's folder at `path`.
     func folderId(_ path: String) throws -> String? {
         try read("folders.json", [String: MacFolder].self).first { $0.value.machine == Machine.name && $0.value.path.precomposedStringWithCanonicalMapping == path }?.key

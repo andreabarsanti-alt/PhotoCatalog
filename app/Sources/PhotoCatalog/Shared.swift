@@ -364,9 +364,11 @@ extension API {
     }
 
     /// Folders of Backup Manager with photos of a catalog (not hidden), whose list can't be read on this Mac now: their photos are not gone.
+    /// Not those taken off Backup Manager's list: no sync brings them back.
     var unlisted: [Source] {
-        cat.sources.values.filter { s in
-            s.bm != nil && cat.inUse(s) && cat.shared[s.id]?.read != true
+        let known = bm?.knownIds()
+        return cat.sources.values.filter { s in
+            s.bm != nil && known?.contains(s.bm!) != false && cat.inUse(s) && cat.shared[s.id]?.read != true
                 && (cat.locals.contains { $0.hidden != true && !$0.marks(s.id).m.isEmpty } || cat.hasLightroomInside(s))
         }.sorted { $0.name < $1.name }
     }

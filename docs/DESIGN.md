@@ -89,7 +89,7 @@ out, and with them Duplicates, Videos, Clean, Export, Explore, Coverage and Take
 - `Catalog.lightroom`: `folder` (ratings, keywords, what Clean marks) and `sharedEntries` are without hidden catalogs, whose entries
   are in `hidden`; `entry` has them all, or the photos of an opened one would look missing.
 - `locals`, `dropUnusedFolders` and `entriesInside` include them: hiding forgets nothing. Suggestions (`findNamesakes`), a missing list
-  that stops Find (`unlisted`) and Moved… (`relocate`) don't: a hidden catalog is changed only from its own page.
+  that stops Find (`unlisted`; not for what was taken off Backup Manager's list) and Moved… (`relocate`) don't: a hidden catalog is changed only from its own page.
 - `hiddenCatalogs(of:)`: those that have a file. Coverage counts photos only in them apart (`hidden`), not in `loose`; Clean says how
   many of the files to move they have (`Pending.hidden`), and does not mark them there.
 - Hiding prunes the groups; showing does not bring them back: Find does.
