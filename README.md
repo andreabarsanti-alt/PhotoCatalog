@@ -33,7 +33,14 @@ Requires macOS 13 or later; runs on Apple silicon and Intel Macs (universal).
   drives its photos are on: its photos, ratings, labels, keywords and edits.
 - **Local catalogs** are made here: give one a name and add folders, from Backup Manager's drives (connected or not) or
   from Finder. A folder inside one can be left out.
-- List them all, or only those of **Lightroom**, **Photos** or **Local**.
+- **Lightroom's previews**: a Lightroom catalog's page shows what its previews and helper files take, and moves them to the Trash (Lightroom
+  closed). The previews stay while a photo of the catalog can't be found. Smart previews, edit data and backups are only shown.
+- **Final Cut libraries** (`.fcpbundle`) in Backup Manager's lists: click one, its drive connected, to see for each event the
+  missing originals, proxies, optimized media, render and analysis files. Each proxy says **original found** (same name and length, and
+  readable), **only copy** or **not sure**. The proxies and optimized files whose original was found, and the render and analysis files
+  of events with all their originals, can be moved to the Trash (Final Cut closed). The others always stay. It also
+  lists the **originals that are elsewhere too**, and moves those copies out (compared by content first); the ones in Final Cut stay.
+- List them all, or only those of **Lightroom**, **Photos**, **Final Cut** or **Local**.
 - Open a catalog to see its photos by folder (a Photos library: by month), and what to fix:
   - **Missing photos**: folders that are not where the catalog says, or on a drive nobody knows. PhotoCatalog looks for the same
     files elsewhere and proposes the place, or you choose it; the Lightroom catalog is then changed to point there

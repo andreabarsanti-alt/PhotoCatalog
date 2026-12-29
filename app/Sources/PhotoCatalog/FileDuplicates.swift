@@ -162,13 +162,13 @@ extension API {
 
     private static let beside = "/*"
     /// The Lightroom catalog that lists a file, or the photo it goes with: Lightroom does not list a photo's .xmp, nor the JPG of a RAW + JPG pair.
-    private func lists(_ listed: [String: String], _ key: String) -> String? {
+    func lists(_ listed: [String: String], _ key: String) -> String? {
         let stem = (key as NSString).deletingPathExtension      // photo.xmp, and photo.cr2.xmp
         return listed[key] ?? listed[stem + Self.beside] ?? listed[(stem as NSString).deletingPathExtension + Self.beside]
     }
 
     /// The files that Lightroom catalogs list (hidden and zipped ones too) → the catalog's name. Moved, they would be missing there.
-    private func inLightroom() -> [String: String] {
+    func inLightroom() -> [String: String] {
         cat.lock.lock(); defer { cat.lock.unlock() }
         if let c = fileDupListed, c.version == cat.version { return c.files }
         var m: [String: String] = [:]

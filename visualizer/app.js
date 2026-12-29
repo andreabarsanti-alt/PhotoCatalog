@@ -56,7 +56,7 @@ const NONE = "none", EVERY = "everything", isScope = id => id === NONE || id ===
 let FOLD = { cats: false, places: true, hidden: false, lightroom: false, library: false };      // the lists that are open
 // the kind of catalogs the Catalogs tab lists ("": all); only what is shown there
 let CKIND = "";
-const CKINDS = [["lightroom", "Lightroom", ["lightroom"]], ["photos", "Photos", ["library", "photos"]], ["local", "Local", ["local"]]];
+const CKINDS = [["lightroom", "Lightroom", ["lightroom"]], ["photos", "Photos", ["library", "photos"]], ["finalcut", "Final Cut", ["finalcut"]], ["local", "Local", ["local"]]];
 // Explore: what can be searched (from the app), what is asked, the photos found
 let XF = null, XQ = { filters: {}, catalogs: [], sort: "newest" }, XR = null, XERR = "", XSEQ = 0, XTIMER = null;
 let VID = null, VOPT = { place: "", find: "", settled: false, limit: 100 }, VORDER = null;
@@ -94,6 +94,13 @@ async function load() {
     if (route() === "clean") PENDING = null;
     if (route() === "catalogs") { FOUND = await get("found"); SH = await post("shared/view"); COVER = null; }
     if (route() === "catalog") await loadCatalog();
+    if (route() === "finalcut") {
+      const path = fcPath(); if (FC && FC.path !== path) { FC = null; FCPICK = new Set(); FCOPEN = new Set(); FCALL = false; FCOUT = null; render(); }
+      const r = await post("finalcut", { path });
+      if (route() === "finalcut" && fcPath() === path) { FC = r; const off = fcOffered(r); FCPICK = new Set([...FCPICK].filter(p => off.has(p)));
+        // after the page: it looks through all the videos
+        if (r.here) post("finalcut/outside", { path }).then(o => { if (FC?.path === path) { FCOUT = o; if (route() === "finalcut" && !document.querySelector(".dlg")) render(); } }).catch(() => {}); }
+    }
     if (route() === "explore") { XF = XF || await get("explore"); XQ.catalogs = XQ.catalogs.filter(isScope); XV = {}; await Promise.all([explore(false, true), xSuggest()]); }
     if (route() === "files") {
       const id = filesDrive(); if (FD && (FD.id || "") !== id) FD = null;
@@ -151,7 +158,7 @@ function stepsBar(r) {
 }
 
 function header() {
-  const tab = (r, t) => `<a href="#/${r === "catalogs" ? "" : r}" class="${route() === r || (r === "catalogs" && route() === "catalog") || (r === "find" && DUP.includes(route())) ? "on" : ""}">${t}</a>`;
+  const tab = (r, t) => `<a href="#/${r === "catalogs" ? "" : r}" class="${route() === r || (r === "catalogs" && ["catalog", "finalcut"].includes(route())) || (r === "find" && DUP.includes(route())) ? "on" : ""}">${t}</a>`;
   return `<div class="head"><div class="top">
       <div><h1>PhotoCatalog</h1><div class="sub">This Mac: <b>${esc(S?.machine)}</b> · ${esc(S?.user)} · ${headCounts()}</div></div>
       <div class="sync"><span id="syncline">${syncLine()}</span><button onclick="actions.sync()" ${S?.busy ? "disabled" : ""}>⇅ Sync</button>
@@ -185,7 +192,7 @@ function renderJob() { const b = $("jobbox"); if (b) b.innerHTML = jobBlock(); }
 function render() {
   const r = route();
   document.body.classList.toggle("review", r === "review");
-  const page = !S ? "" : r === "find" ? findPage() : r === "review" ? reviewPage() : r === "videos" ? videosPage() : r === "clean" ? cleanPage() : r === "help" ? helpPage() : r === "catalog" ? catalogPage() : r === "explore" ? explorePage() : r === "files" ? filesPage() : catalogsPage();
+  const page = !S ? "" : r === "find" ? findPage() : r === "review" ? reviewPage() : r === "videos" ? videosPage() : r === "clean" ? cleanPage() : r === "help" ? helpPage() : r === "catalog" ? catalogPage() : r === "finalcut" ? finalCutPage() : r === "explore" ? explorePage() : r === "files" ? filesPage() : catalogsPage();
   const body = S && DUP.includes(r) ? stepsBar(r) + (r === "find" || (r === "videos" && routeId() !== "review") ? scopeBar() + (r === "videos" ? driveBar() : "") : "") + page : page;
   // drawing the page again (a task ended, a Sync) does not interrupt typing
   const el = document.activeElement, typing = $("app").contains(el) && el.id && el.matches("input[type=text], input[type=search]") ? [el.id, el.selectionStart, el.selectionEnd] : null;
@@ -248,10 +255,11 @@ function photoCard(x, { pick, date, more = "", tip = "" } = {}) {
 // The first tab: every catalog, what needs attention in each, and the photos in none.
 function catalogsPage() {
   const all = [...CATS, ...HIDDEN], found = FOUND.filter(f => !f.source), kinds = CKINDS.filter(([, , ks]) => all.some(c => ks.includes(c.kind)) || found.some(f => ks.includes(f.kind)));
+  const fcs = found.filter(f => f.kind === "finalcut");
   // a kind that is no longer there: all are listed
   const kind = kinds.length > 1 ? kinds.find(([id]) => id === CKIND) : null, of = c => !kind || kind[2].includes(c.kind), cats = CATS.filter(of), hid = HIDDEN.filter(of);
   const pick = (id, t, n) => `<a class="${(kind?.[0] || "") === id ? "on" : ""}" href="javascript:void(0)" onclick="actions.catKind('${id}')">${t} <b>${num(n)}</b></a>`;
-  const bar = kinds.length > 1 ? `<nav class="steps">${pick("", "All", CATS.length)}${kinds.map(([id, t, ks]) => pick(id, t, CATS.filter(c => ks.includes(c.kind)).length)).join("")}</nav>` : "";
+  const bar = kinds.length > 1 ? `<nav class="steps">${pick("", "All", CATS.length + fcs.length)}${kinds.map(([id, t, ks]) => pick(id, t, id === "finalcut" ? fcs.length : CATS.filter(c => ks.includes(c.kind)).length)).join("")}</nav>` : "";
   const checks = c => [c.broken ? `<span class="badt">${c.kind === "local" ? `${plural(c.broken, "folder")} not found` : "not found at its place"}</span>` : "",
     c.missing ? `<span class="warnt">${num(c.missing)} missing</span>` : "", c.unlisted ? `<span class="warnt">${num(c.unlisted)} not listed</span>` : "",
     c.multi ? `${num(c.multi)} also in another catalog` : "", c.leaving ? `${num(c.leaving)} to take out` : ""].filter(Boolean).map(x => `<div class="sub">${x}</div>`).join("");
@@ -268,8 +276,8 @@ function catalogsPage() {
   return `<div class="btns" style="margin:14px 0"><button class="primary" onclick="actions.newCatalog()">New local catalog…</button>
       <button ${OFF()} onclick="actions.add('lightroom')">Add Lightroom catalog…</button><button ${OFF()} onclick="actions.add('library')">Add Photos library…</button>
       <button ${OFF()} onclick="actions.add('photos')">Add this account's System Photos library</button></div>
-    ${waitingNote()}${bar}<div class="tw">${none || table(cats)}</div>${hidden}
-    ${["lightroom", "library", "finalcut"].filter(k => !kind || kind[2].includes(k)).map(foundTable).join("")}${CATS.length ? coverage() : ""}`;
+    ${waitingNote()}${bar}${kind?.[0] === "finalcut" ? "" : `<div class="tw">${none || table(cats)}</div>${hidden}`}${!kind || kind[0] === "finalcut" ? finalCutTable(fcs) : ""}
+    ${["lightroom", "library"].filter(k => !kind || kind[2].includes(k)).map(foundTable).join("")}${CATS.length ? coverage() : ""}`;
 }
 
 // ---------- one catalog ----------
@@ -281,6 +289,19 @@ let PREP = null;
 function loadPrep(id) {
   post("readiness", { catalogs: [id] }).then(r => { PREP = { ...r, id }; if (routeId() === id && $("prep")) $("prep").innerHTML = r.photos ? prepCard(PREP, id) : ""; }).catch(() => {});
 }
+// What Lightroom keeps beside the catalog: measured apart, there can be many files.
+let LRF = null;
+function loadLrFiles(c) {
+  if (LRF?.id !== c.id) LRF = null;
+  if (c.kind !== "lightroom" || c.zip || !c.here || c.broken) { LRF = null; return; }
+  post("lightroom-files", { id: c.id }).then(r => { LRF = { ...r, id: c.id }; if (routeId() === c.id && $("lrfiles")) $("lrfiles").innerHTML = lrFiles(); }).catch(() => {});
+}
+function lrFiles() {
+  const l = LRF, sum = l.items.reduce((a, x) => a + x.bytes, 0), can = l.items.filter(x => !x.keep).reduce((a, x) => a + x.bytes, 0);
+  return !l.items.length ? "" : fold("lrfiles", `<b>Previews and other files of Lightroom</b>: ${bytes(sum)}${can ? `, ${bytes(can)} can be removed` : ""}`, `${l.open ? `<div class="sub warnt" style="margin:8px 0">Lightroom is open: quit it before removing anything.</div>` : ""}
+    <div class="tw"><table>${l.items.map(x => `<tr><td><b>${x.what}</b> <span class="sub mono">${esc(x.name)}</span><div class="sub">${esc(x.note)}.</div>${x.keep ? `<div class="sub">${x.keep.startsWith("only shown") ? "O" + esc(x.keep.slice(1)) : `Stay: ${esc(x.keep)}`}.</div>` : ""}</td><td class="r num">${bytes(x.bytes)}</td>
+      <td class="r">${x.keep ? "" : `<button class="small danger" ${l.open ? "disabled" : OFF()} onclick="actions.lrTrash(${J(x.name)})">Move to the Trash…</button>`}</td></tr>`).join("")}</table></div>`);
+}
 async function loadCatalog() {
   const id = routeId();
   if (!isCatalog(id)) { OPEN = null; return; }
@@ -288,7 +309,7 @@ async function loadCatalog() {
   const o = await post("catalog/open", { id });
   const kids = Object.fromEntries(await Promise.all(["", ...CT.open].map(async d => [d, await post("catalog/folders", { id, dir: d })])));
   if (id !== routeId()) return;
-  OPEN = o; CT.kids = kids; CT.pick = new Set(); loadPrep(id);
+  OPEN = o; CT.kids = kids; CT.pick = new Set(); loadPrep(id); loadLrFiles(o.row);
   if (CT.filter === "fix" && !fixCount(o)) CT.filter = "";
   if (CT.filter === "multi" && !o.row.multi || CT.filter === "only" && !o.only || CT.filter === "leaving" && !o.row.leaving) CT.filter = "";
   if (o.row.kind === "local") { SH = await post("shared/view", { catalog: id }); if (SHOW_TREE) await loadTree(); }
@@ -316,7 +337,7 @@ function catalogPage() {
         ${local ? (c.photos || c.folders ? `<button ${OFF()} title="List its folders again" onclick="actions.refresh(${id})">Refresh</button>` : "") : c.here ? `<button ${OFF()} onclick="actions.refresh(${id})">${c.read ? "Read again" : "Read"}</button>` : ""}
         <button onclick="actions.rename(${id}, ${name}, ${local})">Rename</button><button class="danger" ${OFF()} onclick="actions.remove(${id}, ${name}, ${local})">Remove</button></div></div>${away}
       ${c.hidden ? `<div class="sub" style="margin-top:6px">Hidden: Explore, Duplicates (Images) and Clean leave it out, and its ratings and keywords are not used. The file, tags and decisions stay.</div>` : ""}`;
-  return `${head}${local ? foldersBox() : ""}<div id="prep">${PREP?.id === c.id && PREP.photos ? prepCard(PREP, c.id) : ""}</div>
+  return `${head}${local ? foldersBox() : ""}<div id="prep">${PREP?.id === c.id && PREP.photos ? prepCard(PREP, c.id) : ""}</div><div id="lrfiles">${LRF?.id === c.id ? lrFiles() : ""}</div>
     <nav class="steps">${tab("", "Photos")}${bad ? tab("fix", `To fix <b>${num(bad)}</b>`) : ""}${c.multi ? tab("multi", `Also in another catalog <b>${num(c.multi)}</b>`) : ""}${OPEN.only && OPEN.only < c.photos ? tab("only", `Only in this catalog <b>${num(OPEN.only)}</b>`) : ""}${c.leaving ? tab("leaving", `To take out <b>${num(c.leaving)}</b>`) : ""}</nav>
     ${CT.filter === "fix" ? fixPage() : photosPane()}`;
 }
@@ -407,19 +428,86 @@ async function loadTree() {
   TREE = Object.fromEntries(parts);
 }
 
-// Catalogs and libraries in Backup Manager's lists, not read yet (Final Cut: only shown).
+// The Final Cut libraries in Backup Manager's lists: nothing of them is kept, their page reads them.
+function finalCutTable(l) {
+  return !l.length ? "" : `<div class="tw" style="margin-top:14px"><table><tr><th>Final Cut library</th><th>Where</th><th class="r">Originals</th><th></th></tr>${l.map(f => { const to = `#/finalcut/${encodeURIComponent(f.path)}`;
+    return `<tr class="link" onclick="location.hash=${J(to)}"><td><b><a href="${to}">${esc(f.name)}</a></b> <span class="pill">Final Cut library</span>${f.backup ? ` <span class="pill">backup</span>` : ""}<div class="sub mono">${esc(f.path)}</div></td><td><span class="where ${f.here ? "" : "away"}">${esc(f.place)}</span></td>
+      <td class="r num">${num(f.files)}<div class="sub">${num(f.videos)} videos · ${bytes(f.size)}</div></td><td class="sub">${f.here ? "Proxies, missing originals, caches" : "connect it to see its details"}</td></tr>`; }).join("")}</table></div>`;
+}
+
+// Catalogs and libraries in Backup Manager's lists, not read yet.
 function foundTable(kind) {
   const all = FOUND.filter(f => f.kind === kind && !f.source), list = all.filter(f => !f.backup), backups = all.filter(f => f.backup), here = list.filter(f => f.here);
   if (!all.length) return "";
   const row = f => `<tr><td><b>${esc(f.name)}</b>${f.zip ? ` <span class="pill" title="Read only; hidden once read, until you show it">zipped</span>` : ""}<div class="sub mono">${esc(f.path)}</div></td><td><span class="where ${f.here ? "" : "away"}">${esc(f.place)}</span></td>
       <td class="r num">${kind === "lightroom" ? bytes(f.size) : `${num(f.files)}<div class="sub">${num(f.videos)} videos · ${bytes(f.size)}</div>`}</td>
-      <td class="r">${kind === "finalcut" ? "" : f.here ? `<button ${S.busy ? "disabled" : ""} onclick="actions.readFound([${esc(JSON.stringify(f.path))}])">Read</button>`
+      <td class="r">${f.here ? `<button ${S.busy ? "disabled" : ""} onclick="actions.readFound([${esc(JSON.stringify(f.path))}])">Read</button>`
         : `<span class="sub">${f.machine && f.machine !== S.machine ? "read it on its Mac" : f.machine ? "not found" : "connect the drive to read it"}</span>`}</td></tr>`;
   const table = l => `<div class="tw"><table><tr><th>${kind === "lightroom" ? "Catalog" : "Library"}</th><th>Where</th><th class="r">${kind === "lightroom" ? "Size" : "Originals"}</th><th></th></tr>${l.map(row).join("")}</table></div>`;
-  if (kind === "finalcut") return `<details style="margin-top:14px"><summary>${plural(all.length, "Final Cut library").replace("librarys", "libraries")} in Backup Manager's lists</summary><p class="sub">Shown only: PhotoCatalog never changes them. Their videos are compared in <a href="#/videos">Duplicates → Videos</a>, so you see what they also hold.</p>${table(all)}</details>`;
   return fold(kind, `<b>Not read yet</b>: ${plural(list.length || backups.length, kind === "lightroom" ? "Lightroom catalog" : "Photos library").replace("librarys", "libraries")} found in Backup Manager's lists${list.length ? "" : ", in backup folders"}`, `<div class="hd" style="margin:8px 0"><div class="sub">${`Reading takes the ${kind === "lightroom" ? "list of photos, ratings and keywords" : "list of photos and their details"}; nothing in them is changed.${list.some(f => f.zip) ? " The zipped ones go under Hidden." : ""}`}</div>
       ${here.length > 1 ? `<button class="primary" ${S.busy ? "disabled" : ""} onclick="actions.readFound(null, '${kind}')">Read the ${num(here.length)} connected</button>` : ""}</div>
     ${list.length ? table(list) : ""}${backups.length ? `<details style="margin-top:8px"><summary>${num(backups.length)} in backup folders</summary>${table(backups)}</details>` : ""}`);
+}
+
+// ---------- a Final Cut library ----------
+
+let FC = null, FCPICK = new Set(), FCOPEN = new Set(), FCALL = false, FCOUT = null;      // FCOUT: its originals that are also elsewhere; the library open; the files and folders ticked; events unfolded; all events shown
+const fcPath = () => decodeURIComponent(location.hash.replace(/^#\/finalcut\/?/, "").replace(/^#.*/, ""));
+const fcMedia = e => [...e.proxies, ...e.optimized];
+// everything that can be moved to the Trash now: path → bytes
+const fcOffered = l => new Map(l.events.flatMap(e => [...fcMedia(e).filter(m => m.state === "found"), ...[e.render, e.analysis].filter(f => f && !f.keep)].map(x => [x.path, x.bytes])));
+function finalCutPage() {
+  const path = fcPath(), back = `<a href="#/">‹ Catalogs</a>`;
+  if (!FC || FC.path !== path) return ERR ? back : `${back}<p class="sub">Reading the library and comparing the proxies with their originals…</p>`;
+  const l = FC, sum = (a, f) => a.reduce((x, y) => x + f(y), 0), ev = l.events, media = ev.flatMap(fcMedia), prox = ev.flatMap(e => e.proxies), opt = ev.flatMap(e => e.optimized), off = fcOffered(l);
+  const caches = ev.flatMap(e => [e.render, e.analysis]).filter(Boolean), lost = sum(ev, e => e.lost.length), count = (a, s) => a.filter(m => m.state === s).length;
+  const tile = (big, label, more) => `<div class="card" style="flex:1;min-width:170px"><div style="font-size:24px;font-weight:600">${big}</div><div><b>${label}</b></div><div class="sub">${more}</div></div>`;
+  const states = a => a.length ? [["found", "with the original"], ["only", "only copy"], ["unsure", "not sure"]].map(([s, t]) => [count(a, s), t]).filter(x => x[0]).map(([n, t]) => `${num(n)} ${t}`).join(" · ") : "none";
+  const head = `<div class="hd" style="margin-top:16px;flex-wrap:wrap"><div>${back}<h2 style="margin:4px 0 0">${esc(l.name)} <span class="pill">Final Cut library</span></h2>
+      <div class="sub">${esc(l.place)} · <span class="mono">${esc(l.path)}</span></div></div>
+      ${l.here ? `<div class="btns" style="margin:0"><button onclick="actions.fcReveal('')">Show in Finder</button><button onclick="load()">Read again</button></div>` : ""}</div>`;
+  if (!l.here) return `${head}<div class="empty">Its drive or Mac is not here now: connect it to see what is in the library.</div>`;
+  const pill = m => m.state === "found" ? `<span class="pill ok">original found</span>` : m.state === "only" ? `<span class="pill bad">only copy</span>` : `<span class="pill warn">not sure</span>`;
+  const box = (p, ok) => `<input type="checkbox" ${FCPICK.has(p) ? "checked" : ""} ${ok ? "" : `disabled style="opacity:.3"`} onchange="actions.fcPick([${J(p)}], this.checked)">`;
+  const file = m => `<tr><td style="width:20px">${box(m.path, m.state === "found")}</td><td><span class="mono" style="overflow-wrap:anywhere">${esc(m.name)}</span> ${pill(m)}
+      <div class="sub" style="overflow-wrap:anywhere">${m.original ? `Original: <a href="javascript:void(0)" onclick="actions.fcReveal(${J(m.original)})" title="Show in Finder">${esc(m.original.startsWith(l.path + "/") ? m.original.slice(l.path.length + 1) : m.original)}</a>` : `Stays: ${esc(m.why)}`}</div></td>
+      <td class="r num">${m.seconds ? `${Math.floor(m.seconds / 60)}:${String(Math.floor(m.seconds % 60)).padStart(2, "0")}` : ""}</td><td class="r num">${bytes(m.bytes)}</td><td class="r"><button class="small" onclick="actions.fcReveal(${J(m.path)})">Finder</button></td></tr>`;
+  const list = (title, note, a) => { if (!a.length) return "";
+    const ok = a.filter(m => m.state === "found").map(m => m.path), all = ok.length && ok.every(p => FCPICK.has(p));
+    return `<div class="hd" style="margin-top:12px"><div><b>${title}</b> <span class="sub">${plural(a.length, "file")}, ${bytes(sum(a, m => m.bytes))} · ${states(a)}</span></div>
+      ${ok.length ? `<button class="small" onclick="actions.fcPick(${J(ok)}, ${!all})">${all ? "Untick them" : ok.length === 1 ? "Tick the one with the original" : `Tick the ${num(ok.length)} with the original`}</button>` : ""}</div>${note ? `<div class="sub">${note}</div>` : ""}<table>${a.map(file).join("")}</table>`; };
+  const cache = (f, title, note) => !f ? "" : `<tr><td style="width:20px">${box(f.path, !f.keep)}</td><td><b>${title}</b> <span class="sub">${note}</span>${f.keep ? `<div class="sub">Stay: ${esc(f.keep)}.</div>` : ""}</td><td class="r num">${bytes(f.bytes)}</td></tr>`;
+  const short = e => [e.lost.length ? `<span class="badt">${plural(e.lost.length, "original")} missing</span>` : "", e.proxies.length ? `proxies ${bytes(sum(e.proxies, m => m.bytes))}${count(e.proxies, "only") ? `, <span class="warnt">${num(count(e.proxies, "only"))} only copy</span>` : ""}` : "",
+    e.optimized.length ? `optimized ${bytes(sum(e.optimized, m => m.bytes))}` : "", e.render ? `render ${bytes(e.render.bytes)}` : "", e.analysis ? `analysis ${bytes(e.analysis.bytes)}` : "", e.whole ? "" : `<span class="badt">not all could be read</span>`].filter(Boolean).join(" · ");
+  const outs = n => (FCOUT || []).filter(o => o.event.normalize("NFC") === n.normalize("NFC")), names = m => Object.entries(m).map(([n, c]) => `${num(c)} in ${esc(n)}`).join(", ");
+  const outRow = o => `<tr><td><span class="mono" style="overflow-wrap:anywhere">${esc(o.dir)}</span> <span class="where ${o.away ? "away" : ""}">${esc(o.place)}</span>
+      <div class="sub">${plural(o.files, "video")}, ${bytes(o.bytes)}${o.other ? ` · <span class="warnt">on another drive than the library: it may be your backup of these videos</span>` : ""}</div>
+      ${Object.keys(o.lightroom).length ? `<div class="sub">Used by Lightroom, can't be moved from here: ${names(o.lightroom)}</div>` : ""}${o.linked ? `<div class="sub">${num(o.linked)} used from there by a Final Cut library: can't be moved</div>` : ""}
+      ${o.photos ? `<div class="sub">In a Photos library: delete them in Photos if you want</div>` : ""}${o.fixed ? `<div class="sub">${num(o.fixed)} hidden or inside a library: can't be moved</div>` : ""}${o.tagged ? `<div class="sub">${num(o.tagged)} with tags in PhotoCatalog: can't be moved from here</div>` : ""}
+      ${Object.keys(o.catalogs).length ? `<div class="sub warnt">Moved out, they leave these catalogs: ${names(o.catalogs)}</div>` : ""}
+      <details><summary class="sub">The videos</summary><table>${o.list.map(x => `<tr><td class="mono" style="overflow-wrap:anywhere">${esc(x.name)}${x.name.toLowerCase() !== x.original.toLowerCase() ? ` <span class="sub">in Final Cut: ${esc(x.original)}</span>` : ""}</td><td class="r num">${bytes(x.bytes)}</td></tr>`).join("")}</table>${o.files > o.list.length ? `<p class="sub">… and ${num(o.files - o.list.length)} more</p>` : ""}</details></td>
+    <td class="r" style="white-space:nowrap;vertical-align:top">${o.away ? `<span class="sub">${esc(o.away)}</span>` : o.movable ? `<button class="small" ${OFF()} onclick="actions.fcOutside(${J(o.event)}, ${J(o.dir)})">Move ${o.movable === 1 ? "this copy" : `these ${num(o.movable)} copies`} out…</button>` : ""}</td></tr>`;
+  const outList = e => { const a = outs(e.name); return !a.length ? "" : `<div class="hd" style="margin-top:12px"><div><b>Originals also elsewhere</b> <span class="sub">same size; compared by content before anything is moved. The ones in Final Cut always stay.</span></div></div><table>${a.map(outRow).join("")}</table>`; };
+  // a video in several folders counts once for each: only what the folders hold is said
+  const outShort = e => { const a = outs(e.name); return a.length ? ` · ${bytes(sum(a, o => o.bytes))} in copies elsewhere` : ""; };
+  const event = e => `<div class="card" style="margin-bottom:10px"><div class="hd" style="cursor:pointer" onclick="actions.fcOpen(${J(e.name)})"><div><b>${FCOPEN.has(e.name) ? "▾" : "▸"} ${esc(e.name)}</b> <span class="sub">${plural(e.originals, "original")}${e.linked ? ` (${num(e.linked)} outside the library)` : ""}, ${bytes(e.bytes)}</span></div><span class="sub">${(short(e) + outShort(e)).replace(/^ · /, "")}</span></div>
+    ${!FCOPEN.has(e.name) ? "" : `${e.render || e.analysis ? `<table>${cache(e.render, "Render files", "Final Cut makes them again when you play or export")}${cache(e.analysis, "Analysis files", "Final Cut makes them again")}</table>` : ""}
+      ${e.lost.length ? `<details style="margin-top:12px"><summary><b>Missing originals</b>: ${num(e.lost.length)} links that lead nowhere from here</summary><table>${e.lost.map(x => `<tr><td><span class="mono" style="overflow-wrap:anywhere">${esc(x.name)}</span><div class="sub" style="overflow-wrap:anywhere">${esc(x.target)}</div></td><td class="r sub">${esc(x.why)}</td></tr>`).join("")}</table></details>` : ""}
+      ${list("Optimized media", "Large copies made for smoother editing.", e.optimized)}${list("Proxies", "Small copies for editing. An <b>only copy</b> has no original here: it always stays.", e.proxies)}${outList(e)}`}</div>`;
+  const busyEv = ev.filter(e => e.lost.length || fcMedia(e).length || outs(e.name).length || (e.render?.bytes || 0) + (e.analysis?.bytes || 0) >= 1e8), shown = FCALL ? ev : busyEv;
+  const picked = [...FCPICK].filter(p => off.has(p)), size = picked.reduce((x, p) => x + off.get(p), 0), cacheOk = caches.filter(f => !f.keep).map(f => f.path);
+  return `${head}<div style="display:flex;gap:12px;flex-wrap:wrap;margin:14px 0">
+      ${tile(num(sum(ev, e => e.originals)), "originals", `${bytes(sum(ev, e => e.bytes))} in ${plural(ev.length, "event")}${FCOUT ? (FCOUT.length ? ` · copies elsewhere: ${bytes(sum(FCOUT, o => o.bytes))}` : " · none also elsewhere") : " · looking for copies elsewhere…"}`)}
+      ${tile(num(lost), "missing originals", lost ? "links that lead nowhere from this Mac" : "every original is there")}
+      ${tile(bytes(sum(prox, m => m.bytes)), "proxies", states(prox))}
+      ${tile(bytes(sum(opt, m => m.bytes)), "optimized media", states(opt))}
+      ${tile(bytes(sum(caches, f => f.bytes)), "render and analysis files", `${bytes(sum(caches.filter(f => !f.keep), f => f.bytes))} can be removed`)}</div>
+    ${l.open ? `<div class="msg">Final Cut Pro is open: quit it before removing anything.</div>` : ""}${l.outside ? `<div class="msg">This library keeps its caches outside, in <span class="mono">${esc(l.outside)}</span>: they are not shown here.</div>` : ""}
+    <div class="card" style="position:sticky;top:0;z-index:5;margin-bottom:12px"><div class="btns" style="margin:0"><button class="danger" ${picked.length && !l.open ? OFF() : "disabled"} onclick="actions.fcClean()">Move ${picked.length ? `${bytes(size)} ` : ""}to the Trash…</button>
+      ${cacheOk.length ? `<button onclick="actions.fcPick(${J(cacheOk)}, ${!cacheOk.every(p => FCPICK.has(p))})">${cacheOk.every(p => FCPICK.has(p)) ? "Untick" : "Tick"} all removable render and analysis files</button>` : ""}
+      <span class="sub">${picked.length ? `${num(picked.length)} chosen` : "Open an event and tick what to remove. Only what has its original can be ticked."}</span></div></div>
+    ${shown.map(event).join("") || `<div class="empty">Nothing to see to: no proxies, no missing originals and hardly any caches.</div>`}
+    ${ev.length > busyEv.length ? `<div class="btns"><button onclick="FCALL=!FCALL; render()">${FCALL ? "Show only the events with something to see to" : `Show the other ${plural(ev.length - busyEv.length, "event")}`}</button></div>` : ""}`;
 }
 
 // ---------- explore ----------
@@ -957,7 +1045,11 @@ function helpPage() {
     Click photos to choose them, then give them <b>tags</b> (PhotoCatalog's own), a <b>Lightroom</b> keyword or collection, put them in a <b>Photos</b> album or a local catalog, or copy them to a folder. Details of files are read when a folder is added; those of Lightroom and Photos at once.</p>
     <p><b>Backup Manager keeps the files.</b> Its drives and Mac folders are where a local catalog's folders are chosen, connected or not, and where the files of the catalogs are looked up. What PhotoCatalog moves is reported to it. After moving files in Finder, scan there, or Refresh a catalog here.
     Its folders are in PhotoCatalog only once a catalog has them.</p>
-    <p><b>Videos.</b> In Duplicates (Images) choose Videos, then the same steps: Find shows how many have exactly the same size, Review lists them, the biggest first. Clean compares their content before it moves one. Videos in Final Cut libraries are only shown.</p>
+    <p><b>Videos.</b> In Duplicates (Images) choose Videos, then the same steps: Find shows how many have exactly the same size, Review lists them, the biggest first. Clean compares their content before it moves one. Videos in Final Cut libraries are only shown there.</p>
+    <p><b>Lightroom's previews.</b> A Lightroom catalog's page shows how much its previews and helper files take. They can go to the Trash with Lightroom closed; it makes them again. The previews stay while a photo of the catalog can't be found: one may be the only picture left of it. Smart previews, edit data and backups are only shown.</p>
+    <p><b>Final Cut libraries.</b> In Catalogs, those in Backup Manager's lists. Click one (its drive connected) to see its events: missing originals, proxies, optimized media, render and analysis files. For each proxy it says <b>original found</b> (a video of the same name and length, that can be read), <b>only copy</b> (no original) or <b>not sure</b> (another length, or the original can't be reached from here).
+    You can move to the Trash the proxies and optimized files whose original was found, and the render and analysis files of events with all their originals. Everything is checked again just before; the rest always stays. Final Cut must be closed.
+    <b>Originals also elsewhere</b> are the folders with videos of the same size as an event's. You can move those copies out, each compared by content first: the ones in Final Cut always stay, and the library may then hold the only copy.</p>
     <p><b>Duplicates (File).</b> Photos and videos whose file is more than once on one drive, straight from Backup Manager's lists (which has the other files too). For each set choose the folder to move the copies out of. Each is moved only after its content was compared with a copy that stays, to a folder “PhotoCatalog Duplicates” where you choose; nothing is deleted. Files that a Lightroom catalog lists (and the .xmp or JPG that goes with them), hidden ones and those inside libraries can't be moved from here; when Lightroom uses every copy, use Duplicates (Images). Backup Manager is told at once and its lists follow.</p>
     <p><b>Duplicates (Images).</b> In all the catalogs, or those you choose. <b>1. Find</b> groups photos by the signals you choose. Some need the photos' <b>details</b> (quick, read when a folder is added), some their <b>fingerprints</b> (slow: the whole picture is read; stop and continue any time). <b>Read details</b> and <b>Add fingerprints</b> are there by drive, and in the page of each catalog.
     To fingerprint only the likely copies, choose quick signals and pHash with “all of them (AND)”, or find by quick signals and then <b>Check with pHash</b> in Review. <b>Look in</b> and <b>Where</b> choose the catalogs and the drives searched: both count. <b>2. Review</b> shows each group side by side (differences in red): keep or discard,
@@ -1269,6 +1361,32 @@ window.actions = {
     const gs = visible(true), all = gs.length === GROUPS.length, out = S.stats.discard_outside;
     if (confirm(`Clear the decisions of ${all ? `all ${num(gs.length)} groups${out ? `, and the ${num(out)} discards of photos in no group` : ""}` : `the ${num(gs.length)} groups that share the chosen signals`}?\n\nDiscards already handled (moved, added to an album) keep theirs.`))
       act(() => post("reset-decisions", all ? {} : { groups: gs.map(g => g.id) })).then(() => { RESULT = null; if (ACTIVE) actions.open(ACTIVE); });
+  },
+  lrTrash: async name => {
+    const x = LRF.items.find(i => i.name === name), id = LRF.id;
+    const d = await dialog({ title: `Move the ${x.what.toLowerCase()} to the Trash`, html: `<p><span class="mono">${esc(name)}</span>, ${bytes(x.bytes)}. ${esc(x.note)}.</p>
+        <p class="sub">Photos, edits and the catalog are not touched. The space is free only when you empty the Trash.</p>`, buttons: [{ label: "Cancel", value: null }, { label: "Move to the Trash", value: "go", primary: true }] });
+    if (d.value) act(() => post("lightroom-files/trash", { id, name }));
+  },
+  fcOpen: name => { FCOPEN.has(name) ? FCOPEN.delete(name) : FCOPEN.add(name); render(); },
+  fcPick: (paths, on) => { for (const p of paths) on ? FCPICK.add(p) : FCPICK.delete(p); render(); },
+  fcReveal: file => act(() => post("finalcut/reveal", { path: FC.path, file })),
+  fcOutside: async (event, dir) => {
+    const o = FCOUT.find(x => x.event === event && x.dir === dir), c = Object.entries(o.catalogs);
+    const d = await dialog({ title: "Move the copies outside Final Cut", html: `<p>${plural(o.movable, "video")} in <span class="mono" style="overflow-wrap:anywhere">${esc(dir)}</span> that ${o.movable === 1 ? "is" : "are"} also in <b>${esc(event)}</b>. Each is compared with the one in Final Cut, then moved to a folder you choose; nothing is deleted.</p>
+        <p class="sub warnt">Then the library may hold the only copy of these videos${o.other ? ", and this folder is on another drive: it may be their backup" : " on this drive"}.</p>
+        ${c.length ? `<p class="sub warnt">They leave these catalogs: ${c.map(([n, x]) => `${num(x)} in ${esc(n)}`).join(", ")}.</p>` : ""}<p class="sub">A Final Cut library not connected now, or another app, that uses these files from there will miss them.</p>`,
+      buttons: [{ label: "Cancel", value: null }, { label: "Choose where…", value: "go", primary: true }] });
+    if (d.value) act(() => post("finalcut/outside-move", { path: FC.path, event, dir }));
+  },
+  fcClean: async () => {
+    const off = fcOffered(FC), files = [...FCPICK].filter(p => off.has(p)), has = d => files.filter(p => p.includes(`/${d}/`)).length, prox = has("Proxy Media"), opt = has("High Quality Media"), rest = files.length - prox - opt;
+    const trouble = rest && FC.events.some(e => e.lost.length || fcMedia(e).some(m => m.state !== "found"));
+    const d = await dialog({ title: "Move to the Trash", html: `<p>From <b>${esc(FC.name)}</b>, ${bytes(files.reduce((x, p) => x + off.get(p), 0))}: ${[prox ? `<b>${plural(prox, "proxy").replace("proxys", "proxies")}</b>` : "", opt ? plural(opt, "optimized file") : "", rest ? `the render or analysis files of ${plural(rest, "folder")}` : ""].filter(Boolean).join(", ")}.</p>
+        <p class="sub">Each proxy and optimized file is compared once more with its original just before; in doubt it stays. The space is free only when you empty the Trash.</p>
+        ${trouble ? `<p class="sub warnt">Other events of this library have missing originals. If a project uses videos from those events, Final Cut can't render those parts again.</p>` : ""}`,
+      buttons: [{ label: "Cancel", value: null }, { label: "Move to the Trash", value: "go", primary: true }] });
+    if (d.value) act(() => post("finalcut/clean", { path: FC.path, files }));
   },
   fileReveal: (group, from) => act(() => post("file-duplicates/reveal", { drive: FD.id, group, from })),
   fileMove: (group, from) => {

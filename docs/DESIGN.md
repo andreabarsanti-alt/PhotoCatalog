@@ -20,6 +20,9 @@
 | `Lightroom.swift` | Lightroom catalogs as an index of the folders (SQLite, read from a cached copy, never opened in place); writing: backup, marking discards, folders moved |
 | `Library.swift` | a Photos library at a path (`.photoslibrary`, on a drive too): its database (a copy) and originals, without Photos |
 | `Media.swift` | metadata, perceptual hashes, previews |
+| `LightroomFiles.swift` | the previews and helper files beside a Lightroom catalog, moved to the Trash |
+| `FinalCutOutside.swift` | the originals of a Final Cut library that are also in folders, and moving those copies out |
+| `FinalCut.swift` | Final Cut libraries: what is in them, what Final Cut can make again moved to the Trash |
 | `FileDuplicates.swift` | the Duplicates (File) tab: photos and videos more than once on a drive, from Backup Manager's lists |
 | `Duplicates.swift` | grouping, scores, keep/discard rules, flows and sequences; `Fields`: the details shown and tested by rules |
 | `Formula.swift` | formula rules: a JavaScript expression (JavaScriptCore) per photo; fields read through a proxy, so a photo lacking a field the formula uses stays undecided |
@@ -171,7 +174,7 @@ after Sync; it reads only lists whose files changed.
   it already holds followed photos, Clean refuses it for that source.
 - Find refuses to run while a folder in use has no list on this Mac: its photos would drop out of the groups.
 - A folder left out of PhotoCatalog (`excluded`) is taken in again when a local catalog takes it.
-- `.lrcat`, `.photoslibrary` and `.fcpbundle` in the lists are offered to read (`foundView`); Final Cut is only shown.
+- `.lrcat`, `.photoslibrary` and `.fcpbundle` in the lists are offered to read (`foundView`); Final Cut has its own page (Final Cut libraries).
 
 ## Listing and preparing
 
@@ -304,6 +307,30 @@ another file (no hard link) and not a waiting discard. Files listed by a Lightro
 same name beside them (`lists`: .xmp, the JPG of a RAW + JPG pair, which Lightroom does not list), hidden or in a
 library stay. Tags go to the copy that stays; the photo moved is forgotten. All moved files, and those found not as listed, are told
 to Backup Manager (`Job.touch`).
+
+## Lightroom's previews
+
+`LightroomFiles.swift`, in the page of a Lightroom catalog that is here and not zipped. Only `<name> Previews.lrdata` and `<name> Helper.lrdata` are
+offered, whole. Previews only when no photo of the catalog is `missing` or `unknown`, and the catalog was read after it last changed. Smart previews
+(which photo each belongs to is not read), `.lrcat-data` and `Backups` are only shown. `lightroom-files/trash` checks it all again, and that Lightroom is closed.
+
+## Final Cut libraries
+
+`FinalCut.swift`, `#/finalcut/<path>`, from Catalogs. The libraries are those of `foundView`; nothing is stored: the page reads the
+library on its drive (lengths are kept in memory while a file doesn't change). **A proxy may be the only copy of a video, on purpose:
+one without an original is never removed.**
+
+- A proxy or optimized file is `found` only with an original in the same event, of the same name, the same length (`tolerance`), with a
+  picture and a sound if the copy has them, a picture not smaller, and that is another file outside any `Transcoded Media` (`isOther`: a
+  link back to the proxy is no original). `only`: no original of that name. `unsure`: anything else, links not reachable from here too.
+- Render and analysis files are offered only when every original of the event is there and all its proxies and optimized files are `found`
+  (music as the only original is not enough).
+- `finalcut/clean` takes paths but moves only what `event` offers then, each file compared once more just before; stops if Final Cut is open.
+- **Originals also elsewhere** (`FinalCutOutside.swift`): `Videos.sets` over All photos (same size, from the lists), by event and folder outside.
+  `outside-move` moves the copies outside to `PhotoCatalog Duplicates`, each byte for byte the same as the regular file in the library; never one that Lightroom
+  lists, that has tags, or that a connected Final Cut library uses through a link (`linked`). Obsolete volumes
+  and anything at a backup's path are left out, and a drive counts as here by its id, not its name. Libraries not connected can't be asked: the dialog says so.
+- `PC_TRASH=<folder>` is the Trash for tests: only on made-up libraries, never real ones.
 
 ## Videos
 

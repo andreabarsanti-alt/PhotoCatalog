@@ -214,6 +214,8 @@ final class API: @unchecked Sendable {
                              "stats": stats()])
         case ("GET", "catalogs"): return try JSON.string(catalogRows())
         case ("POST", "file-duplicates"): return try fileDuplicatesRequest(parts.dropFirst().first ?? "", body)
+        case ("POST", "lightroom-files"): return try lightroomFilesRequest(parts.dropFirst().first ?? "", body)
+        case ("POST", "finalcut"): return try finalCutRequest(parts.dropFirst().first ?? "", body)
         case ("POST", "catalog"): return try catalogRequest(parts.dropFirst().first ?? "", body)
         case (_, "explore"): return try exploreRequest(method, parts.dropFirst().first ?? "", body)
         case ("GET", "job"): return try JSON.string(jobView())
