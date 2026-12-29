@@ -1,6 +1,6 @@
 import Foundation
 
-// Duplicates (File): the files that Backup Manager's lists have more than once on one physical drive, whatever they are. Read
+// Duplicates (File): the photos and videos that Backup Manager's lists have more than once on one physical drive. Read
 // from its data each time and never stored, so it can't differ from it. The rule is Backup Manager's (`SuperTree.copyKey`, its
 // Duplicates tab): same name, in a folder of the same name, same size and date; a drive's volumes together, a Mac's folders too.
 // The extra copies are moved away (never deleted) after their content was compared, and Backup Manager is told.
@@ -27,7 +27,21 @@ enum FileDuplicates {
         return parts.contains { $0.hasPrefix(".") || BackupManager.isPackage($0) } || (parts.last?.lowercased().contains(".lrcat") ?? false)
     }
 
-    /// The duplicates among the lists of one drive. `gone`: paths moved away that Backup Manager was not told of yet.
+    /// A photo or video, by its name.
+    static func isMedia(_ path: String) -> Bool {
+        let e = (path as NSString).pathExtension.lowercased()
+        return Media.imageExtensions.contains(e) || Media.videoExtensions.contains(e)
+    }
+    static func isSidecar(_ path: String) -> Bool { (path as NSString).pathExtension.lowercased() == "xmp" }
+
+    /// The photos and videos of a group, with the .xmp of those: other files are Backup Manager's business.
+    static func media(_ files: [File]) -> [File] {
+        var with = Set<String>()        // photo.xmp, and photo.cr2.xmp
+        for f in files where isMedia(f.tail) { with.insert(f.tail.lowercased()); with.insert((f.tail as NSString).deletingPathExtension.lowercased()) }
+        return files.filter { isMedia($0.tail) || (isSidecar($0.tail) && with.contains(($0.tail as NSString).deletingPathExtension.lowercased())) }
+    }
+
+    /// The duplicates among the lists of one drive, photos and videos only; not those whose copies can all not be moved (`fixed`). `gone`: paths moved away that Backup Manager was not told of yet.
     static func groups(_ bm: BackupManager, _ items: [BackupManager.Item], gone: Set<String>) throws -> [Group] {
         struct Stamp: Hashable { var size: Int64; var mtime: Int64 }
         // only files sharing size and date with another can be duplicates: only their paths are read
@@ -38,6 +52,7 @@ enum FileDuplicates {
             try bm.lines(i.id) { raw, size, mtime in
                 guard count[Stamp(size: size, mtime: mtime)]! > 1 else { return }
                 let path = BackupManager.unescape(String(decoding: raw, as: UTF8.self)), full = i.path + "/" + path
+                guard isMedia(path) || isSidecar(path) else { return }
                 if path.contains(folder), path.split(separator: "/").contains(Substring(folder)) { return }
                 if !gone.isEmpty, gone.contains(full.precomposedStringWithCanonicalMapping.lowercased()) { return }
                 if i.machine != nil, !seen.insert(full).inserted { return }       // a listed Mac folder inside another: one file
@@ -49,7 +64,7 @@ enum FileDuplicates {
         }
         // by the folders holding them, without the end their paths have in common
         var out: [[Root]: [File]] = [:]
-        for f in found.values where f.places.count > 1 {
+        for f in found.values where f.places.count > 1 && !f.places.allSatisfy({ fixed($0.path) }) {
             let paths = f.places.map { $0.path.split(separator: "/", omittingEmptySubsequences: false) }
             var n = 0
             while paths.allSatisfy({ $0.count > n && $0[$0.count - 1 - n] == paths[0][paths[0].count - 1 - n] }) { n += 1 }
@@ -58,8 +73,9 @@ enum FileDuplicates {
                 .sorted { ($0.path, $0.item) < ($1.path, $1.item) }
             out[roots, default: []].append(File(tail: paths[0].suffix(n).joined(separator: "/"), size: f.size, mtime: f.mtime))
         }
-        return out.map { roots, files in
-            Group(id: roots.map { $0.item + ":" + $0.path }.joined(separator: "\n"), roots: roots, files: files.sorted { ($1.size, $0.tail) < ($0.size, $1.tail) })
+        return out.compactMap { roots, all in
+            let files = media(all)
+            return files.isEmpty ? nil : Group(id: roots.map { $0.item + ":" + $0.path }.joined(separator: "\n"), roots: roots, files: files.sorted { ($1.size, $0.tail) < ($0.size, $1.tail) })
         }.sorted { ($1.bytes, $0.id) < ($0.bytes, $1.id) }
     }
 }

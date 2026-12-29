@@ -20,7 +20,7 @@
 | `Lightroom.swift` | Lightroom catalogs as an index of the folders (SQLite, read from a cached copy, never opened in place); writing: backup, marking discards, folders moved |
 | `Library.swift` | a Photos library at a path (`.photoslibrary`, on a drive too): its database (a copy) and originals, without Photos |
 | `Media.swift` | metadata, perceptual hashes, previews |
-| `FileDuplicates.swift` | the Duplicates (File) tab: files more than once on a drive, from Backup Manager's lists |
+| `FileDuplicates.swift` | the Duplicates (File) tab: photos and videos more than once on a drive, from Backup Manager's lists |
 | `Duplicates.swift` | grouping, scores, keep/discard rules, flows and sequences; `Fields`: the details shown and tested by rules |
 | `Formula.swift` | formula rules: a JavaScript expression (JavaScriptCore) per photo; fields read through a proxy, so a photo lacking a field the formula uses stays undecided |
 | `Actions.swift` | moving discards (never a file another folder source keeps; marked first in the Lightroom catalogs that list them), Photos album, export |
@@ -295,7 +295,8 @@ groups" leaves groups with exactly one kept photo as they are.
 `FileDuplicates.swift`, `#/files`. Backup Manager's duplicates: its lists are read when the page is opened (kept in memory while
 their dates don't change) and nothing is stored here. The rule is a copy of its own (`SuperTree.copyKey`, `Duplicates.swift` there:
 name, parent folder's name, size, date; per physical drive, without obsolete volumes): **change both together**. Its request
-`duplicates` is not used: it is cut at 1,000 files. To check: the totals of `POST file-duplicates` are those of its `GET duplicates`.
+`duplicates` is not used: it is cut at 1,000 files. Only photos and videos (`Media` extensions) and the .xmp of one in the same group
+are kept (`FileDuplicates.media`), without those whose copies are all hidden or in a library: the totals are lower than Backup Manager's.
 
 `file-duplicates/move` moves a group's files out of one folder to `PhotoCatalog Duplicates/<volume>/<path>` in a folder chosen (that
 name is left out of the count). Each must be as listed and byte for byte the same as a copy that stays, which is as listed too,

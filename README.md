@@ -63,8 +63,8 @@ Choose some of the photos found, or all, and:
 
 ### Duplicates (File)
 
-Files of any type that are more than once on the same physical drive, straight from Backup Manager's lists (as in its own
-Duplicates tab). For each set of folders holding the same files, choose the one to move them away from. Before a file is moved
+Photos and videos whose file is more than once on the same physical drive, straight from Backup Manager's lists (its own
+Duplicates tab has the other files too). A photo's .xmp goes with it. For each set of folders holding the same files, choose the one to move them away from. Before a file is moved
 its content is compared with a copy that stays; nothing is deleted: they go to a folder "PhotoCatalog Duplicates" where you
 choose. Files a Lightroom catalog lists (and the .xmp or JPG that goes with them), hidden ones and those inside libraries stay. Backup Manager's lists are updated right after.
 
