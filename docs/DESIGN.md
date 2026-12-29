@@ -272,7 +272,8 @@ name, parent folder's name, size, date; per physical drive, without obsolete vol
 
 `file-duplicates/move` moves a group's files out of one folder to `PhotoCatalog Duplicates/<volume>/<path>` in a folder chosen (that
 name is left out of the count). Each must be as listed and byte for byte the same as a copy that stays, which is as listed too,
-another file (no hard link) and not a waiting discard. Files listed by a Lightroom catalog (hidden and zipped too), hidden or in a
+another file (no hard link) and not a waiting discard. Files listed by a Lightroom catalog (hidden and zipped too), those of the
+same name beside them (`lists`: .xmp, the JPG of a RAW + JPG pair, which Lightroom does not list), hidden or in a
 library stay. Tags go to the copy that stays; the photo moved is forgotten. All moved files, and those found not as listed, are told
 to Backup Manager (`Job.touch`).
 

@@ -144,13 +144,22 @@ extension API {
         return (bm, items, out.compactMap { $0 }.sorted { ($1.bytes, $0.label) < ($0.bytes, $1.label) })
     }
 
+    private static let beside = "/*"
+    /// The Lightroom catalog that lists a file, or the photo it goes with: Lightroom does not list a photo's .xmp, nor the JPG of a RAW + JPG pair.
+    private func lists(_ listed: [String: String], _ key: String) -> String? {
+        let stem = (key as NSString).deletingPathExtension      // photo.xmp, and photo.cr2.xmp
+        return listed[key] ?? listed[stem + Self.beside] ?? listed[(stem as NSString).deletingPathExtension + Self.beside]
+    }
+
     /// The files that Lightroom catalogs list (hidden and zipped ones too) → the catalog's name. Moved, they would be missing there.
     private func inLightroom() -> [String: String] {
         cat.lock.lock(); defer { cat.lock.unlock() }
         if let c = fileDupListed, c.version == cat.version { return c.files }
         var m: [String: String] = [:]
         for s in cat.sources.values where s.kind == .lightroom {
-            for p in (cat.photos[s.id] ?? [:]).values where p.marked == nil && p.leaving == nil { if let k = Place.fileKey(s, p) { m[k] = s.name } }
+            for p in (cat.photos[s.id] ?? [:]).values where p.marked == nil && p.leaving == nil {
+                if let k = Place.fileKey(s, p) { m[k] = s.name; m[(k as NSString).deletingPathExtension + Self.beside] = s.name }
+            }
         }
         fileDupListed = (cat.version, m)
         return m
@@ -185,7 +194,7 @@ extension API {
                     for x in g.files {
                         let p = FileDuplicates.join(r.path, x.tail)
                         if FileDuplicates.fixed(p) { f.fixed += 1; continue }
-                        if let l = listed[fileKey(i, p)] { f.lightroom[l, default: 0] += 1; continue }
+                        if let l = lists(listed, fileKey(i, p)) { f.lightroom[l, default: 0] += 1; continue }
                         f.movable += 1; f.bytes += x.size
                         for c in cat.catalogs(sid, p) { f.catalogs[cat.catalogName(c), default: 0] += 1 }
                     }
@@ -239,7 +248,7 @@ extension API {
             job.step(n, g.files.count, "Comparing \(f.tail)")
             let rel = FileDuplicates.join(r.path, f.tail), path = i.path + "/" + rel
             if FileDuplicates.fixed(rel) { fixed += 1; continue }
-            if let l = listed[fileKey(i, rel)] { lightroom += 1; job.say("Left in place: \(rel) (\(l) lists it)"); continue }
+            if let l = lists(listed, fileKey(i, rel)) { lightroom += 1; job.say("Left in place: \(rel) (\(l) lists it, or the photo it goes with)"); continue }
             let stay = others.filter { o in asListed(items[o.item]!.path + "/" + FileDuplicates.join(o.path, f.tail), f) && !discarded(id(o, f)) }
             guard asListed(path, f), !stay.isEmpty else {
                 // Backup Manager looks again at those that are not as it lists them
@@ -280,7 +289,7 @@ extension API {
         }
         try save()
         let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-        return "Moved \(moved) file\(moved == 1 ? "" : "s") (\(size)) to \(to.path)" + [(lightroom, "are in a Lightroom catalog"), (fixed, "are hidden or part of a library"), (changed, "are not there as listed, or have no other copy that stays"),
+        return "Moved \(moved) file\(moved == 1 ? "" : "s") (\(size)) to \(to.path)" + [(lightroom, "are in a Lightroom catalog, or go with a photo in one"), (fixed, "are hidden or part of a library"), (changed, "are not there as listed, or have no other copy that stays"),
             (different, "have a different content"), (failed, "could not be compared or moved")].filter { $0.0 > 0 }.map { "; \($0.0) left in place: they \($0.1)" }.joined()
     }
 }
