@@ -59,7 +59,14 @@ final class AutoSync: @unchecked Sendable {
     func close(_ done: @escaping () -> Void) -> Bool {
         guard SyncMode.current != .off, !api.taskRunning, !closed else { return false }
         locked { quitting = true }
-        let end: () -> Void = { DispatchQueue.main.async { [self] in if !closed { closed = true; net.stop(); done() } } }
+        // Not through the main queue: when quitting began in a block of that queue (after an update), the app is still inside it,
+        // waiting for this answer, and another block of the queue would never run.
+        let end: () -> Void = {
+            CFRunLoopPerformBlock(CFRunLoopGetMain(), [CFRunLoopMode.commonModes.rawValue, RunLoop.Mode.modalPanel.rawValue as CFString] as CFArray) { [self] in
+                if !closed { closed = true; net.stop(); done() }
+            }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        }
         let limit = Date().addingTimeInterval(Self.quitLimit - 0.8)     // the rest is for undoing a rebase cut short
         DispatchQueue.global().asyncAfter(deadline: .now() + Self.quitLimit, execute: end)
         DispatchQueue.global(qos: .userInitiated).async { [self] in
@@ -257,6 +264,7 @@ final class AutoSync: @unchecked Sendable {
         case "open", "back": q.sync { automatic() }
         case "leave": q.sync { if toSend { automatic() } }
         case "wait": q.sync { ready = { false }; automatic() }      // the page is in use
+        case "relaunch": Update.relaunch(URL(fileURLWithPath: "/nonexistent/PhotoCatalog.app"))      // quits as after an update; nothing is opened
         default: throw AppError("Unknown event \(name).")
         }
     }

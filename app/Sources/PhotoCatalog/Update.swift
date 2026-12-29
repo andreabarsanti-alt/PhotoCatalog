@@ -98,7 +98,11 @@ enum Update {
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
         p.arguments = ["-c", "while kill -0 \(ProcessInfo.processInfo.processIdentifier) 2>/dev/null; do sleep 0.2; done; /usr/bin/open \"$0\"", app.path]
         try? p.run()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { NSApp.terminate(nil) }
+        // not in a block of the main queue: nothing else of that queue would run until the app has quit
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) {
+            CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) { NSApp.terminate(nil) }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        }
     }
 
     private static func get(_ url: URL, token: String?, accept: String, timeout: Double = 15) -> (Data?, Int, String?) {
