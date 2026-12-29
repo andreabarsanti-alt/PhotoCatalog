@@ -95,6 +95,11 @@ async function load() {
     if (route() === "catalogs") { FOUND = await get("found"); SH = await post("shared/view"); COVER = null; }
     if (route() === "catalog") await loadCatalog();
     if (route() === "explore") { XF = XF || await get("explore"); XQ.catalogs = XQ.catalogs.filter(isScope); XV = {}; await Promise.all([explore(false, true), xSuggest()]); }
+    if (route() === "files") {
+      const id = filesDrive(); if (FD && (FD.id || "") !== id) FD = null;
+      const r = id ? await post("file-duplicates/drive", { drive: id, limit: FLIMIT }) : { rows: await post("file-duplicates", {}) };
+      if (route() === "files" && filesDrive() === id) FD = r;
+    }
     if (route() === "videos") { const was = J(chosen()), r = await post("videos", { ...VOPT, catalogs: chosen() }); if (was === J(chosen()) || !VID) VID = r; }
     if (route() === "find") { const sc = SCOPE, r = await post("readiness", { catalogs: sc }); if (sc === SCOPE || !READY) READY = r; }
     ERR = "";
@@ -144,7 +149,7 @@ function header() {
         <button onclick="actions.discardLocal()" ${S?.busy ? "disabled" : ""} title="Drop this Mac's changes not synced and take GitHub's version">Discard this Mac's changes…</button></div>
     </div>
     ${UPDATE?.newer ? `<div class="job">PhotoCatalog ${esc(UPDATE.latest)} is available (you have ${esc(UPDATE.current)}). <button class="primary" onclick="actions.installUpdate()">Download & Install</button></div>` : ""}
-    <nav class="tabs">${tab("catalogs", "Catalogs")}${tab("explore", "Explore")}${tab("find", "Duplicates")}${tab("help", "Help")}</nav>
+    <nav class="tabs">${tab("catalogs", "Catalogs")}${tab("explore", "Explore")}${tab("files", "Duplicates (File)")}${tab("find", "Duplicates (Images)")}${tab("help", "Help")}</nav>
     ${ERR ? `<div class="msg">${esc(ERR)}</div>` : ""}${MSG ? `<div class="job">${esc(MSG)} <a href="javascript:void(0)" onclick="MSG='';render()">✕</a></div>` : ""}
     <div id="jobbox">${jobBlock()}</div></div>`;
 }
@@ -170,7 +175,7 @@ function renderJob() { const b = $("jobbox"); if (b) b.innerHTML = jobBlock(); }
 function render() {
   const r = route();
   document.body.classList.toggle("review", r === "review");
-  const page = !S ? "" : r === "find" ? findPage() : r === "review" ? reviewPage() : r === "videos" ? videosPage() : r === "clean" ? cleanPage() : r === "help" ? helpPage() : r === "catalog" ? catalogPage() : r === "explore" ? explorePage() : catalogsPage();
+  const page = !S ? "" : r === "find" ? findPage() : r === "review" ? reviewPage() : r === "videos" ? videosPage() : r === "clean" ? cleanPage() : r === "help" ? helpPage() : r === "catalog" ? catalogPage() : r === "explore" ? explorePage() : r === "files" ? filesPage() : catalogsPage();
   const body = S && DUP.includes(r) ? stepsBar(r) + (r === "find" || (r === "videos" && routeId() !== "review") ? scopeBar() + (r === "videos" ? driveBar() : "") : "") + page : page;
   // drawing the page again (a task ended, a Sync) does not interrupt typing
   const el = document.activeElement, typing = $("app").contains(el) && el.id && el.matches("input[type=text], input[type=search]") ? [el.id, el.selectionStart, el.selectionEnd] : null;
@@ -247,7 +252,7 @@ function catalogsPage() {
       <td>${checks(c) || (c.photos ? `<span class="pill ok">nothing to fix</span>` : `<span class="sub">${c.kind === "local" ? "empty" : "not read yet"}</span>`)}</td>
       <td class="sub">${c.read ? when(c.read) : ""}</td></tr>`;
   const table = l => `<table><tr><th>Catalog</th><th>Where</th><th class="r">Photos</th><th>Checks</th><th>Last read</th></tr>${l.map(row).join("")}</table>`;
-  const hidden = !hid.length ? "" : fold("hidden", `<b>Hidden</b>: ${plural(hid.length, "catalog")}`, `<p class="sub">Left out of Explore, Duplicates and the counts below. Open one to see its photos, or to show it again.</p><div class="tw">${table(hid)}</div>`);
+  const hidden = !hid.length ? "" : fold("hidden", `<b>Hidden</b>: ${plural(hid.length, "catalog")}`, `<p class="sub">Left out of Explore, Duplicates (Images) and the counts below. Open one to see its photos, or to show it again.</p><div class="tw">${table(hid)}</div>`);
   const none = !CATS.length ? `<div class="empty">${HIDDEN.length ? "Every catalog is hidden." : "No catalogs yet."} Read a Lightroom catalog or a Photos library, or make a local catalog and add folders to it.</div>`
     : !cats.length ? `<div class="empty">None of this kind${hid.length ? " but the hidden ones" : ""}.</div>` : "";
   return `<div class="btns" style="margin:14px 0"><button class="primary" onclick="actions.newCatalog()">New local catalog…</button>
@@ -300,7 +305,7 @@ function catalogPage() {
         <button ${OFF()} title="Leave it out of everything but this page. Nothing is forgotten" onclick="actions.hide(${id}, ${name}, true)">Hide…</button>`}
         ${local ? (c.photos || c.folders ? `<button ${OFF()} title="List its folders again" onclick="actions.refresh(${id})">Refresh</button>` : "") : c.here ? `<button ${OFF()} onclick="actions.refresh(${id})">${c.read ? "Read again" : "Read"}</button>` : ""}
         <button onclick="actions.rename(${id}, ${name}, ${local})">Rename</button><button class="danger" ${OFF()} onclick="actions.remove(${id}, ${name}, ${local})">Remove</button></div></div>${away}
-      ${c.hidden ? `<div class="sub" style="margin-top:6px">Hidden: Explore, Duplicates and Clean leave it out, and its ratings and keywords are not used. The file, tags and decisions stay.</div>` : ""}`;
+      ${c.hidden ? `<div class="sub" style="margin-top:6px">Hidden: Explore, Duplicates (Images) and Clean leave it out, and its ratings and keywords are not used. The file, tags and decisions stay.</div>` : ""}`;
   return `${head}${local ? foldersBox() : ""}<div id="prep">${PREP?.id === c.id && PREP.photos ? prepCard(PREP, c.id) : ""}</div>
     <nav class="steps">${tab("", "Photos")}${bad ? tab("fix", `To fix <b>${num(bad)}</b>`) : ""}${c.multi ? tab("multi", `Also in another catalog <b>${num(c.multi)}</b>`) : ""}${OPEN.only && OPEN.only < c.photos ? tab("only", `Only in this catalog <b>${num(OPEN.only)}</b>`) : ""}${c.leaving ? tab("leaving", `To take out <b>${num(c.leaving)}</b>`) : ""}</nav>
     ${CT.filter === "fix" ? fixPage() : photosPane()}`;
@@ -471,11 +476,39 @@ function exploreResults() {
   if (XERR) return `<p class="warnt">${esc(XERR)}</p>`;
   if (!XR) return `<p class="sub">Loading…</p>`;
   const card = (h, i) => photoCard(h.photo, { pick: { on: xOn(h.photo.id), click: `actions.xPick(${i}, event.shiftKey)` }, tip: h.keywords.length ? "Keywords: " + h.keywords.join(", ") : "",
-    date: !h.date ? "no date" : h.file_date ? `<span title="The file's date: when it was taken is not known (Read details, in Duplicates → Find, reads it)">file ${esc(h.date.slice(0, 10))}</span>` : esc(h.date.slice(0, 10)),
+    date: !h.date ? "no date" : h.file_date ? `<span title="The file's date: when it was taken is not known (Read details, in Duplicates (Images) → Find, reads it)">file ${esc(h.date.slice(0, 10))}</span>` : esc(h.date.slice(0, 10)),
     more: `<span class="pill ${h.photo.here ? "ok" : "warn"}" title="${h.photo.here ? "Where it is" : "Where it is: not reachable now"}">${esc(placeName(h.place))}</span> ` + h.catalogs.map(c => `<a class="pill" href="#/catalog/${c.id}" title="Open ${esc(c.name)}" onclick="event.stopPropagation()">${esc(c.name)}</a>`).join(" ") + (h.catalogs.length ? "" : `<span class="pill">in no catalog</span>`) + h.tags.map(t => ` <span class="pill ok" title="Tag">${esc(t)}</span>`).join("") });
   const left = XR.total - XR.photos.length;
   return `${XR.total ? `<div class="phs" id="xphs">${XR.photos.map(card).join("")}</div>` : `<div class="empty">${xAsked() || XQ.catalogs.length ? "No photos found." : "The catalogs have no photos yet."}</div>`}
     ${left > 0 ? `<div class="btns"><button onclick="actions.xMore()">Show more (${num(left)} left)</button></div>` : ""}`;
+}
+
+// ---------- duplicates (file): Backup Manager's lists ----------
+
+let FD = null, FLIMIT = 50;      // the drives ({ rows }), or the drive open
+const filesDrive = () => decodeURIComponent(location.hash.replace(/^#\/files\/?/, "").replace(/^#.*/, ""));
+function filesPage() {
+  const id = filesDrive(), intro = `Files that are more than once on the <b>same physical drive</b> (its volumes together; a Mac counts as one), of any type, from Backup Manager's lists: same name, in a folder of the same name, same size and date. The same file on two drives is a copy, not a duplicate.`;
+  if (!FD) return ERR ? "" : `<p class="sub">Reading Backup Manager's lists…</p>`;
+  if (!id) return !FD.rows ? "" : `<p class="sub">${intro}</p>
+    <div class="tw"><table><tr><th>Drive</th><th>Scanned</th><th class="r">Files duplicated</th><th class="r">Extra copies</th><th class="r">Space they take</th></tr>${FD.rows.map(d =>
+      `<tr><td>${d.files ? `<a href="#/files/${encodeURIComponent(d.id)}"><b>${esc(d.label)}</b></a>` : esc(d.label)}${d.here ? ` <span class="pill ok">here</span>` : ""}</td><td class="sub">${d.scanned ? when(d.scanned) : ""}</td>
+        ${d.files ? `<td class="r num">${num(d.files)}</td><td class="r num">${num(d.extra)}</td><td class="r num">${bytes(d.bytes)}</td>` : `<td class="r sub">none</td><td></td><td></td>`}</tr>`).join("")}</table></div>
+    <p class="sub">After changes made in Finder or another app, scan the drive in Backup Manager. What PhotoCatalog moves is reported to it.</p>`;
+  if (FD.id !== id) return `<p class="sub">Loading…</p>`;
+  const names = m => Object.entries(m).map(([n, c]) => `${num(c)} in ${esc(n)}`).join(", ");
+  const row = (g, f, i) => `<tr><td><span class="mono" style="overflow-wrap:anywhere">${esc(f.shown)}</span>
+      ${Object.keys(f.catalogs).length ? `<div class="sub warnt" title="Moved away, they are no longer in these catalogs, unless the copy that stays is in them too">${names(f.catalogs)}</div>` : ""}
+      ${Object.keys(f.lightroom).length ? `<div class="sub">${names(f.lightroom)} (Lightroom): stay here</div>` : ""}${f.fixed ? `<div class="sub">${num(f.fixed)} hidden or part of a library: stay here</div>` : ""}</td>
+    <td class="r" style="white-space:nowrap">${f.away ? `<span class="sub">${esc(f.away)}</span>` : `<button class="small" onclick="actions.fileReveal(${J(g.id)}, ${i})">Finder</button>
+      ${f.movable ? `<button class="small primary" ${OFF()} onclick="actions.fileMove(${J(g.id)}, ${i})">Move ${num(f.movable)} away from here…</button>` : ""}`}</td></tr>`;
+  return `<p class="sub"><a href="#/files">← All drives</a></p><h2 style="margin:6px 0">${esc(FD.label)}</h2>
+    ${FD.files ? `<p><b>${plural(FD.files, "file")}</b> more than once on this drive; the extra copies take ${bytes(FD.bytes)}.${FD.scanned ? ` <span class="sub">Scanned ${when(FD.scanned)}.</span>` : ""}</p>
+    <p class="sub">For each set, choose the folder to move the files away from: the others keep them. Before a file is moved its content is compared with a copy that stays; nothing is deleted. Backup Manager's lists are updated right after. If this drive has a backup, do the same there.</p>` : `<div class="empty">No file is on this drive more than once.</div>`}
+    ${FD.groups.map(g => `<div class="card" style="margin-bottom:12px"><div class="hd"><b>${plural(g.files, "file")} in ${g.folders.length} places</b><span class="num">${bytes(g.bytes)} extra</span></div>
+      <table>${g.folders.map((f, i) => row(g, f, i)).join("")}</table>
+      <details><summary class="sub">The files</summary><table>${g.list.map(x => `<tr><td class="mono" style="overflow-wrap:anywhere">${esc(x.name)}</td><td class="r num">${bytes(x.size)}</td></tr>`).join("")}</table>${g.files > g.list.length ? `<p class="sub">… and ${num(g.files - g.list.length)} more</p>` : ""}</details></div>`).join("")}
+    ${FD.total > FD.groups.length ? `<div class="btns"><button onclick="FLIMIT+=200; load()">Show more (${num(FD.total - FD.groups.length)} left)</button></div>` : ""}`;
 }
 
 // ---------- videos ----------
@@ -838,7 +871,7 @@ function coverage() {
   if (!c.catalogs) return "";
   const tile = (big, label, sub) => `<div class="card" style="flex:1;min-width:200px;margin:0"><div style="font-size:26px;font-weight:600">${big}</div><div><b>${label}</b></div><div class="sub">${sub}</div></div>`;
   const several = c.multi_groups + c.multi_files;
-  const tiles = `<h2>Are all photos in a catalog?</h2><p class="sub">All the photos in ${S && SH?.folder ? "Backup Manager's drives and folders" : "the folders listed"}. Only those in a catalog take part in Duplicates.</p><div style="display:flex;gap:12px;flex-wrap:wrap;margin:14px 0">
+  const tiles = `<h2>Are all photos in a catalog?</h2><p class="sub">All the photos in ${S && SH?.folder ? "Backup Manager's drives and folders" : "the folders listed"}. Only those in a catalog take part in Duplicates (Images), unless All photos is chosen there.</p><div style="display:flex;gap:12px;flex-wrap:wrap;margin:14px 0">
       ${tile(`${pct}%`, "are in a catalog", `${num(c.catalogued)} of ${num(c.folder_photos)} (discards left out)${c.sent ? ` · ${num(c.sent)} added to Photos here` : ""}${c.copies ? ` · ${num(c.copies)} copies of catalogued files` : ""}`)}
       ${tile(num(looseN), "in none", (looseN ? `${bytes(looseB)} in ${num(dirsN)} folder${dirsN === 1 ? "" : "s"} ` : c.hidden ? "" : "Every photo is in a catalog.") + (c.hidden ? `<div>${num(c.hidden)} only in hidden catalogs</div>` : ""))}
       ${tile(num(c.one), "in one", "as this file, or as a copy")}
@@ -901,14 +934,15 @@ function helpPage() {
     <p><b>Catalogs.</b> Photos belong to catalogs. A <b>Lightroom catalog</b> (only the .lrcat is read, not the drives) and a <b>Photos library</b> hold what they list. A <b>local catalog</b> is made here, of the folders you add.
     Open one to see its photos by folder (a Photos library: by month) and what needs attention: photos missing (say where the folder is now, and the Lightroom catalog is changed to point there), and photos also in another catalog (take them out of one).
     A Lightroom catalog is changed only with Lightroom closed, after a backup.</p>
-    <p><b>Hidden and zipped catalogs.</b> <b>Hide…</b> in a catalog's page leaves it out of Explore, Duplicates, Clean and Export, and its ratings and keywords are not used. Nothing is forgotten: it is under <b>Hidden</b> in Catalogs, where it can be opened or shown again (then run Find duplicates again).
+    <p><b>Hidden and zipped catalogs.</b> <b>Hide…</b> in a catalog's page leaves it out of Explore, Duplicates (Images), Clean and Export, and its ratings and keywords are not used. Nothing is forgotten: it is under <b>Hidden</b> in Catalogs, where it can be opened or shown again (then run Find duplicates again).
     A zipped Lightroom catalog (.lrcat.zip, or a backup's .zip) can be read too. It starts hidden, is never changed, and doesn't count as the other catalog when photos are taken out of one. Clean says how many files hidden or zipped catalogs also have: those catalogs will list them as missing.</p>
     <p><b>Explore.</b> Finds photos in all the catalogs, or those you choose, by name, folder, date, tag, keyword and any other detail (camera, rating, size…), on drives not connected too. A photo whose capture date is not known is found by its file's date.
     Click photos to choose them, then give them <b>tags</b> (PhotoCatalog's own), a <b>Lightroom</b> keyword or collection, put them in a <b>Photos</b> album or a local catalog, or copy them to a folder. Details of files are read when a folder is added; those of Lightroom and Photos at once.</p>
     <p><b>Backup Manager keeps the files.</b> Its drives and Mac folders are where a local catalog's folders are chosen, connected or not, and where the files of the catalogs are looked up. What PhotoCatalog moves is reported to it. After moving files in Finder, scan there, or Refresh a catalog here.
     Its folders are in PhotoCatalog only once a catalog has them.</p>
-    <p><b>Videos.</b> In Duplicates choose Videos, then the same steps: Find shows how many have exactly the same size, Review lists them, the biggest first. Clean compares their content before it moves one. Videos in Final Cut libraries are only shown.</p>
-    <p><b>Duplicates.</b> In all the catalogs, or those you choose. <b>1. Find</b> groups photos by the signals you choose. Some need the photos' <b>details</b> (quick, read when a folder is added), some their <b>fingerprints</b> (slow: the whole picture is read; stop and continue any time). <b>Read details</b> and <b>Add fingerprints</b> are there by drive, and in the page of each catalog.
+    <p><b>Videos.</b> In Duplicates (Images) choose Videos, then the same steps: Find shows how many have exactly the same size, Review lists them, the biggest first. Clean compares their content before it moves one. Videos in Final Cut libraries are only shown.</p>
+    <p><b>Duplicates (File).</b> Files of any type that are more than once on one drive, straight from Backup Manager's lists. For each set of folders choose the one to move the files away from. Each is moved only after its content was compared with a copy that stays, to a folder “PhotoCatalog Duplicates” where you choose; nothing is deleted. Files that a Lightroom catalog lists, hidden ones and those inside libraries stay. Backup Manager is told at once and its lists follow.</p>
+    <p><b>Duplicates (Images).</b> In all the catalogs, or those you choose. <b>1. Find</b> groups photos by the signals you choose. Some need the photos' <b>details</b> (quick, read when a folder is added), some their <b>fingerprints</b> (slow: the whole picture is read; stop and continue any time). <b>Read details</b> and <b>Add fingerprints</b> are there by drive, and in the page of each catalog.
     To fingerprint only the likely copies, choose quick signals and pHash with “all of them (AND)”, or find by quick signals and then <b>Check with pHash</b> in Review. <b>Look in</b> and <b>Where</b> choose the catalogs and the drives searched: both count. <b>2. Review</b> shows each group side by side (differences in red): keep or discard,
     one by one, or with a flow: rules applied in order, saved as presets. <b>3. Clean</b> does something with the discards, never deleting them.</p>
     <p><b>Several Macs.</b> The catalog is a branch of your private data repository (folder ${esc(S?.data_folder)}); <b>Sync</b> commits, pulls and pushes.
@@ -1047,7 +1081,7 @@ window.actions = {
   },
   catKind: k => { CKIND = k; saveFlow(); render(); },
   hide: (id, name, on) => {
-    if (on && !confirm(`Hide ${name}?\n\nExplore, Duplicates, Videos, Clean and Export leave it out, and its ratings and keywords are not used. Nothing is forgotten: it is under Hidden in Catalogs, where it can be shown again.\n\nPhotos in no other catalog leave the duplicate groups.`)) return;
+    if (on && !confirm(`Hide ${name}?\n\nExplore, Duplicates (Images), Videos, Clean and Export leave it out, and its ratings and keywords are not used. Nothing is forgotten: it is under Hidden in Catalogs, where it can be shown again.\n\nPhotos in no other catalog leave the duplicate groups.`)) return;
     act(() => post("catalog/hide", { id, on }), on ? `${name} is hidden: it is under Hidden in Catalogs.` : `${name} is shown again. Run Find duplicates again to bring its photos back in the groups.`);
   },
   remove: (id, name, local) => { if (confirm(local ? `Remove the local catalog ${name}?\n\nThe photos themselves are not touched. What is known of folders added by hand that no other catalog has is forgotten.`
@@ -1218,6 +1252,12 @@ window.actions = {
     const gs = visible(true), all = gs.length === GROUPS.length, out = S.stats.discard_outside;
     if (confirm(`Clear the decisions of ${all ? `all ${num(gs.length)} groups${out ? `, and the ${num(out)} discards of photos in no group` : ""}` : `the ${num(gs.length)} groups that share the chosen signals`}?\n\nDiscards already handled (moved, added to an album) keep theirs.`))
       act(() => post("reset-decisions", all ? {} : { groups: gs.map(g => g.id) })).then(() => { RESULT = null; if (ACTIVE) actions.open(ACTIVE); });
+  },
+  fileReveal: (group, from) => act(() => post("file-duplicates/reveal", { drive: FD.id, group, from })),
+  fileMove: (group, from) => {
+    const f = FD.groups.find(g => g.id === group).folders[from], c = Object.entries(f.catalogs);
+    if (c.length && !confirm(`${c.map(([n, x]) => `${num(x)} in ${n}`).join(", ")}: once moved away, these photos are no longer in those catalogs, unless the copy that stays is in them too.\n\nContinue?`)) return;
+    act(() => post("file-duplicates/move", { drive: FD.id, group, from }));
   },
   reveal: id => act(() => post("reveal", { id })),
   clean: async (id, kind) => {

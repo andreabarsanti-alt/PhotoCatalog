@@ -20,6 +20,7 @@
 | `Lightroom.swift` | Lightroom catalogs as an index of the folders (SQLite, read from a cached copy, never opened in place); writing: backup, marking discards, folders moved |
 | `Library.swift` | a Photos library at a path (`.photoslibrary`, on a drive too): its database (a copy) and originals, without Photos |
 | `Media.swift` | metadata, perceptual hashes, previews |
+| `FileDuplicates.swift` | the Duplicates (File) tab: files more than once on a drive, from Backup Manager's lists |
 | `Duplicates.swift` | grouping, scores, keep/discard rules, flows and sequences; `Fields`: the details shown and tested by rules |
 | `Formula.swift` | formula rules: a JavaScript expression (JavaScriptCore) per photo; fields read through a proxy, so a photo lacking a field the formula uses stays undecided |
 | `Actions.swift` | moving discards (never a file another folder source keeps; marked first in the Lightroom catalogs that list them), Photos album, export |
@@ -137,6 +138,8 @@ after Sync; it reads only lists whose files changed.
   they sync: the newest `changed` wins.
 - Files PhotoCatalog moved, copied, changed or found missing (`Job.touch`) go to Backup Manager's `POST /api/files/recheck`
   through its command line. Until that is done they wait in `.git/photocatalog-waiting.json`, and those moved away are hidden.
+- What both apps have: names, paths and Macs of sources, and size and date of the photos something is known of (to match them). Lists win: they
+  are read again at each `follow`. The two data folders sync apart: after moving files, sync both apps, or another Mac still lists them.
 - A destination of Clean or Export inside a followed folder is left out, so that discards don't come back as photos. If
   it already holds followed photos, Clean refuses it for that source.
 - Find refuses to run while a folder in use has no list on this Mac: its photos would drop out of the groups.
@@ -246,7 +249,7 @@ When 3.0 opens it (`Catalog.migrateLightroom`, also after a Sync) the entries lo
 lose them, and decisions on them go to the folder photos that are their files (`adoptLightroomDecisions`, again
 after every import). A 2.x Mac must not Sync with it: update every Mac.
 
-## Duplicates
+## Duplicates (Images)
 
 pHash exactly as 1.x computed it (Python imagehash on a Pillow image), so 1.x hashes stay valid: the full picture
 as stored (Pillow ignores EXIF orientation; pillow-heif turns HEIC upright, so HEIC is turned upright here too), grey
@@ -259,6 +262,19 @@ Signals (`Duplicates.signals`): `phash`, `fuzzy`, `dims`, `date`, `type`, `size`
 as in 1.x, but for `samename` (file name whatever the date; the original name in a library), which counts once with `name`: score = 10 + others when the 256-bit hashes match, else the number of matching signals; `fuzzy` = 64-bit
 hashes within 10 bits (pairs sharing one of 8 bytes are checked); `blank` = fewer than 10 bits set. "Keep settled
 groups" leaves groups with exactly one kept photo as they are.
+
+## Duplicates (File)
+
+`FileDuplicates.swift`, `#/files`. Backup Manager's duplicates: its lists are read when the page is opened (kept in memory while
+their dates don't change) and nothing is stored here. The rule is a copy of its own (`SuperTree.copyKey`, `Duplicates.swift` there:
+name, parent folder's name, size, date; per physical drive, without obsolete volumes): **change both together**. Its request
+`duplicates` is not used: it is cut at 1,000 files. To check: the totals of `POST file-duplicates` are those of its `GET duplicates`.
+
+`file-duplicates/move` moves a group's files out of one folder to `PhotoCatalog Duplicates/<volume>/<path>` in a folder chosen (that
+name is left out of the count). Each must be as listed and byte for byte the same as a copy that stays, which is as listed too,
+another file (no hard link) and not a waiting discard. Files listed by a Lightroom catalog (hidden and zipped too), hidden or in a
+library stay. Tags go to the copy that stays; the photo moved is forgotten. All moved files, and those found not as listed, are told
+to Backup Manager (`Job.touch`).
 
 ## Videos
 

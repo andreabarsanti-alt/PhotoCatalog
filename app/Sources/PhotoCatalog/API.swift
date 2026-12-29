@@ -18,6 +18,10 @@ final class API: @unchecked Sendable {
     private var commitTimer: DispatchWorkItem?
     var bm: BackupManager?          // Shared.swift
     let tellLock = NSLock()
+    // FileDuplicates.swift: what was read of Backup Manager's lists, by drive, while they don't change
+    let fileDupLock = NSLock()
+    var fileDupCache: [String: (stamp: String, groups: [FileDuplicates.Group])] = [:]
+    var fileDupListed: (version: Int, files: [String: String])?
     private var photoCounted = (version: -1, n: (catalogs: 0, all: 0))
 
     /// `bm`: Backup Manager's data folder (its drives and folders are followed; `now`: before anything else).
@@ -194,6 +198,7 @@ final class API: @unchecked Sendable {
                              "search": cat.search.map { ["at": $0.at, "catalogs": ($0.catalogs ?? []).map(cat.catalogName)] as [String: Any] } as Any,
                              "stats": stats()])
         case ("GET", "catalogs"): return try JSON.string(catalogRows())
+        case ("POST", "file-duplicates"): return try fileDuplicatesRequest(parts.dropFirst().first ?? "", body)
         case ("POST", "catalog"): return try catalogRequest(parts.dropFirst().first ?? "", body)
         case (_, "explore"): return try exploreRequest(method, parts.dropFirst().first ?? "", body)
         case ("GET", "job"): return try JSON.string(jobView())

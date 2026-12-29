@@ -42,7 +42,7 @@ Requires macOS 13 or later; runs on Apple silicon and Intel Macs (universal).
     leaves them out; in Lightroom they go to the collection "PhotoCatalog: take out" (in Photos, an album), for you to remove there.
     A picture is never taken out of the last catalog it is in.
   - **Only in this catalog**: the photos that no other catalog has, as the same file or as a copy.
-- **Hide** a catalog you keep for special reasons: Explore, Duplicates, Clean and Export leave it out, and its ratings and keywords
+- **Hide** a catalog you keep for special reasons: Explore, Duplicates (Images), Clean and Export leave it out, and its ratings and keywords
   are not used. Nothing is forgotten; it is under **Hidden**, to open or show again (then run Find duplicates again).
 - **Zipped Lightroom catalogs** (`Name.lrcat.zip`, or the `.zip` of a Lightroom backup) can be read without unzipping them. They
   start hidden and are never changed.
@@ -52,7 +52,7 @@ Requires macOS 13 or later; runs on Apple silicon and Intel Macs (universal).
 
 Find photos in all the catalogs at once, in those you choose, or in **All photos** (also those in no catalog): by file name or folder (any words, in any order), date
 (from, to; a year or a month is enough), tag or keyword, and any other detail: camera, lens, rating, type, size, location… Each photo shows the drive or Mac it is on and the catalogs it is in. Drives need not be connected. Until a photo's
-details are read (see Duplicates) and its capture date known, its file's date is used.
+details are read (see Duplicates (Images)) and its capture date known, its file's date is used.
 
 Choose some of the photos found, or all, and:
 
@@ -61,7 +61,14 @@ Choose some of the photos found, or all, and:
 - put them in a **Photos album** (a library must be the System Photo Library then);
 - add them to a **local catalog**, or **copy** them to a folder by date.
 
-### Duplicates
+### Duplicates (File)
+
+Files of any type that are more than once on the same physical drive, straight from Backup Manager's lists (as in its own
+Duplicates tab). For each set of folders holding the same files, choose the one to move them away from. Before a file is moved
+its content is compared with a copy that stays; nothing is deleted: they go to a folder "PhotoCatalog Duplicates" where you
+choose. Files a Lightroom catalog lists, hidden ones and those inside libraries stay. Backup Manager's lists are updated right after.
+
+### Duplicates (Images)
 
 Choose **Photos** or **Videos**, then Find, Review, Clean & export. In all the catalogs, those chosen under **Look in**, or **All photos** (also those in no catalog),
 and on all the drives, or those ticked under **Where**.

@@ -59,7 +59,7 @@ final class BackupManager: @unchecked Sendable {
     }
 
     /// One file, or a folder of parts.
-    private func lists(_ id: String) -> [URL] {
+    func lists(_ id: String) -> [URL] {
         let one = root.appendingPathComponent("files/\(id).tsv")
         if FileManager.default.fileExists(atPath: one.path) { return [one] }
         return ((try? FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("files/\(id)"), includingPropertiesForKeys: nil)) ?? [])
@@ -152,7 +152,7 @@ final class BackupManager: @unchecked Sendable {
                                                 "fcpbundle", "imovielibrary", "app", "bundle"]
     private static var known: [String: Bool] = [:]
     private static let knownLock = NSLock()
-    private static func isPackage(_ name: Substring) -> Bool {
+    static func isPackage(_ name: Substring) -> Bool {
         guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return false }
         let e = name[name.index(after: dot)...].lowercased()
         if packages.contains(e) { return true }
