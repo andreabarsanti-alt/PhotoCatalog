@@ -2,7 +2,7 @@ import Foundation
 
 /// The data folder is a clone of one branch of your own private data repository (a setting: `DataRepo`;
 /// the code is in the public PhotoCatalog repository). Every change is committed at once (no network);
-/// Sync commits, pulls with rebase and pushes.
+/// Sync commits, pulls with rebase and pushes (Sync.swift).
 struct Git {
     let root: URL
     static let exe = "/usr/bin/git"
@@ -31,10 +31,9 @@ struct Git {
         var lastCommit: String?
     }
 
-    /// No network unless `fetch`.
-    func status(fetch: Bool = false) -> Status {
+    /// No network.
+    func status() -> Status {
         guard isRepo else { return Status(repo: false) }
-        if fetch { _ = try? run("fetch", "-q") }
         let lines = ((try? run("status", "--porcelain", "--branch")) ?? "").split(separator: "\n")
         var s = Status(repo: true, changes: max(0, lines.count - 1))
         if let head = lines.first, head.hasPrefix("## ") {
@@ -57,32 +56,11 @@ struct Git {
         return (try? run("commit", "-q", "-m", message)) != nil
     }
 
-    /// Commit, pull (rebase), push. A failed pull is aborted: nothing changes locally.
-    func sync() throws -> String {
-        guard isRepo else { throw AppError("The data folder is not a git checkout of the data repository (branch \(Self.dataBranch)).") }
-        let l = DataLock.of(root); l.lock(); defer { l.unlock() }
-        commit("Update PhotoCatalog data")
-        let before = (try? run("rev-parse", "HEAD"))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        do {
-            _ = try run("pull", "--rebase", "-q")
-        } catch {
-            _ = try? run("rebase", "--abort")
-            let lines = error.localizedDescription.split(separator: "\n").map(String.init)
-            let first = lines.first { $0.contains("CONFLICT") } ?? lines.first ?? ""
-            throw AppError("Pull failed, nothing was changed locally.\n\(first)\n\nThe same item was changed here and on another Mac. "
-                           + "Resolve it by hand in the data folder (git pull --rebase), then Sync again.")
-        }
-        let pulled = ((try? run("diff", "--name-only", before, "HEAD")) ?? "").split(separator: "\n")
-        _ = try run("push", "-q")
-        return pulled.isEmpty ? "Synced" : "Synced: changes came from another Mac"
-    }
-
     /// Takes GitHub's version: this Mac's changes and commits not pushed are dropped, after being kept under a tag
-    /// (`local-<date>`) so they can be recovered. Returns how many commits and changed files were dropped.
+    /// (`local-<date>`) so they can be recovered. Fetch first. Returns how many commits and changed files were dropped.
     func discardLocal() throws -> (commits: Int, files: Int, tag: String) {
         guard isRepo else { throw AppError("The data folder is not a git checkout of the data repository (branch \(Self.dataBranch)).") }
         let l = DataLock.of(root); l.lock(); defer { l.unlock() }
-        _ = try run("fetch", "-q")
         let upstream = try run("rev-parse", "--abbrev-ref", "@{u}").trimmingCharacters(in: .whitespacesAndNewlines)
         let files = ((try? run("status", "--porcelain")) ?? "").split(separator: "\n").count
         let commits = Int(((try? run("rev-list", "--count", "@{u}..HEAD")) ?? "0").trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0

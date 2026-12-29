@@ -100,7 +100,12 @@ everything works with folders added by hand.
 
 ## Several Macs
 
-The catalog is a branch of your own private data repository; **Sync** (⌘S) commits, pulls and pushes. Each Mac has a
+The catalog is a branch of your own private data repository; **Sync** (⌘S) commits, pulls and pushes.
+It also runs by itself when you open the app, come back to it, leave it or quit, and after long tasks; **PhotoCatalog →
+Automatic Sync** chooses Sends Too, Only Receives or Off. If the same item was changed on two Macs nothing is changed, and
+it pauses until a Sync by hand succeeds.
+
+Each Mac has a
 name you choose (**PhotoCatalog → This Mac's Name…**), stored in `/Users/Shared/.machine-name` — shared with your
 other apps and every account on the Mac, never synced. Every catalog and folder belongs to the Mac it was added on, or to an
 external drive (`/Volumes/…`), which any Mac can read when it is connected. Photos on another Mac are shown with

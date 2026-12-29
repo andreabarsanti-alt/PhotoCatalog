@@ -15,6 +15,8 @@ final class API: @unchecked Sendable {
 
     private let jobLock = NSLock()
     private var job: Job?
+    private var takingIn = false    // Sync.swift: the catalog is being read again
+    private(set) var sync: AutoSync!
     private var commitTimer: DispatchWorkItem?
     var bm: BackupManager?          // Shared.swift
     let tellLock = NSLock()
@@ -27,7 +29,9 @@ final class API: @unchecked Sendable {
     /// `bm`: Backup Manager's data folder (its drives and folders are followed; `now`: before anything else).
     init(root: URL, bm: URL? = nil, now: Bool = false) {
         self.root = root
+        Git(root: root).recover()
         cat = Catalog(root: root)
+        sync = AutoSync(self)
         migrate()
         self.bm = bm.map { BackupManager(root: $0) }
         if now, let b = self.bm { do { if try cat.follow(b) { migrate(); git.commit("Folders of Backup Manager") } } catch { cat.waiting.error = error.localizedDescription } }
@@ -49,6 +53,7 @@ final class API: @unchecked Sendable {
     func start(_ title: String, commit message: @escaping (String) -> String, _ work: @escaping (Job) throws -> String) throws -> String {
         jobLock.lock(); defer { jobLock.unlock() }
         if let j = job, !j.finished { throw AppError("\(j.title) is still running.") }
+        if takingIn { throw AppError("Changes from another Mac are being read: try again in a moment.") }
         let j = Job(title); job = j
         j.onTouched = { [weak self] in self?.note($0) }
         DispatchQueue.global(qos: .userInitiated).async { [self] in
@@ -68,10 +73,19 @@ final class API: @unchecked Sendable {
             }
             j.lock.lock(); j.finished = true; j.lock.unlock()
             onChange()
+            sync.taskEnded()
         }
         onChange()
         return #"{"ok":true}"#
     }
+
+    /// No task runs until `release` (Sync reads the catalog again). False when one is running.
+    func claim() -> Bool {
+        jobLock.lock(); defer { jobLock.unlock() }
+        if takingIn || job.map({ !$0.finished }) == true { return false }
+        takingIn = true; return true
+    }
+    func release() { jobLock.lock(); takingIn = false; jobLock.unlock() }
 
     struct JobView: Encodable { var title: String; var done: Int; var total: Int; var detail: String; var log: [String]
         var finished: Bool; var error: String?; var result: String? }
@@ -83,12 +97,14 @@ final class API: @unchecked Sendable {
         return JobView(title: j.title, done: j.done, total: j.total, detail: j.detail, log: Array(j.log.suffix(200)), finished: j.finished, error: j.error, result: j.result)
     }
 
-    var busy: Bool { jobLock.lock(); defer { jobLock.unlock() }; return job.map { !$0.finished } ?? false }
+    var busy: Bool { jobLock.lock(); defer { jobLock.unlock() }; return takingIn || job.map { !$0.finished } ?? false }
+
+    var taskRunning: Bool { jobLock.lock(); defer { jobLock.unlock() }; return job.map { !$0.finished } ?? false }
 
     /// Decisions are committed a few seconds after the last click.
     func commitSoon(_ message: String) {
         commitTimer?.cancel()
-        let w = DispatchWorkItem { [weak self] in self?.git.commit(message) }
+        let w = DispatchWorkItem { [weak self] in self?.git.commit(message); self?.sync.onStatus() }
         commitTimer = w
         DispatchQueue.global().asyncAfter(deadline: .now() + 5, execute: w)
     }
@@ -191,10 +207,9 @@ final class API: @unchecked Sendable {
         let parts = Array(r)
         switch (method, parts.first ?? "") {
         case ("GET", "state"):
-            let st = git.status()
             return try json(["machine": Machine.name, "machine_chosen": Machine.chosenName != nil, "user": Machine.user,
                              "data_folder": root.path, "version": Update.currentVersion, "busy": busy,
-                             "sync": ["repo": st.repo, "changes": st.changes, "ahead": st.ahead, "behind": st.behind, "branch": st.branch as Any],
+                             "sync": sync.view(),
                              "search": cat.search.map { ["at": $0.at, "catalogs": ($0.catalogs ?? []).map(cat.catalogName)] as [String: Any] } as Any,
                              "stats": stats()])
         case ("GET", "catalogs"): return try JSON.string(catalogRows())
@@ -206,22 +221,16 @@ final class API: @unchecked Sendable {
             jobLock.lock(); job?.lock.lock(); job?.cancelled = true; job?.lock.unlock(); jobLock.unlock()
             return #"{"ok":true}"#
         case ("POST", "fetch"):
-            let st = git.status(fetch: true)
-            return try json(["changes": st.changes, "ahead": st.ahead, "behind": st.behind, "repo": st.repo])
+            if SyncMode.current == .off { sync.fetch() }      // else the automatic Sync does
+            return try json(sync.view())
         case ("POST", "sync"):
+            if parts.count > 1 { try sync.event(parts[1]); return try json(sync.view()) }
             guard !busy else { throw AppError("Wait until the running task ends.") }
-            flush()
-            let msg = try git.sync()
-            reload()
-            if (try? cat.normalize()) == true, git.commit("Tidy after Sync") { _ = try? git.run("push", "-q") }
-            onChange()
-            return try json(["message": msg])
+            return try json(["message": sync.sync()])
         case ("POST", "discard-local"):
             guard !busy else { throw AppError("Wait until the running task ends.") }
             flush()
-            let r = try git.discardLocal()
-            reload()
-            onChange()
+            let r = try sync.discardLocal()
             let what = [r.commits > 0 ? "\(r.commits) change\(r.commits == 1 ? "" : "s") not synced" : nil,
                         r.files > 0 ? "\(r.files) file\(r.files == 1 ? "" : "s") not saved" : nil].compactMap { $0 }.joined(separator: " and ")
             return try json(["message": what.isEmpty ? "Nothing to discard: this Mac has GitHub's version"

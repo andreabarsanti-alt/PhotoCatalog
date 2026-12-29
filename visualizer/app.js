@@ -24,7 +24,7 @@ const KIND = { local: "Local catalog", folder: "Folder", lightroom: "Lightroom c
 // A dialog over the page: resolves with { value: the button's value (null: cancelled), input: the text typed }.
 function dialog({ title, html, input, select, buttons }) {
   return new Promise(done => {
-    const box = document.createElement("div");
+    const box = document.createElement("div"); box.className = "dlg";
     box.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:50";
     box.innerHTML = `<div class="card" style="max-width:560px;width:90%;box-shadow:0 10px 40px rgba(0,0,0,.35)"><h2 style="margin:0 0 8px">${esc(title)}</h2>
       <div>${html}</div>${input ? `<div style="margin-top:10px"><label class="sub">${esc(input.label)}</label><input type="text" id="dlgin" style="width:100%;margin-top:4px" value="${esc(input.value || "")}" list="dlglist"><datalist id="dlglist">${(input.suggest || []).map(v => `<option value="${esc(v)}">`).join("")}</datalist></div>` : ""}
@@ -108,6 +108,16 @@ async function load() {
   watchJob();
 }
 window.onDataChanged = () => load();
+// Automatic Sync: its status, drawn alone; and whether the catalog can be read again now (not while typing, in a dialog, or in Review).
+window.onSync = s => { if (!S) return; S.sync = s; if ($("syncline")) $("syncline").innerHTML = syncLine(); if ($("syncalert")) $("syncalert").innerHTML = syncAlert(); };
+window.canReload = () => { const a = document.activeElement;
+  return !document.querySelector(".dlg") && !(a?.matches("input[type=text], input[type=search], input:not([type]), textarea") && a.value) && !(route() === "review" && ACTIVE != null) && !(route() === "videos" && routeId() === "review") && EDIT == null && DRAG == null; };
+function syncLine() {
+  const g = S?.sync || {}, t = !g.repo ? "not a git checkout" : [g.changes ? `${g.changes} unsaved` : "", g.ahead ? `${g.ahead} to push` : "", g.behind ? `${g.behind} to pull` : ""].filter(Boolean).join(" · ") || "up to date";
+  const more = g.waiting ? "changes came in from another Mac: shown when you finish here, or with Sync" : g.error ? "automatic Sync: " + g.error : g.note;
+  return esc(t) + (more ? `<br><small>${esc(more)}</small>` : "");
+}
+const syncAlert = () => S?.sync?.alert ? `<div class="msg">${esc(S.sync.alert)}</div>` : "";
 window.addEventListener("hashchange", () => { ACTIVE = null; DETAIL = null; ERR = ""; load(); });
 
 function route() { const r = (location.hash.replace(/^#\/?/, "").split("/")[0]) || "catalogs"; return ["sources", "photos", "lightroom"].includes(r) ? "catalogs" : r; }
@@ -140,14 +150,13 @@ function stepsBar(r) {
 }
 
 function header() {
-  const g = S?.sync || {};
-  const syncTxt = !g.repo ? "not a git checkout" : [g.changes ? `${g.changes} unsaved` : "", g.ahead ? `${g.ahead} to push` : "", g.behind ? `${g.behind} to pull` : ""].filter(Boolean).join(" · ") || "up to date";
   const tab = (r, t) => `<a href="#/${r === "catalogs" ? "" : r}" class="${route() === r || (r === "catalogs" && route() === "catalog") || (r === "find" && DUP.includes(route())) ? "on" : ""}">${t}</a>`;
   return `<div class="head"><div class="top">
       <div><h1>PhotoCatalog</h1><div class="sub">This Mac: <b>${esc(S?.machine)}</b> · ${esc(S?.user)} · ${headCounts()}</div></div>
-      <div class="sync"><span>${esc(syncTxt)}</span><button onclick="actions.sync()" ${S?.busy ? "disabled" : ""}>⇅ Sync</button>
+      <div class="sync"><span id="syncline">${syncLine()}</span><button onclick="actions.sync()" ${S?.busy ? "disabled" : ""}>⇅ Sync</button>
         <button onclick="actions.discardLocal()" ${S?.busy ? "disabled" : ""} title="Drop this Mac's changes not synced and take GitHub's version">Discard this Mac's changes…</button></div>
     </div>
+    <div id="syncalert">${syncAlert()}</div>
     ${UPDATE?.newer ? `<div class="job">PhotoCatalog ${esc(UPDATE.latest)} is available (you have ${esc(UPDATE.current)}). <button class="primary" onclick="actions.installUpdate()">Download & Install</button></div>` : ""}
     <nav class="tabs">${tab("catalogs", "Catalogs")}${tab("explore", "Explore")}${tab("files", "Duplicates (File)")}${tab("find", "Duplicates (Images)")}${tab("help", "Help")}</nav>
     ${ERR ? `<div class="msg">${esc(ERR)}</div>` : ""}${MSG ? `<div class="job">${esc(MSG)} <a href="javascript:void(0)" onclick="MSG='';render()">✕</a></div>` : ""}
@@ -945,7 +954,7 @@ function helpPage() {
     <p><b>Duplicates (Images).</b> In all the catalogs, or those you choose. <b>1. Find</b> groups photos by the signals you choose. Some need the photos' <b>details</b> (quick, read when a folder is added), some their <b>fingerprints</b> (slow: the whole picture is read; stop and continue any time). <b>Read details</b> and <b>Add fingerprints</b> are there by drive, and in the page of each catalog.
     To fingerprint only the likely copies, choose quick signals and pHash with “all of them (AND)”, or find by quick signals and then <b>Check with pHash</b> in Review. <b>Look in</b> and <b>Where</b> choose the catalogs and the drives searched: both count. <b>2. Review</b> shows each group side by side (differences in red): keep or discard,
     one by one, or with a flow: rules applied in order, saved as presets. <b>3. Clean</b> does something with the discards, never deleting them.</p>
-    <p><b>Several Macs.</b> The catalog is a branch of your private data repository (folder ${esc(S?.data_folder)}); <b>Sync</b> commits, pulls and pushes.
+    <p><b>Several Macs.</b> The catalog is a branch of your private data repository (folder ${esc(S?.data_folder)}); <b>Sync</b> commits, pulls and pushes; it also runs by itself (<b>PhotoCatalog → Automatic Sync</b>).
     Every Mac has a name you choose (<b>PhotoCatalog → This Mac's Name…</b>; kept in <code>/Users/Shared/.machine-name</code>, shared with your other apps, never synced).
     Each catalog and folder belongs to the Mac it was added on, or to an external drive. Photos on another Mac show where they are and can be decided on anywhere;
     only their own Mac lists them, prepares them, shows them and moves them. A Mac that replaces an old one can take its name, and with it its catalogs and folders.</p>

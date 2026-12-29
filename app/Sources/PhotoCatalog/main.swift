@@ -105,9 +105,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     }
 
     /// Backup Manager may have scanned meanwhile.
-    func applicationDidBecomeActive(_ note: Notification) { api?.followSoon() }
+    func applicationDidBecomeActive(_ note: Notification) { api?.followSoon(); api?.sync.cameBack() }
+    func applicationDidResignActive(_ note: Notification) { api?.sync.left() }
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
-    func applicationWillTerminate(_ note: Notification) { api?.flush() }
+    func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
+        guard let api, api.sync.close({ app.reply(toApplicationShouldTerminate: true) }) else { return .terminateNow }
+        return .terminateLater
+    }
+    func applicationWillTerminate(_ note: Notification) { if let api, !api.sync.closed { api.flush() } }
+
+    // MARK: sync
+
+    /// Whether the page would lose nothing if the catalog were read again now. Waits for the page: not on the main thread.
+    func pageReady() -> Bool {
+        let done = DispatchSemaphore(value: 0)
+        var ok = false
+        DispatchQueue.main.async { [self] in
+            guard NSApp.modalWindow == nil, let webView else { done.signal(); return }
+            webView.evaluateJavaScript("!!(window.canReload && window.canReload())") { r, _ in ok = r as? Bool ?? false; done.signal() }
+        }
+        return done.wait(timeout: .now() + 3) == .success && ok
+    }
+
+    func showSync() {
+        guard let api, let s = try? api.json(api.sync.view()) else { return }
+        DispatchQueue.main.async { [weak self] in self?.webView?.evaluateJavaScript("window.onSync && window.onSync(\(s))") }
+    }
+
+    @objc func setAutoSync(_ sender: NSMenuItem) {
+        guard let m = (sender.representedObject as? String).flatMap(SyncMode.init) else { return }
+        SyncMode.current = m
+        showSyncMode(sender.menu)
+        if m != .off { api?.sync.opened() }
+        DispatchQueue.global().async { self.showSync() }
+    }
+    func showSyncMode(_ menu: NSMenu?) { for i in menu?.items ?? [] { i.state = i.representedObject as? String == SyncMode.current.rawValue ? .on : .off } }
 
     // MARK: page dialogs
 
@@ -163,8 +195,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
             if Thread.isMainThread { pick() } else { DispatchQueue.main.sync(execute: pick) }
             return picked
         }
+        a.sync.ready = { [weak self] in self?.pageReady() ?? false }
+        a.sync.onStatus = { [weak self] in self?.showSync() }
         api = a
         a.followSoon()
+        a.sync.opened()
         if remember { UserDefaults.standard.set(dataRoot.path, forKey: Self.dataRootKey) }
         loadPage()
         return true
@@ -391,6 +426,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         func route(_ t: String, _ r: String, _ k: String) -> NSMenuItem {
             let i = item(t, #selector(go(_:)), k); i.representedObject = r; return i
         }
+        let auto = item("Automatic Sync", nil), modes = NSMenu(title: "Automatic Sync")
+        for m in SyncMode.allCases { let i = item(m.title, #selector(setAutoSync(_:))); i.representedObject = m.rawValue; modes.addItem(i) }
+        auto.submenu = modes; showSyncMode(modes)
         sub("PhotoCatalog", [
             item("About PhotoCatalog", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
             item("Check for Updates…", #selector(checkForUpdates(_:))),
@@ -398,6 +436,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
             item("This Mac's Name…", #selector(editMachineName(_:))),
             item("Change Data Folder…", #selector(chooseDataFolderMenu(_:))),
             item("Data Repository…", #selector(editDataRepo(_:))),
+            auto,
             item("Show Data Folder in Finder", #selector(revealDataFolder(_:))),
             .separator(),
             item("Hide PhotoCatalog", #selector(NSApplication.hide(_:)), "h"),

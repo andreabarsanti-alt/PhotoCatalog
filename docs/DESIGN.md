@@ -25,7 +25,8 @@
 | `Formula.swift` | formula rules: a JavaScript expression (JavaScriptCore) per photo; fields read through a proxy, so a photo lacking a field the formula uses stays undecided |
 | `Actions.swift` | moving discards (never a file another folder source keeps; marked first in the Lightroom catalogs that list them), Photos album, export |
 | `Coverage.swift` | photos in no catalog, pictures in several; Add to Photos |
-| `Git.swift`, `Update.swift`, `System.swift` | as in RunLog (sync, releases, helpers); `Machine` = this Mac's name |
+| `Sync.swift` | Sync, by hand and automatic |
+| `Git.swift`, `Update.swift`, `System.swift` | as in RunLog (local commits, releases, helpers); `Machine` = this Mac's name |
 
 `visualizer/` is the page (plain HTML/JS, no build step).
 
@@ -112,6 +113,31 @@ the photos in no catalog are in it too (`loose`, rows without catalogs), left ou
   a folder that moves (`carry`) and go with a photo that is forgotten. The index reads them live (`tagStamp`) and is not made again.
 - `POST explore/<action>` takes the photos chosen: `ids`, or `all` with the search and `except`. `selection` (what can be done with them),
   `tag`, `untag`, `lightroom` (keyword or collection, in every catalog here that lists them), `album`, `catalog`, `copy`. None moves or deletes.
+
+## Sync
+
+`AutoSync` (`Sync.swift`) runs for the button and by itself: a second after opening, on coming back to the app (at most once a
+minute), and, when something is left to send, on leaving it, after a task and on quitting. PhotoCatalog → **Automatic Sync**
+(`automaticSync` in UserDefaults, per account): `send`, `receive` (automatic syncs don't push), `off`.
+
+- Commit, fetch, check the data version, `takeIn`, push. Fetch and push hold only `.git/photocatalog-sync.lock` (one sync at a
+  time on this Mac); `DataLock` is for the local steps, so that nobody waits for the network.
+- `takeIn` rebases, reads the catalog again and rewrites it with one record per id, with no task running (`API.claim`) and
+  `Catalog.lock` held from the rebase until it is read: files are written whole from memory, so a save in between would undo
+  what came in. That is why changes that can't be shown yet are only fetched: an automatic sync waits (asking again every
+  5 seconds) while the page is in use (`canReload` in app.js: text typed in a field, a dialog, a group open in Review, the
+  Review of videos, a rule being edited).
+- Quitting (`close`): pending decisions are committed first; 5 seconds at most, and only the files are changed (they are tidied
+  at the next start). Not while a task runs.
+- git never asks for anything, has time limits and is stopped with its helpers (`NetGit`). Errors of automatic syncs show only
+  in the status line. A conflict undoes the rebase and pauses automatic syncs until one by hand, or Discard this Mac's
+  changes, succeeds.
+- `.git/photocatalog-sync.json` (`SyncState`, never synced): the pause, a rebase of ours under way (undone at the next start,
+  `Git.recover`, before the catalog is read; a rebase made by hand is left alone), tidying still to do.
+- `data-format.json` (`{"version": N}`, missing: 1) on GitHub above `AutoSync.dataVersion`: nothing is taken or sent, by hand
+  either. A change older versions can't read raises both.
+- Off with `--data`, `--api` and in snapshots, unless `PC_AUTOSYNC=send|receive` (tests; used instead of the setting). With it,
+  `--api /api/sync/open` (`back`, `leave`, `wait`: the page is in use) `--post '{}'` does what the app does then.
 
 ## Machines
 

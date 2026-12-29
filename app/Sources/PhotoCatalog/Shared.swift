@@ -229,9 +229,9 @@ extension API {
         }
     }
 
-    /// Everything from the files again (after a Sync).
-    func reload() {
-        cat.reload(); migrate()
+    /// After the catalog was read again from its files (Sync).
+    func afterReload() {
+        migrate()
         if let bm { _ = try? cat.follow(bm, force: true); migrate() }
     }
 
