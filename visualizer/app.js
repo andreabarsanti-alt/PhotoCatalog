@@ -108,10 +108,11 @@ async function load() {
   watchJob();
 }
 window.onDataChanged = () => load();
-// Automatic Sync: its status, drawn alone; and whether the catalog can be read again now (not while typing, in a dialog, or in Review).
+// Automatic Sync: its status, drawn alone; and whether the catalog can be read again now (not while typing, in a dialog, in Review, or with photos chosen).
 window.onSync = s => { if (!S) return; S.sync = s; if ($("syncline")) $("syncline").innerHTML = syncLine(); if ($("syncalert")) $("syncalert").innerHTML = syncAlert(); };
 window.canReload = () => { const a = document.activeElement;
-  return !document.querySelector(".dlg") && !(a?.matches("input[type=text], input[type=search], input:not([type]), textarea") && a.value) && !(route() === "review" && ACTIVE != null) && !(route() === "videos" && routeId() === "review") && EDIT == null && DRAG == null; };
+  return !document.querySelector(".dlg") && !(a?.matches("input[type=text], input[type=search], input:not([type]), textarea") && a.value) && !(route() === "review" && ACTIVE != null) && !(route() === "videos" && routeId() === "review") && EDIT == null && DRAG == null
+    && !(route() === "explore" && XR && xCount()) && !(route() === "catalog" && CT.pick.size); };
 function syncLine() {
   const g = S?.sync || {}, t = !g.repo ? "not a git checkout" : [g.changes ? `${g.changes} unsaved` : "", g.ahead ? `${g.ahead} to push` : "", g.behind ? `${g.behind} to pull` : ""].filter(Boolean).join(" · ") || "up to date";
   const more = g.waiting ? "changes came in from another Mac: shown when you finish here, or with Sync" : g.error ? "automatic Sync: " + g.error : g.note;

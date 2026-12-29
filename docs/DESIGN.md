@@ -126,7 +126,8 @@ minute), and, when something is left to send, on leaving it, after a task and on
   `Catalog.lock` held from the rebase until it is read: files are written whole from memory, so a save in between would undo
   what came in. That is why changes that can't be shown yet are only fetched: an automatic sync waits (asking again every
   5 seconds) while the page is in use (`canReload` in app.js: text typed in a field, a dialog, a group open in Review, the
-  Review of videos, a rule being edited).
+  Review of videos, a rule being edited, photos chosen in
+  Explore or in a catalog).
 - Quitting (`close`): pending decisions are committed first; 5 seconds at most, and only the files are changed (they are tidied
   at the next start). Not while a task runs.
 - git never asks for anything, has time limits and is stopped with its helpers (`NetGit`). Errors of automatic syncs show only
