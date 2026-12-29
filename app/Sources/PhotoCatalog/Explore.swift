@@ -23,6 +23,7 @@ final class Explore: @unchecked Sendable {
     /// PhotoCatalog's tags, by row: they change without the index being made again.
     private var tagged: (stamp: Int, rows: [Int: [String]]) = (-1, [:])
     let stamp: String
+    let loose: Bool             // the photos in no catalog are in it too (`catalogs` is empty)
 
     // MARK: filters
 
@@ -163,10 +164,10 @@ final class Explore: @unchecked Sendable {
         return o
     }
 
-    /// The rows that pass every filter (`values`: filter id → what was typed) and are in one of these catalogs (none: any).
+    /// The rows that pass every filter (`values`: filter id → what was typed) and are in one of these catalogs (none: any; `everything`: or in none).
     func find(_ values: [String: Any], catalogs: [String], sort: String, tags: [Int: [String]]) throws -> [Int] {
         var tests = try Self.filters.compactMap { f in try values[f.id].flatMap(f.make) }
-        if !catalogs.isEmpty { let s = Set(catalogs); tests.append { r, _ in r.catalogs.contains(where: s.contains) } }
+        if Catalog.all(catalogs) {} else if catalogs.isEmpty { if loose { tests.append { r, _ in !r.catalogs.isEmpty } } } else { let s = Set(catalogs); tests.append { r, _ in r.catalogs.contains(where: s.contains) } }
         let o = order(sort), look = Look(folders: folders, sources: sources, tags: tags)
         if tests.isEmpty { return o }
         return Catalog.inParts(o.count) { part in o[part].filter { i in tests.allSatisfy { $0(self.rows[i], look) } } }.flatMap { $0 }
@@ -186,18 +187,17 @@ final class Explore: @unchecked Sendable {
         return tagged.rows
     }
 
-    init(_ cat: Catalog, stamp: String) {
-        self.stamp = stamp
+    init(_ cat: Catalog, stamp: String, loose: Bool) {
+        self.stamp = stamp; self.loose = loose
         let twins = cat.twins, shared = cat.sharedEntries, listed = cat.lightroom.folder
         var folderAt: [String: Int] = ["": 0], sourceAt: [String: Int] = [:]
-        for cid in cat.catalogIds {
-            guard let c = cat.content(cid) else { continue }
-            let byMonth = cat.sources[cid].map { $0.kind == .library || $0.kind == .photos } ?? false
-            for item in c.items {
+        // `cid` nil: in no catalog
+        func add(_ items: [Content.Item], _ cid: String?, byMonth: Bool) {
+            for item in items {
                 // the same file in two sources, or listed by two Lightroom catalogs, is one photo
                 let same = twins[item.id] ?? shared[item.id] ?? []
                 let key = same.isEmpty ? item.id : min(item.id, same.min()!)
-                if let i = at[key] { at[item.id] = i; if let e = item.entry { at[e] = i }; if !rows[i].catalogs.contains(cid) { rows[i].catalogs.append(cid) }; continue }
+                if let i = at[key] { at[item.id] = i; if let e = item.entry { at[e] = i }; if let cid, !rows[i].catalogs.contains(cid) { rows[i].catalogs.append(cid) }; continue }
                 let (sid, k) = Catalog.split(item.id)
                 guard var p = cat.photos[sid]?[k], let s = cat.sources[sid] else { continue }
                 let source = sourceAt[sid] ?? { sources.append(s); sourceAt[sid] = sources.count - 1; return sources.count - 1 }()
@@ -209,19 +209,32 @@ final class Explore: @unchecked Sendable {
                 if let o = p.orig, o != item.name { names += [10] + Self.fold(o) }
                 at[key] = rows.count; at[item.id] = rows.count
                 if let e = item.entry { at[e] = rows.count }
-                rows.append(Row(n: rows.count, item: item, source: source, photo: p, catalogs: [cid], date: p.taken ?? [p.added, p.modified].compactMap { $0 }.min(), fileDate: p.taken == nil, names: names, folder: folder))
+                rows.append(Row(n: rows.count, item: item, source: source, photo: p, catalogs: cid.map { [$0] } ?? [], date: p.taken ?? [p.added, p.modified].compactMap { $0 }.min(), fileDate: p.taken == nil, names: names, folder: folder))
             }
+        }
+        for cid in cat.catalogIds {
+            guard let c = cat.content(cid) else { continue }
+            add(c.items, cid, byMonth: cat.sources[cid].map { $0.kind == .library || $0.kind == .photos } ?? false)
+        }
+        guard loose else { return }
+        for (sid, m) in cat.photos {
+            guard let s = cat.sources[sid], s.kind == .folder else { continue }
+            add(m.keys.filter { cat.isLoose(Catalog.id(sid, $0)) }.map {
+                .init(id: Catalog.id(sid, $0), entry: nil, dir: Marks.parent(s.path + "/" + $0), name: Catalog.last($0), status: .ok, others: [], leaving: false)
+            }, nil, byMonth: false)
         }
     }
 }
 
 extension Catalog {
-    /// The index of every photo in a catalog. Kept as long as the catalogs' contents are.
-    func explore() -> Explore {
+    /// The index of every photo in a catalog; `loose`: and of those in none (from then on they stay in it). Kept as long as
+    /// the catalogs' contents are.
+    func explore(loose: Bool = false) -> Explore {
         lock.lock(); defer { lock.unlock() }
         for id in catalogIds { _ = content(id) }        // brings contentStamp up to date
-        if let x = exploreCache, x.stamp == contentStamp, !catalogIds.isEmpty { return x }
-        let x = Explore(self, stamp: contentStamp)
+        let loose = loose || exploreCache?.loose == true
+        if let x = exploreCache, x.stamp == contentStamp, x.loose == loose, !catalogIds.isEmpty { return x }
+        let x = Explore(self, stamp: contentStamp, loose: loose)
         exploreCache = x
         return x
     }
@@ -240,7 +253,7 @@ extension API {
         if what == "values" { let x = cat.explore(); return try json(x.values(body["field"] as? String ?? "", tags: exploreTags(x))) }
         if !what.isEmpty { return try exploreAction(what, body) }
         let offset = max(0, body["offset"] as? Int ?? 0), limit = min(max(1, body["limit"] as? Int ?? 120), 1000)
-        let x = cat.explore(), tags = exploreTags(x), found = try exploreFind(x, body, tags)
+        let x = cat.explore(loose: Catalog.all(body["catalogs"] as? [String])), tags = exploreTags(x), found = try exploreFind(x, body, tags)
         struct Ref: Encodable { var id: String; var name: String }
         struct Hit: Encodable { var photo: ItemView; var place: String; var catalogs: [Ref]; var date: String?; var fileDate: Bool; var tags: [String]; var keywords: [String] }
         struct Page: Encodable { var total: Int; var photos: [Hit] }

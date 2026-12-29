@@ -59,10 +59,10 @@ enum Videos {
     /// Still there after the decisions, outside Final Cut.
     static func stays(_ cat: Catalog, _ c: Copy) -> Bool { !c.finalcut && decision(cat, c)?.action != "discard" }
 
-    /// Decides one file by hand. The last copy outside Final Cut can't be discarded.
-    static func decide(_ cat: Catalog, _ id: String, _ action: String?) throws {
+    /// Decides one file by hand. The last copy outside Final Cut can't be discarded (`scope` All photos: copies in no catalog count).
+    static func decide(_ cat: Catalog, _ id: String, _ action: String?, _ scope: [String]? = nil) throws {
         cat.lock.lock(); defer { cat.lock.unlock() }
-        guard let size = cat.photo(id)?.1.size, let set = sets(cat)[size], let c = set.first(where: { $0.ids.contains(id) }) else { throw AppError("This video is in no set any more.") }
+        guard let size = cat.photo(id)?.1.size, let set = sets(cat, Catalog.all(scope) ? [Catalog.everything] : nil)[size], let c = set.first(where: { $0.ids.contains(id) }) else { throw AppError("This video is in no set any more.") }
         if action == "discard", !set.contains(where: { $0.path != c.path && stays(cat, $0) }) {
             throw AppError(set.contains(where: \.finalcut) ? "This is the last copy outside Final Cut: it stays." : "This is the last copy: it stays.")
         }
@@ -111,7 +111,7 @@ enum Videos {
         let cat: Catalog, bm: BackupManager?, job: Job
         private let sets: [Int64: [Copy]]
         private var sums: [String: [String: BackupManager.Sum]] = [:]
-        init(_ cat: Catalog, _ bm: BackupManager?, _ job: Job) { self.cat = cat; self.bm = bm; self.job = job; sets = Videos.sets(cat) }
+        init(_ cat: Catalog, _ bm: BackupManager?, _ job: Job) { self.cat = cat; self.bm = bm; self.job = job; sets = Videos.sets(cat, [Catalog.everything]) }
 
         /// The fingerprint Backup Manager has of a file, when it is of the file as listed now.
         private func sum(_ c: Copy) -> String? {
@@ -266,7 +266,7 @@ extension API {
         case "decide":
             guard let id = body["id"] as? String else { throw AppError("Unknown video.") }
             let a = body["action"] as? String
-            try Videos.decide(cat, id, a == "keep" || a == "discard" ? a : nil)
+            try Videos.decide(cat, id, a == "keep" || a == "discard" ? a : nil, body["catalogs"] as? [String])
             commitSoon("Decisions")
         case "keep-first":
             let order = body["order"] as? [String] ?? []

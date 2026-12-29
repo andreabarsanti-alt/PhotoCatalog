@@ -40,8 +40,8 @@ All text, one record per line, sorted:
 | `photos/<source>.jsonl` | one photo: `key` (path relative to the folder, absolute path for Lightroom, UUID in a library, Photos identifier) and its details (`file`: the original inside a library); `hash` (256-bit pHash), `hash8` (64-bit), `tried` (they could not be made); `size` + `mtime` to notice changes; `sent`: added to Photos by PhotoCatalog (counts as catalogued). Records of one file in several folder sources (folders inside one another) are found by `Place.fileKey` (`Catalog.twins`); a Lightroom catalog's records are its index (see below) |
 | `v` in `photos/<source>.jsonl` | details version (`Media.detailsVersion`): files read by an older version (or 1.x) get their details read again on import, hashes kept; folder `added` is the file's creation date (when it arrived) |
 | `catalogs.jsonl` | local catalogs: `id`, `name`, `folders` (marks: `source`, `dir`, `out`), `changed` (the newest wins after a Sync), `hidden`, `deleted` |
-| `searches.jsonl` | the last Find duplicates: `at`, `signals`, `and`, `catalogs` (none: all) |
-| `decisions.jsonl` | `id` (`<source>/<key>`), `action` (keep / discard), `at`, `done` (what was done with a discard), `by` ("rule" when a rule made it; none: by hand) |
+| `searches.jsonl` | the last Find duplicates: `at`, `signals`, `and`, `catalogs` (none: all; `everything`: all photos) |
+| `decisions.jsonl` | `id` (`<source>/<key>`), `action` (keep / discard), `at`, `done` (what was done with a discard), `by` ("rule" when a rule made it; none: by hand), `loose` (made on a photo in no catalog) |
 | `tags.jsonl` | the tags given in Explore: `id` (photo), `tags`, `at` (the newest wins after a Sync); an empty list is kept, so a Sync does not bring them back |
 | `presets.jsonl` | Review flows: `name`, `at`, `steps` (`action`, `field`, `op`, `value`, `negate`), `signals`, `video`, `here`, `replace`, `finish`; a sequence has `presets` (names, run in order) instead of steps; `deleted` marks a deleted one, so a Sync does not bring it back |
 | `groups.jsonl` | `id`, `score`, `signals` (all nine), `photos`, `match` (photos whose picture another one of the group has; none: an older search) |
@@ -61,6 +61,10 @@ gives the catalogs of a photo: a library's own; a folder photo's local ones (`Ma
 Duplicates, Videos, Clean and Export only see photos in a catalog (`isMember`, `inScope` for the chosen ones). Leaving a folder out keeps
 what is known and decided of its photos, but nothing is done with them; groups lose them (`pruneGroups`).
 
+- **All photos** (`Catalog.everything` in a request's `catalogs`; never the default) adds the folder photos in no catalog (`isLoose`): not
+  those only in hidden catalogs, nor what is left out of PhotoCatalog or is a backup copy. Groups keep them while the last search was
+  such a one (`pruneGroups`). Clean acts on their discards (`isUsed`) when they are in a group or the decision has `loose`: made knowingly
+  on a photo in no catalog. An older discard of a photo that left the catalogs has neither, and is left alone. Export stays with catalogs.
 - **Local**: `folders` holds marks per source; the nearest one around a file decides. `dir` is a folder ("" all), `x/.` the files
   directly in x, or one photo's key. Sources added by hand that no catalog uses are forgotten (`dropUnusedFolders`).
   Without `catalogs.jsonl` (3.x) `startCatalogs` puts the folders added by hand in one; Backup Manager's are not.
@@ -91,13 +95,14 @@ out, and with them Duplicates, Videos, Clean, Export, Explore, Coverage and Take
 ## Explore
 
 Finds photos in all the catalogs. `Catalog.explore()` is an index made from the catalogs' `Content`, so missing Lightroom photos and
-drives not connected are in it, with the details Lightroom knows; one row per photo, whatever the catalogs that have it. It is kept as long as
+drives not connected are in it, with the details Lightroom knows; one row per photo, whatever the catalogs that have it. Once All photos is asked for,
+the photos in no catalog are in it too (`loose`, rows without catalogs), left out of the other searches. It is kept as long as
 `Content` is (`contentStamp`); nothing is stored. The date is the date taken or, when not known (not prepared), the file's oldest date (`file_date`).
 
 - `Explore.filters` says what can be searched: `id`, `label`, `kind` and `make`, which turns what was typed into a test of a row.
   The page asks for that list (`GET explore`) and draws each by its kind (`XFILTER` in `app.js`: `text`, `date`, `details`). A new filter on what
   `Photo` holds is one entry there; a new kind also needs its control in `XFILTER`.
-- `POST explore`: `filters` (id → value; all must pass), `catalogs` (none: all), `sort` (`Explore.sorts`), `offset`, `limit` → `total` and one page,
+- `POST explore`: `filters` (id → value; all must pass), `catalogs` (none: all; `everything`: all photos), `sort` (`Explore.sorts`), `offset`, `limit` → `total` and one page,
   each photo with its catalogs and its `place` (the drive or Mac, `Place.label`).
   Rows are tested in parallel; each order is sorted once per index.
 - `details`: conditions on any field of `Fields` (`Explore.details`, `Explore.ops` by kind), so a field added there can be searched.

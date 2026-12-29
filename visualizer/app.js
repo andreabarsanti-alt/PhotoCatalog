@@ -51,8 +51,8 @@ let SH = null, TREE = {}, TOPEN = new Set(), SHOW_TREE = false, SHOW_COPIES = fa
 // the catalogs, and apart the hidden ones (only their own page works on them); the one open: what it says of itself, its folders, the photos shown and those chosen
 let CATS = [], HIDDEN = [], OPEN = null, CT = { dir: "", kids: {}, open: new Set(), filter: "", page: null, limit: 120, pick: new Set() };
 // the catalogs Duplicates works on (none chosen: all)
-let SCOPE = [], PLACES = [];      // the catalogs and the drives (or Macs) Duplicates works on: [] all, [NONE] none
-const NONE = "none";
+let SCOPE = [], PLACES = [];      // the catalogs and the drives (or Macs) Duplicates works on: [] all, [NONE] none; SCOPE [EVERY]: all photos, also those in no catalog
+const NONE = "none", EVERY = "everything", isScope = id => id === NONE || id === EVERY || CATS.some(c => c.id === id);
 let FOLD = { cats: false, places: true, hidden: false, lightroom: false, library: false };      // the lists that are open
 // the kind of catalogs the Catalogs tab lists ("": all); only what is shown there
 let CKIND = "";
@@ -86,7 +86,7 @@ async function load() {
   try {
     let all; [S, all, JOB] = await Promise.all([get("state"), get("catalogs"), get("job")]);
     CATS = all.filter(c => !c.hidden); HIDDEN = all.filter(c => c.hidden);
-    SCOPE = SCOPE.filter(id => id === NONE || CATS.some(c => c.id === id));
+    SCOPE = SCOPE.filter(isScope);
     if (route() === "review") {
       [GROUPS, PRESETS] = await Promise.all([get("groups"), get("presets")]);
       if (ACTIVE != null) DETAIL = GROUPS.some(g => g.id === ACTIVE) ? await get("group/" + ACTIVE) : null;     // a check may have split it
@@ -94,7 +94,7 @@ async function load() {
     if (route() === "clean") PENDING = null;
     if (route() === "catalogs") { FOUND = await get("found"); SH = await post("shared/view"); COVER = null; }
     if (route() === "catalog") await loadCatalog();
-    if (route() === "explore") { XF = XF || await get("explore"); XQ.catalogs = XQ.catalogs.filter(id => id === NONE || CATS.some(c => c.id === id)); XV = {}; await Promise.all([explore(false, true), xSuggest()]); }
+    if (route() === "explore") { XF = XF || await get("explore"); XQ.catalogs = XQ.catalogs.filter(isScope); XV = {}; await Promise.all([explore(false, true), xSuggest()]); }
     if (route() === "videos") { const was = J(chosen()), r = await post("videos", { ...VOPT, catalogs: chosen() }); if (was === J(chosen()) || !VID) VID = r; }
     if (route() === "find") { const sc = SCOPE, r = await post("readiness", { catalogs: sc }); if (sc === SCOPE || !READY) READY = r; }
     ERR = "";
@@ -193,6 +193,8 @@ function tick(l, id, all) {
   const now = l.length ? l.filter(x => x !== NONE) : [...all], n = now.includes(id) ? now.filter(x => x !== id) : [...now, id];
   return !n.length ? [NONE] : all.every(x => n.includes(x)) ? [] : n;
 }
+// The same for catalogs, with "All photos" above them: it has them all, so a catalog unticked under it leaves the others.
+const tickCat = (l, id) => id === EVERY ? (l.includes(EVERY) ? [] : [EVERY]) : tick(l.includes(EVERY) ? [] : l, id, CATS.map(c => c.id));
 const chosenText = (names, of, what) => names.length === of ? `all ${plural(of, what)}` : !names.length ? `<span class="warnt">none chosen</span>` : `${num(names.length)} of ${plural(of, what)} · ${esc(names.join(", "))}`;
 const fold = (k, title, html) => `<details class="pick" ${FOLD[k] ? "open" : ""} ontoggle="if (FOLD.${k} !== this.open) { FOLD.${k} = this.open; saveFlow(); }"><summary>${title}</summary>${html}</details>`;
 
@@ -206,13 +208,15 @@ function driveBar() {
     ${row("null", "<b>All</b>", on.length > 0, on.length > 0 && on.length < all.length, "")}${all.map(d => row(J(d.place), esc(placeName(d.place)), ticked(PLACES, d.place), false, num(d.videos))).join("")}</table></div>`);
 }
 
-// The catalogs Duplicates (or Explore) works on: all, or those chosen.
+// What Duplicates (or Explore) works on: all the catalogs, those chosen, or all photos.
 function scopeBar(chosen = SCOPE, action = "scope") {
-  if (CATS.length < 2) return "";
+  if (!CATS.length) return "";
+  const every = chosen.includes(EVERY); if (every) chosen = [];
   const on = CATS.filter(c => ticked(chosen, c.id));
   const row = (id, name, sub, checked, part, photos) => `<tr><td><label class="ck"><input type="checkbox" ${checked ? "checked" : ""} data-part="${part ? 1 : 0}" onchange="actions.${action}(${id})"> ${name}</label> ${sub}</td><td class="r num">${photos}</td></tr>`;
-  return fold("cats", `<b>Look in</b>: ${chosenText(on.map(c => c.name), CATS.length, "catalog")}`, `<div class="tw" style="margin-top:8px"><table>
-    ${row("null", "<b>All</b>", on.length < CATS.length ? `<span class="sub">${num(on.length)} of ${num(CATS.length)} chosen</span>` : "", on.length > 0, on.length > 0 && on.length < CATS.length, "")}
+  return fold("cats", `<b>Look in</b>: ${every ? "all photos" : chosenText(on.map(c => c.name), CATS.length, "catalog")}`, `<div class="tw" style="margin-top:8px"><table>
+    ${row(J(EVERY), "<b>All photos</b>", `<span class="sub">also those in no catalog</span>`, every, false, num(S.stats?.all_photos ?? 0))}
+    ${row("null", "<b>All catalogs</b>", on.length < CATS.length ? `<span class="sub">${num(on.length)} of ${num(CATS.length)} chosen</span>` : "", on.length > 0, on.length > 0 && on.length < CATS.length, "")}
     ${CATS.map(c => row(J(c.id), esc(c.name), `${kindPill(c)} <span class="sub">${esc(c.place || "")}</span>`, ticked(chosen, c.id), false, num(c.photos))).join("")}</table></div>`);
 }
 
@@ -425,7 +429,7 @@ const xAsked = () => Object.values(XQ.filters).some(xGiven);
 const xNone = () => ({ all: false, ids: new Set(), last: null });
 let XP = xNone(), XV = {};
 const xOn = id => XP.all !== XP.ids.has(id), xCount = () => XP.all ? (XR?.total || 0) - XP.ids.size : XP.ids.size;
-const xChosen = () => XP.all ? { ...XR.asked, all: true, except: [...XP.ids] } : { ids: [...XP.ids] };
+const xChosen = () => XP.all ? { ...XR.asked, all: true, except: [...XP.ids] } : { ids: [...XP.ids], catalogs: XR.asked.catalogs };
 
 // Asks for the photos; `more`: those after the ones shown; `again`: as many as are shown. An answer that comes after a newer question is dropped.
 async function explore(more, again) {
@@ -468,7 +472,7 @@ function exploreResults() {
   if (!XR) return `<p class="sub">Loading…</p>`;
   const card = (h, i) => photoCard(h.photo, { pick: { on: xOn(h.photo.id), click: `actions.xPick(${i}, event.shiftKey)` }, tip: h.keywords.length ? "Keywords: " + h.keywords.join(", ") : "",
     date: !h.date ? "no date" : h.file_date ? `<span title="The file's date: when it was taken is not known (Read details, in Duplicates → Find, reads it)">file ${esc(h.date.slice(0, 10))}</span>` : esc(h.date.slice(0, 10)),
-    more: `<span class="pill ${h.photo.here ? "ok" : "warn"}" title="${h.photo.here ? "Where it is" : "Where it is: not reachable now"}">${esc(placeName(h.place))}</span> ` + h.catalogs.map(c => `<a class="pill" href="#/catalog/${c.id}" title="Open ${esc(c.name)}" onclick="event.stopPropagation()">${esc(c.name)}</a>`).join(" ") + h.tags.map(t => ` <span class="pill ok" title="Tag">${esc(t)}</span>`).join("") });
+    more: `<span class="pill ${h.photo.here ? "ok" : "warn"}" title="${h.photo.here ? "Where it is" : "Where it is: not reachable now"}">${esc(placeName(h.place))}</span> ` + h.catalogs.map(c => `<a class="pill" href="#/catalog/${c.id}" title="Open ${esc(c.name)}" onclick="event.stopPropagation()">${esc(c.name)}</a>`).join(" ") + (h.catalogs.length ? "" : `<span class="pill">in no catalog</span>`) + h.tags.map(t => ` <span class="pill ok" title="Tag">${esc(t)}</span>`).join("") });
   const left = XR.total - XR.photos.length;
   return `${XR.total ? `<div class="phs" id="xphs">${XR.photos.map(card).join("")}</div>` : `<div class="empty">${xAsked() || XQ.catalogs.length ? "No photos found." : "The catalogs have no photos yet."}</div>`}
     ${left > 0 ? `<div class="btns"><button onclick="actions.xMore()">Show more (${num(left)} left)</button></div>` : ""}`;
@@ -499,7 +503,7 @@ function videosPage() {
     return `<div class="card vset"><div class="vpic">${pic ? `<img loading="lazy" src="photo://preview/${encodeURIComponent(pic.id)}" onerror="this.remove()">` : `<span class="sub">not connected</span>`}<div class="num">${bytes(s.size)}</div></div>
       <div style="flex:1;min-width:0">${s.copies.map(copy).join("")}</div></div>`; }).join("");
   const head = `<div style="display:flex;gap:12px;flex-wrap:wrap;margin:14px 0">
-      ${tile(num(v.total), "sets of the same size", `among ${num(v.videos)} videos in ${chosen().length ? "the catalogs and drives chosen" : "your catalogs"}`)}
+      ${tile(num(v.total), "sets of the same size", `among ${num(v.videos)} videos in ${SCOPE.includes(EVERY) && !PLACES.length ? "all your drives and folders" : chosen().length ? "the catalogs and drives chosen" : "your catalogs"}`)}
       ${tile(bytes(v.extra), "in extra copies", "still to decide")}
       ${tile(num(v.discards), "discarded", v.discards ? `${bytes(v.discard_bytes)} · <a href="#/clean/videos">Clean →</a>` : "nothing yet")}</div>
     ${routeId() === "review" ? "" : `<p class="sub">Videos of exactly the same size are almost always the same video, whatever their names. No drive is needed to decide. Before a video is moved, Clean compares it with the copy that stays:
@@ -931,7 +935,7 @@ window.actions = {
     if (!d.value) return null;
     try { ERR = ""; return (await post("catalog/new", { name: d.input })).id; } catch (e) { ERR = e.message; render(); return null; }
   },
-  scope: id => { SCOPE = tick(SCOPE, id, CATS.map(c => c.id)); VORDER = null; saveFlow(); render(); clearTimeout(STIMER); STIMER = setTimeout(load, 400); },     // several ticks, one count
+  scope: id => { SCOPE = tickCat(SCOPE, id); VORDER = null; saveFlow(); render(); clearTimeout(STIMER); STIMER = setTimeout(load, 400); },     // several ticks, one count
   place: p => {
     const vid = route() === "videos"; PLACES = tick(PLACES, p, ((vid ? VID?.drives : READY?.rows) || []).map(r => r.place)); saveFlow(); render();
     if (vid) { VORDER = null; clearTimeout(STIMER); STIMER = setTimeout(load, 400); }
@@ -951,7 +955,7 @@ window.actions = {
     actions.xSoon();
   },
   xSort: s => { XQ.sort = s; actions.xRun(); },
-  xScope: id => { XQ.catalogs = tick(XQ.catalogs, id, CATS.map(c => c.id)); render(); actions.xSoon(); },
+  xScope: id => { XQ.catalogs = tickCat(XQ.catalogs, id); render(); actions.xSoon(); },
   xMore: () => actions.xRun(true),
   xClear: () => { XQ.filters = {}; XQ.catalogs = []; render(); actions.xSoon(); },
   // choosing photos: only the cards that change are touched, so the previews stay
@@ -1076,7 +1080,7 @@ window.actions = {
   openDir: async (source, dir) => { const k = source + "|" + dir; if (TOPEN.has(k)) TOPEN.delete(k); else { TOPEN.add(k); TREE[k] = await post("shared/folders", { catalog: routeId(), source, dir }).catch(() => []); } render(); },
   include: (source, dir, on) => act(() => post("catalog/include", { id: routeId(), source, dir, on })),
   readFound: (paths, kind) => act(() => post("found", { paths: paths || FOUND.filter(f => f.kind === kind && f.here && !f.source && !f.backup).map(f => f.path) })),
-  video: async (id, action) => { ERR = ""; try { await post("videos/decide", { id, action: action || null }); } catch (e) { ERR = e.message; }
+  video: async (id, action) => { ERR = ""; try { await post("videos/decide", { id, action: action || null, catalogs: SCOPE }); } catch (e) { ERR = e.message; }
     // the set stays on the page while it is decided
     const y = window.scrollY, r = await post("videos", { ...VOPT, catalogs: chosen(), settled: true, find: "", place: "", limit: 1 }).catch(() => null);
     for (const s of VID.sets) for (const c of s.copies) if (c.id === id && !ERR) c.decision = action || null;

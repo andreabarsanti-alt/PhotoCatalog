@@ -219,8 +219,8 @@ enum Duplicates {
     /// Replaces the groups. `keepResolved`: settled groups stay as they are and their photos are left out.
     static func find(_ cat: Catalog, signals sigs: [String], and: Bool, keepResolved: Bool, catalogs: [String]? = nil, job: Job) throws -> (groups: Int, photos: Int) {
         cat.lock.lock(); defer { cat.lock.unlock() }
+        try cat.pruneGroups(all: Catalog.all(catalogs))
         let excluded = keepResolved ? resolved(cat) : []
-        try cat.pruneGroups()
         let items = items(cat, excluded, catalogs)
         job.say("\(items.count) photos compared" + (excluded.isEmpty ? "" : "; \(excluded.count) in settled groups kept as they are"))
         let raw = and ? groupAnd(items, sigs) : groupOr(items, sigs)
@@ -245,7 +245,7 @@ enum Duplicates {
 
     /// A decision made by hand (`by` nil) or by a rule (`by` "rule": a flow run again replaces those).
     static func decide(_ cat: Catalog, _ id: String, _ action: String?, by: String? = nil) {
-        if let action { cat.decisions[id] = Decision(id: id, action: action, at: isoNow(), done: nil, by: by) } else { cat.decisions[id] = nil }
+        if let action { cat.decisions[id] = Decision(id: id, action: action, at: isoNow(), done: nil, by: by, loose: cat.isLoose(id) ? true : nil) } else { cat.decisions[id] = nil }
     }
 
     /// One step of a flow. Every step looks only at the photos still undecided in each group, so the order matters.

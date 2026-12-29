@@ -186,6 +186,7 @@ struct Decision: Codable {
     var at: String
     var done: String?           // what was done with a discard (moved, added to an album …)
     var by: String? = nil       // "rule" when a rule made it (running a flow again replaces those); nil: by hand
+    var loose: Bool? = nil      // made on a photo in no catalog (Look in: All photos): Clean acts on it all the same
 }
 
 /// A saved flow: the list filters and the rules, in order; or a sequence of saved flows (`presets`). Deleting leaves a line marked deleted, so that a Sync
@@ -233,7 +234,8 @@ final class Catalog: @unchecked Sendable {
     var shared: [String: SharedFolder] = [:]                      // source id → what its list says
     var waiting = WaitingPaths()                                  // changes Backup Manager was not told yet
     var decisions: [String: Decision] = [:]
-    var groups: [Group] = []
+    var groups: [Group] = [] { didSet { groupedCache = nil } }
+    var groupedCache: Set<String>?
     private(set) var presets: [String: Preset] = [:]
     private(set) var accepted: [String: Accepted] = [:]
     // Catalogs.swift

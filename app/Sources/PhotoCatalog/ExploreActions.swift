@@ -5,7 +5,7 @@ import Foundation
 extension API {
     /// The photos chosen: `ids`, or (`all`) every photo the search finds but `except`.
     private func chosen(_ body: [String: Any]) throws -> [Explore.Row] {
-        let x = cat.explore()
+        let x = cat.explore(loose: Catalog.all(body["catalogs"] as? [String]))
         if body["all"] as? Bool == true {
             let out = Set((body["except"] as? [String] ?? []).compactMap { x.row($0)?.n })
             return try exploreFind(x, body, exploreTags(x)).filter { !out.contains($0) }.map { x.rows[$0] }

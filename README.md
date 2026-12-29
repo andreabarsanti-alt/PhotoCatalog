@@ -50,7 +50,7 @@ Requires macOS 13 or later; runs on Apple silicon and Intel Macs (universal).
 
 ### Explore
 
-Find photos in all the catalogs at once, or in those you choose: by file name or folder (any words, in any order), date
+Find photos in all the catalogs at once, in those you choose, or in **All photos** (also those in no catalog): by file name or folder (any words, in any order), date
 (from, to; a year or a month is enough), tag or keyword, and any other detail: camera, lens, rating, type, size, location… Each photo shows the drive or Mac it is on and the catalogs it is in. Drives need not be connected. Until a photo's
 details are read (see Duplicates) and its capture date known, its file's date is used.
 
@@ -63,7 +63,7 @@ Choose some of the photos found, or all, and:
 
 ### Duplicates
 
-Choose **Photos** or **Videos**, then Find, Review, Clean & export. In all the catalogs, or those chosen under **Look in**,
+Choose **Photos** or **Videos**, then Find, Review, Clean & export. In all the catalogs, those chosen under **Look in**, or **All photos** (also those in no catalog),
 and on all the drives, or those ticked under **Where**.
 Photos in no catalog take no part.
 

@@ -18,16 +18,16 @@ enum Actions {
     /// A folder discard whose file another folder source (one around it) still keeps: moving it would take it
     /// away from that source. The source's name, or nil. (Lightroom catalogs list files, they do not keep them.)
     static func keptElsewhere(_ cat: Catalog, _ id: String, _ twins: [String: [String]]) -> String? {
-        for t in twins[id] ?? [] where cat.decisions[t]?.action != "discard" && cat.isMember(t) {
+        for t in twins[id] ?? [] where cat.decisions[t]?.action != "discard" && cat.isUsed(t) {
             if let (s, _) = cat.photo(t) { return s.name }
         }
         return nil
     }
 
-    /// Whether Clean sees this photo: in a catalog, or (decided in 2.x) an entry of a Lightroom catalog that is not hidden or zipped.
+    /// Whether Clean sees this photo: in a catalog, decided or grouped through All photos, or (decided in 2.x) an entry of a Lightroom catalog that is not hidden or zipped.
     static func cleaned(_ cat: Catalog, _ id: String) -> Bool {
         let sid = Catalog.split(id).0
-        return cat.sources[sid]?.kind == .lightroom ? !cat.isHidden(sid) && cat.sources[sid]?.isZip == false : cat.isMember(id)
+        return cat.sources[sid]?.kind == .lightroom ? !cat.isHidden(sid) && cat.sources[sid]?.isZip == false : cat.isUsed(id)
     }
 
     /// Whether a hidden or a zipped catalog has this file: Clean does not mark it there.
@@ -60,7 +60,7 @@ enum Actions {
         return out.values.sorted { $0.name < $1.name }
     }
 
-    /// The discards of a source that can be handled here now. A photo in no catalog any more is left alone.
+    /// The discards of a source that can be handled here now. A photo in no catalog any more is left alone (`Catalog.isUsed`).
     static func discardsHere(_ cat: Catalog, _ sid: String, videos: Bool? = nil) -> [(String, Source, Photo)] {
         cat.lock.lock(); defer { cat.lock.unlock() }
         return cat.decisions.values.filter { $0.action == "discard" && $0.done == nil && $0.id.hasPrefix(sid + "/") && cleaned(cat, $0.id) }

@@ -123,12 +123,31 @@ extension Catalog {
 
     func isMember(_ pid: String) -> Bool { !catalogs(of: pid).isEmpty }
 
-    /// Whether a photo is in one of these catalogs (none: in any) and on one of these drives or Macs ("place:" and the
+    /// In a scope, "All photos": also the folder photos in no catalog.
+    static let everything = "everything"
+    static func all(_ scope: [String]?) -> Bool { scope?.contains(everything) == true }
+
+    /// A folder photo in no catalog at all, not even a hidden one: only All photos has it.
+    func isLoose(_ pid: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        let (s, k) = Self.split(pid)
+        return sources[s]?.kind == .folder && photos[s]?[k] != nil && !isMember(pid) && hiddenCatalogs(of: pid).isEmpty
+    }
+
+    /// Whether decisions on a photo count: it is in a catalog, or in none but it was decided, or is in a group, through All photos.
+    func isUsed(_ pid: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if isMember(pid) { return true }
+        if groupedCache == nil { groupedCache = Set(groups.flatMap(\.photos)) }
+        return (decisions[pid]?.loose == true || groupedCache!.contains(pid)) && isLoose(pid)
+    }
+
+    /// Whether a photo is in one of these catalogs (none: in any; `everything`: or in none) and on one of these drives or Macs ("place:" and the
     /// name `Place.label` gives; none: anywhere).
     func inScope(_ scope: [String]?) -> (String) -> Bool {
         guard let scope, !scope.isEmpty else { return isMember }
         let s = Set(scope.filter { !$0.hasPrefix(Self.placeMark) })
-        let member: (String) -> Bool = s.isEmpty ? isMember : { self.catalogs(of: $0).contains(where: s.contains) }
+        let member: (String) -> Bool = s.contains(Self.everything) ? { self.isMember($0) || self.isLoose($0) } : s.isEmpty ? isMember : { self.catalogs(of: $0).contains(where: s.contains) }
         guard let on = sourcesOn(scope) else { return member }
         return { on.contains(Self.split($0).0) && member($0) }
     }
@@ -143,7 +162,7 @@ extension Catalog {
     }
 
     /// Name of a catalog of any kind (or of a drive a search was limited to).
-    func catalogName(_ id: String) -> String { id.hasPrefix(Self.placeMark) ? String(id.dropFirst(Self.placeMark.count)) : catalogs[id]?.name ?? sources[id]?.name ?? id }
+    func catalogName(_ id: String) -> String { id == Self.everything ? "all photos" : id.hasPrefix(Self.placeMark) ? String(id.dropFirst(Self.placeMark.count)) : catalogs[id]?.name ?? sources[id]?.name ?? id }
 
     /// Photo → the catalogs that hold the same picture, as this file or as a copy (groups of the same picture, discards left out).
     func pictureCatalogs() -> [String: Set<String>] {
@@ -177,12 +196,14 @@ extension Catalog {
         try pruneGroups()
     }
 
-    /// Groups lose the photos that are in no catalog any more. Their decisions stay, and count again if they come back.
-    func pruneGroups() throws {
+    /// Groups lose the photos that are in no catalog any more, unless they come from All photos (`all`; else what the last
+    /// search was). Their decisions stay, and count again if they come back.
+    func pruneGroups(all: Bool? = nil) throws {
         lock.lock(); defer { lock.unlock() }
+        let all = all ?? Self.all(search?.catalogs)
         var changed = false
         groups = groups.compactMap { g in
-            let left = g.photos.filter { let (s, k) = Self.split($0); return photos[s]?[k] == nil || isMember($0) }
+            let left = g.photos.filter { let (s, k) = Self.split($0); return photos[s]?[k] == nil || isMember($0) || (all && isLoose($0)) }
             if left.count == g.photos.count { return g }
             changed = true
             var g = g; g.photos = left
@@ -211,7 +232,7 @@ extension Catalog {
             var x = p; x.key = nk; x.name = q.name; x.mtime = q.mtime
             m[nk] = x; n += 1
             let a = Self.id(old.0, k), b = Self.id(new.0, nk)
-            if let d = decisions[a], d.done == nil, decisions[b] == nil { decisions[b] = Decision(id: b, action: d.action, at: d.at, done: nil, by: d.by); decisions[a] = nil }
+            if let d = decisions[a], d.done == nil, decisions[b] == nil { decisions[b] = Decision(id: b, action: d.action, at: d.at, done: nil, by: d.by, loose: d.loose); decisions[a] = nil }
             if let t = tags[a], tags[b] == nil { tags[b] = Tagged(id: b, tags: t.tags, at: t.at); tags[a] = nil }
         }
         guard n > 0 else { return 0 }

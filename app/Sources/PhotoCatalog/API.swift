@@ -18,7 +18,7 @@ final class API: @unchecked Sendable {
     private var commitTimer: DispatchWorkItem?
     var bm: BackupManager?          // Shared.swift
     let tellLock = NSLock()
-    private var photoCounted = (version: -1, n: 0)
+    private var photoCounted = (version: -1, n: (catalogs: 0, all: 0))
 
     /// `bm`: Backup Manager's data folder (its drives and folders are followed; `now`: before anything else).
     init(root: URL, bm: URL? = nil, now: Bool = false) {
@@ -154,17 +154,21 @@ final class API: @unchecked Sendable {
         cat.lock.lock(); defer { cat.lock.unlock() }
         var k = 0, d = 0, db: Int64 = 0, outside = 0
         let grouped = Set(cat.groups.flatMap(\.photos))
-        for x in cat.decisions.values where cat.photo(x.id) != nil && cat.isMember(x.id) {
+        for x in cat.decisions.values where cat.photo(x.id) != nil && cat.isUsed(x.id) {
             if x.action == "keep" { k += 1 } else if x.action == "discard" { d += 1; db += cat.photo(x.id)?.1.size ?? 0 }
             if x.action == "discard", x.done == nil, !grouped.contains(x.id), cat.photo(x.id)?.1.video != true { outside += 1 }
         }
         return ["keep": k, "discard": d, "discard_bytes": db, "discard_outside": outside, "groups": cat.groups.count,
-                "photos": photoCount()]
+                "photos": photoCount().catalogs, "all_photos": photoCount().all]
     }
 
-    /// Photos in the catalogs, each once.
-    private func photoCount() -> Int {
-        if photoCounted.version != cat.version { photoCounted = (cat.version, cat.all().reduce(0) { $0 + (cat.isMember($1.0) ? 1 : 0) }) }
+    /// Photos in the catalogs, and with those in none (All photos), each once.
+    private func photoCount() -> (catalogs: Int, all: Int) {
+        if photoCounted.version != cat.version {
+            var n = 0, loose = 0
+            for x in cat.all() { if cat.isMember(x.0) { n += 1 } else if cat.isLoose(x.0) { loose += 1 } }
+            photoCounted = (cat.version, (n, n + loose))
+        }
         return photoCounted.n
     }
 
@@ -275,7 +279,7 @@ final class API: @unchecked Sendable {
                 if first { pre = try prepareFor(sigs, and: and, keepResolved: keep, catalogs: scope, job); if job.isCancelled { return pre + "find not run" } }
                 job.detail = "Comparing…"
                 let (g, p) = try Duplicates.find(cat, signals: sigs, and: and, keepResolved: keep, catalogs: scope, job: job)
-                return pre + "\(g) groups, \(p) photos" + notCompared(sigs, and: and, keepResolved: keep, catalogs: scope)
+                return pre + "\(g) groups, \(p) photos" + notListed(scope) + notCompared(sigs, and: and, keepResolved: keep, catalogs: scope)
             }
         case ("POST", "check"):
             // the pictures of these groups are compared: only their photos are fingerprinted
@@ -283,7 +287,7 @@ final class API: @unchecked Sendable {
             let photos = Set(cat.groups.filter { ids.contains($0.id) }.flatMap(\.photos))
             guard !photos.isEmpty else { throw AppError("No group to check.") }
             return try start("Checking \(ids.count) groups with pHash", commit: { "Check groups with pHash: \($0)" }) { [self] job in
-                let pre = try prepare(job, catalogs: nil, only: photos)
+                let pre = try prepare(job, catalogs: [Catalog.everything], only: photos)
                 return pre + "; " + (try Duplicates.confirm(cat, groups: ids))
             }
         case ("GET", "groups"): return try JSON.string(groupsView())
@@ -503,6 +507,15 @@ final class API: @unchecked Sendable {
         let c = Duplicates.candidates(cat, signals: quick, keepResolved: keepResolved, catalogs: catalogs)
         job.say("\(c.count) photos share \(quick.joined(separator: " and ")) with another: only they are fingerprinted")
         return out + (try prepare(job, catalogs: catalogs, only: c)) + "; "
+    }
+
+    /// All photos: the drives and folders whose list is not on this Mac were not looked in.
+    func notListed(_ catalogs: [String]?) -> String {
+        guard Catalog.all(catalogs) else { return "" }
+        cat.lock.lock(); defer { cat.lock.unlock() }
+        let on = cat.sourcesOn(catalogs)
+        let l = cat.sources.values.filter { $0.bm != nil && cat.inUse($0) && cat.shared[$0.id]?.read != true && on?.contains($0.id) != false }.map(\.name).sorted()
+        return l.isEmpty ? "" : "; not looked in, no list on this Mac: " + l.joined(separator: ", ")
     }
 
     /// Says how many photos a search could not compare, and where they are: "0 groups" alone would look like an answer.
