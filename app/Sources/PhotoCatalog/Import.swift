@@ -411,6 +411,7 @@ final class SQLite {
             case let v as Int64: sqlite3_bind_int64(st, n, v)
             case let v as Double: sqlite3_bind_double(st, n, v)
             case let v as String: sqlite3_bind_text(st, n, v, -1, Self.transient)
+            case let v as Data: _ = v.withUnsafeBytes { sqlite3_bind_blob(st, n, $0.baseAddress, Int32(v.count), Self.transient) }
             default: sqlite3_bind_null(st, n)
             }
         }

@@ -14,7 +14,8 @@ extension API {
         var broken: Int                 // local: folders not found; a library or .lrcat that is not at its place: 1
         var folders: Int
         var hidden: Bool
-        var zip: Bool }                 // a zipped Lightroom catalog: only read
+        var zip: Bool                   // a zipped Lightroom catalog: only read
+        var linked: String? = nil }     // the Lightroom catalog made from this Photos library, or the other way round
 
     /// Every catalog, the hidden ones too.
     func catalogRows() -> [CatalogRow] {
@@ -36,6 +37,7 @@ extension API {
             guard let c = cat.content(s.id) else { return nil }
             var r = row(s.id, s.kind.rawValue, s.name, c)
             r.path = s.path; r.place = Place.label(s, nil); r.here = Place.sourceHere(s); r.machine = s.machine; r.read = s.imported
+            r.linked = s.kind == .library ? lightroomOf(s.id)?.id : s.library.flatMap { cat.sources[$0]?.id }
             if s.kind == .lightroom, let v = Place.volume(s.path) { r.place = "drive \(v)" }
             if s.kind != .photos, !r.here, shouldBeHere(s.path, s.machine) { r.broken = 1 }
             return r
@@ -253,6 +255,7 @@ extension API {
             let s = cat.sources[id], pictures = cat.pictureCatalogs()
             return try JSON.string(Open(row: row, folders: folders, single: cat.catalogs[id]?.folders.filter { $0.out != true && cat.photos[$0.source]?[$0.dir] != nil }.count ?? 0, missing: s?.kind == .lightroom ? missingRows(s!, c) : [],
                                         unlisted: rows(c) { $0.status == .unlisted }.map { Unlisted(dir: $0.dir, photos: $0.chosen) }, left: c.count(.out), only: c.items.reduce(0) { $0 + (onlyHere($1, id, pictures) ? 1 : 0) }, takeOut: Lightroom.takeOut))
+        case "to-lightroom": return try libraryToLightroom(body)
         case "folders":
             cat.lock.lock(); defer { cat.lock.unlock() }
             let c = try content(), dir = body["dir"] as? String ?? ""
@@ -407,7 +410,7 @@ extension API {
     func listFolders(of l: Source, _ job: Job) throws -> String {
         guard bm == nil, let c = cat.content(l.id) else { return "" }
         var n = 0
-        for r in rows(c, { $0.status == .unlisted }) where !job.isCancelled {
+        for r in rows(c, { $0.status == .unlisted }) where !job.isCancelled && !r.dir.contains(".photoslibrary/") {
             var s = Source(id: "S" + String(UUID().uuidString.prefix(8)).lowercased(), kind: .folder, path: r.dir, name: (r.dir as NSString).lastPathComponent, machine: Place.machine(for: r.dir), user: Machine.user, added: isoNow())
             if let v = Place.volume(r.dir) { s.name += " (\(v))" }
             // one listed a moment ago may hold it already

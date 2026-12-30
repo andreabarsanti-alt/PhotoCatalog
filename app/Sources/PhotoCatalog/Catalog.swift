@@ -41,6 +41,7 @@ struct Source: Codable {
     var useCopy: Bool? = nil        // a backup copy the user wants here too (copies are left out)
     var changed: String? = nil      // when the user last changed these choices (the newest wins after a Sync)
     var copies: [LightroomCopy]? = nil  // folder: its subfolders that are copies of a folder a Lightroom catalog lists
+    var library: String? = nil      // Lightroom: made here from this Photos library (its source), whose originals it lists
     var hidden: Bool? = nil         // a catalog left out of everything but its own page (`changed` is set with it)
 
     /// A zipped Lightroom catalog: only read, never written; hidden when it is added.
@@ -263,7 +264,7 @@ final class Catalog: @unchecked Sendable {
         return twinCache!
     }
 
-    /// Folder photo id → the Lightroom entries (ids) that are its file: `folder` those of the catalogs shown, `hidden` those of
+    /// Folder photo id (or a Photos library's, when a catalog lists its originals) → the Lightroom entries (ids) that are its file: `folder` those of the catalogs shown, `hidden` those of
     /// the hidden ones. `entry`: the other way round, for every catalog (one opened while hidden must find its files).
     var lightroom: (folder: [String: [String]], entry: [String: [String]], hidden: [String: [String]]) {
         lock.lock(); defer { lock.unlock() }
@@ -337,6 +338,20 @@ final class Catalog: @unchecked Sendable {
                 if seen.count < es.count { hidden[id] = es.filter { !shown($0) } }
                 for e in es { entry[e, default: []].append(id) }
             } }
+        }
+        // a Lightroom catalog can list the originals inside a Photos library: known by their name, the photo's key (also once they are only in iCloud)
+        for s in sources.values where s.kind == .library && !lrByFile.isEmpty {
+            var asFolder = s; asFolder.kind = .folder
+            guard let k = Place.fileKey(asFolder, Photo(key: "originals/x")) else { continue }
+            let prefix = String(k.dropLast()), mine = photos[s.id] ?? [:]
+            for (f, es) in lrByFile where f.hasPrefix(prefix) {
+                let key = ((f as NSString).lastPathComponent as NSString).deletingPathExtension.uppercased()
+                guard mine[key] != nil else { continue }
+                let id = Self.id(s.id, key), seen = es.filter(shown)
+                if !seen.isEmpty { folder[id] = seen }
+                if seen.count < es.count { hidden[id] = es.filter { !shown($0) } }
+                for e in es { entry[e, default: []].append(id) }
+            }
         }
         twinCache = t; lrCache = (folder, entry, hidden); lrDirs = dirs
     }
@@ -715,7 +730,7 @@ final class Catalog: @unchecked Sendable {
         let (s, k) = Self.split(pid)
         guard let src = sources[s], let p = photos[s]?[k] else { return nil }
         var x = p
-        if src.kind == .folder, lightroom.folder[pid] != nil { x = Self.withLightroom(p, lightroomEntries(pid)) }
+        if src.kind != .lightroom, lightroom.folder[pid] != nil { x = Self.withLightroom(p, lightroomEntries(pid)) }
         let c = catalogs(s, k)
         if !c.isEmpty { x.catalogs = c.map(catalogName).sorted() }
         let t = tags(of: pid)

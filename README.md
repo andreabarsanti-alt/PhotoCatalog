@@ -40,6 +40,11 @@ Requires macOS 13 or later; runs on Apple silicon and Intel Macs (universal).
   readable), **only copy** or **not sure**. The proxies and optimized files whose original was found, and the render and analysis files
   of events with all their originals, can be moved to the Trash (Final Cut closed). The others always stay. It also
   lists the **originals that are elsewhere too**, and moves those copies out (compared by content first); the ones in Final Cut stay.
+- **A Lightroom catalog of a Photos library**: a library's page makes a new Lightroom catalog that lists its originals where they are, inside the
+  library; nothing is copied, moved or removed. It gets dates, places, camera details, keywords, captions, titles, favorites (flagged) and albums
+  (collections). The two are linked: a photo counts once, and new photos can be added later. Not included: photos whose original is
+  only in iCloud, edits made in Photos (those photos are in a collection "Edited in Photos"), Live Photo videos and the second file of RAW + JPG pairs.
+  It needs a Lightroom catalog of this Mac in PhotoCatalog, even an empty one, to know the version. In Lightroom, never move, rename or delete these photos on disk.
 - List them all, or only those of **Lightroom**, **Photos**, **Final Cut** or **Local**.
 - Open a catalog to see its photos by folder (a Photos library: by month), and what to fix:
   - **Missing photos**: folders that are not where the catalog says, or on a drive nobody knows. PhotoCatalog looks for the same

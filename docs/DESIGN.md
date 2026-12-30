@@ -18,6 +18,7 @@
 | `Videos.swift` | videos of the same size; the comparison before one is moved; catalogs and libraries found in the lists |
 | `Import.swift` | folders (listed from the file system; prepared with ImageIO), the system Photos library (PhotoKit); `Importer.prepared` |
 | `Lightroom.swift` | Lightroom catalogs as an index of the folders (SQLite, read from a cached copy, never opened in place); writing: backup, marking discards, folders moved |
+| `LibraryToLightroom.swift` | a new Lightroom catalog of a Photos library's originals, and adding to it later; albums and titles of a library |
 | `Library.swift` | a Photos library at a path (`.photoslibrary`, on a drive too): its database (a copy) and originals, without Photos |
 | `Media.swift` | metadata, perceptual hashes, previews |
 | `LightroomFiles.swift` | the previews and helper files beside a Lightroom catalog, moved to the Trash |
@@ -275,6 +276,19 @@ Only when asked, with Lightroom closed (`pgrep` and the `.lock` file) and after 
 A keyword goes under the catalog's root keyword (the one without a name, parent of all the top ones), or is the only one of that name anywhere.
 Rows are written with only the columns the catalog's version has (`Lightroom.insert`; version 13 has no
 `id_global` in collections), dates as Lightroom writes them (seconds since 2001).
+
+### Made from a Photos library
+
+`catalog/to-lightroom` (`API.libraryToLightroom`), `Source.library` on the Lightroom source links the two. The library is only read; the catalog's one root folder is
+`<library>/originals/`, so names on disk are Photos' UUIDs and `originalFilename` is the real one.
+- `createEmpty`: the tables, indexes and triggers of another catalog of this Mac (the one changed last), with only its version variables, a root
+  keyword and the quick collection. Lightroom adds the rest (smart collections, plugins' settings, `.lrcat-data`) when it first opens it. `AgMetadata_autoWriteXmp` is off: Lightroom must not write to the originals.
+- `fill`: one transaction. Each photo has all the rows Lightroom gives one (without them it shows no date or camera), with ids from the catalog's one counter
+  (`Adobe_entityIDCounter`). `xmp` is the file's own metadata (ImageIO) with Photos' date, place, caption, title and keywords: 4 bytes of length, then zlib. Aperture and shutter speed are APEX
+  values. `orientation` names the corners: 1 AB, 3 CD, 6 BC, 8 DA. Develop settings are the few that matter: Lightroom completes them when it opens the photo.
+- Again on a linked catalog: closed and backed up first, adds the photos and album members it doesn't have; nothing is changed or removed. A photo removed in Lightroom comes back.
+- `Catalog.index` matches an entry inside a library to the library's photo by its file name (the key), also when the original is only in iCloud by now: one photo in
+  Explore, and the library doesn't count as another catalog on the Lightroom page. Folders inside a library are never listed as folder sources.
 
 ### Folders found by name
 

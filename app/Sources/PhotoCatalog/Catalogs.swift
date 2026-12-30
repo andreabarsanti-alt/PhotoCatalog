@@ -79,7 +79,9 @@ extension Catalog {
         }
         var out: [String]
         switch s.kind {
-        case .library, .photos: return photos[sid]?[key]?.leaving == nil && (s.hidden != true || sid == opened) ? [sid] : []
+        case .library, .photos:
+            out = photos[sid]?[key]?.leaving == nil && (s.hidden != true || sid == opened) ? [sid] : []
+            if let es = lightroom.folder[Self.id(sid, key)] { out += listing(es) }
         case .lightroom:
             let id = Self.id(sid, key)
             if let f = lightroom.entry[id]?.first { return catalogs(of: f, opened: opened) }
@@ -351,8 +353,10 @@ extension Catalog {
                 let finder = FileFinder(self, s)
                 for (k, p) in photos[id] ?? [:] where p.marked == nil {
                     let e = Self.id(id, k), f = lightroom.entry[e]?.first
-                    let cs = catalogs(of: f ?? e, opened: id)
-                    c.items.append(.init(id: f ?? e, entry: e, dir: Marks.parent(k), name: Self.last(k),
+                    // the library whose originals it lists is not another catalog: it is where they are
+                    let home = f.map { Self.split($0).0 }.flatMap { sources[$0]?.kind == .library ? $0 : nil }
+                    let cs = catalogs(of: f ?? e, opened: id).filter { $0 != home }
+                    c.items.append(.init(id: f ?? e, entry: e, dir: Marks.parent(k), name: home.flatMap { photos[$0]?[Self.split(f!).1]?.orig } ?? Self.last(k),
                                          status: f != nil ? .ok : finder.status(k), others: cs.filter { $0 != id }, leaving: p.leaving != nil))
                     if let f { let (fs, fk) = Self.split(f); if let src = sources[fs], let q = photos[fs]?[fk] { count(src, q) } }
                     else if p.video == true { c.videos += 1 }

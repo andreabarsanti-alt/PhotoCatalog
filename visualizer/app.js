@@ -338,11 +338,19 @@ function catalogPage() {
         ${c.hidden ? `<button class="primary" ${OFF()} onclick="actions.hide(${id}, ${name}, false)">Show again</button>` : `<button class="primary" ${c.photos ? "" : "disabled"} onclick="actions.duplicatesIn(${id})">Find duplicates</button>
         <button ${OFF()} title="Leave it out of everything but this page. Nothing is forgotten" onclick="actions.hide(${id}, ${name}, true)">Hide…</button>`}
         ${local ? (c.photos || c.folders ? `<button ${OFF()} title="List its folders again" onclick="actions.refresh(${id})">Refresh</button>` : "") : c.here ? `<button ${OFF()} onclick="actions.refresh(${id})">${c.read ? "Read again" : "Read"}</button>` : ""}
+        ${c.kind === "library" && c.here ? `<button ${OFF()} title="A Lightroom catalog of the same photos, which stay in the library" onclick="actions.toLightroom(${id})">${c.linked ? "Add new photos to its Lightroom catalog…" : "Make a Lightroom catalog…"}</button>` : ""}
         <button onclick="actions.rename(${id}, ${name}, ${local})">Rename</button><button class="danger" ${OFF()} onclick="actions.remove(${id}, ${name}, ${local})">Remove</button></div></div>${away}
-      ${c.hidden ? `<div class="sub" style="margin-top:6px">Hidden: Explore, Duplicates (Images) and Clean leave it out, and its ratings and keywords are not used. The file, tags and decisions stay.</div>` : ""}`;
+      ${c.hidden ? `<div class="sub" style="margin-top:6px">Hidden: Explore, Duplicates (Images) and Clean leave it out, and its ratings and keywords are not used. The file, tags and decisions stay.</div>` : ""}${linkNote(c)}`;
   return `${head}${local ? foldersBox() : ""}<div id="prep">${PREP?.id === c.id && PREP.photos ? prepCard(PREP, c.id) : ""}</div><div id="lrfiles">${LRF?.id === c.id ? lrFiles() : ""}</div>
     <nav class="steps">${tab("", "Photos")}${bad ? tab("fix", `To fix <b>${num(bad)}</b>`) : ""}${c.multi ? tab("multi", `Also in another catalog <b>${num(c.multi)}</b>`) : ""}${OPEN.only && OPEN.only < c.photos ? tab("only", `Only in this catalog <b>${num(OPEN.only)}</b>`) : ""}${c.leaving ? tab("leaving", `To take out <b>${num(c.leaving)}</b>`) : ""}</nav>
     ${CT.filter === "fix" ? fixPage() : photosPane()}`;
+}
+
+// A Photos library and the Lightroom catalog made from it.
+function linkNote(c) {
+  const o = c.linked && [...CATS, ...HIDDEN].find(x => x.id === c.linked), a = o && `<a href="#/catalog/${encodeURIComponent(o.id)}">${esc(o.name)}</a>`;
+  return o ? `<div class="sub" style="margin-top:6px">${c.kind === "library" ? `Linked to the Lightroom catalog ${a}, which lists the originals in this library.` : `Made from the Photos library ${a}: the originals are inside it. In Lightroom, don't move, rename or delete them on disk, and don't remove the library.`}</div>`
+    : c.kind === "photos" ? `<div class="sub" style="margin-top:6px">To make a Lightroom catalog of it, add its file too (Add Photos library…, usually in Pictures).</div>` : "";
 }
 
 function photosPane() {
@@ -1065,6 +1073,8 @@ function helpPage() {
     Each catalog and folder belongs to the Mac it was added on, or to an external drive. Photos on another Mac show where they are and can be decided on anywhere;
     only their own Mac lists them, prepares them, shows them and moves them. A Mac that replaces an old one can take its name, and with it its catalogs and folders.</p>
     <p><b>In Lightroom and discarded.</b> A folder photo that a Lightroom catalog lists is one photo: discarding it moves the file away and marks it in the catalog (a collection or keyword), so you remove it in Lightroom.</p>
+    <p><b>A Lightroom catalog of a Photos library.</b> On the library's page, <b>Make a Lightroom catalog…</b> makes one that lists the same originals, which stay in the library, with their keywords, captions, places and albums. The two are linked:
+    a photo counts once, and later you can add the new ones. In Lightroom, never move, rename or delete those photos on disk.</p>
     <p><b>Photos library.</b> Read through macOS (allow access in System Settings → Privacy & Security → Photos). Photos kept only in iCloud are compared by their preview when the Mac has one.</p>
     <p class="sub">PhotoCatalog ${esc(S?.version)} · <a href="javascript:void(0)" onclick="actions.checkUpdate(true)">check for updates</a></p></div>`;
 }
@@ -1078,6 +1088,19 @@ window.actions = {
   stop: () => post("job").then(load),
   add: kind => act(() => post("add", { kind }), r => r.cancelled ? "" : `Added ${r.name}.${r.hidden ? " It is zipped, so it is under Hidden: open it there to show it." : ""}`),
   refresh: id => act(() => post("catalog/refresh", { id })),
+  toLightroom: async id => {
+    const c = OPEN.row, l = [...CATS, ...HIDDEN].find(x => x.id === c.linked);
+    if (l) {
+      const b = await askBackup([l.name], `the photos of <b>${esc(c.name)}</b> it doesn't have yet are added, with their keywords and albums. Nothing in it is changed or removed.`);
+      return b === null ? undefined : act(() => post("catalog/to-lightroom", { id, backup: b }));
+    }
+    const d = await dialog({ title: "Make a Lightroom catalog", html: `<p>A new Lightroom catalog lists the photos of <b>${esc(c.name)}</b> <b>where they are</b>, inside the library. Nothing is copied, moved or removed, and Photos keeps working as before.</p>
+        <p><b>It gets</b> dates, places, camera details, keywords, captions and titles; albums become collections, favorites are flagged. Photos edited in Photos are in a collection <b>Edited in Photos</b>: Lightroom shows their originals, without those edits.</p>
+        <p><b>Left out</b>: photos whose original is only in iCloud (download them in Photos, then add them here later), the video part of Live Photos, and the second file of RAW + JPG pairs.</p>
+        <p class="sub warnt">In Lightroom, never move, rename or delete these photos on disk, or save metadata to the files: it would damage the Photos library. Removing them from the catalog is fine.</p>
+        <p class="sub">Next, choose where the catalog goes.</p>`, buttons: [{ label: "Cancel", value: false }, { label: "Choose the folder…", value: true, primary: true }] });
+    if (d.value) act(() => post("catalog/to-lightroom", { id }));
+  },
   newCatalog: async () => { const n = await actions.makeCatalog(); if (n) location.hash = "#/catalog/" + n; },
   makeCatalog: async () => {
     const d = await dialog({ title: "New local catalog", html: `<p class="sub">Then add folders to it. The files stay where they are.</p>`, input: { label: "Name" }, buttons: [{ label: "Cancel", value: null }, { label: "Create", value: "go", primary: true }] });
