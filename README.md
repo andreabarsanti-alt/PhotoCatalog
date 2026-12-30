@@ -72,10 +72,14 @@ Choose some of the photos found, or all, and:
 ### Duplicates (File)
 
 Photos and videos whose file is more than once on the same physical drive, straight from Backup Manager's lists (its own
-Duplicates tab has the other files too). A photo's .xmp goes with it. For each set of folders holding the same files, choose the one to move them away from. Before a file is moved
-its content is compared with a copy that stays; nothing is deleted: they go to a folder "PhotoCatalog Duplicates" where you
-choose. Photos that a Lightroom catalog uses can be moved too: the catalog is first changed to use the copy that stays (Lightroom closed, backed up first),
-so edits, keywords and collections are kept. When the catalog has the other copy too, the photo becomes a **virtual copy** of that one, with its own edits. They stay when the catalog is hidden, zipped or not reachable. Hidden files and those inside libraries stay. Backup Manager's lists are updated right after.
+Duplicates tab has the other files too), in two lists: **Same name and folder name**, and **Other names or folders** (`photo-1`, `photo copy`, `photo (2)`,
+the same photo in two folders, or another name with the same date and size). For each set choose the copies to keep, wherever they are: the page says what then happens to the others.
+
+- Every file is compared, byte by byte, with the one that stays before it is moved. Nothing is deleted: the others go to a folder "PhotoCatalog Duplicates" where you choose.
+- **Used by Lightroom**: the catalog is changed to use the copy that stays, also under another name (Lightroom closed, backed up first); edits, keywords and collections are kept.
+  You can so keep the copy Lightroom didn't use, and move out the one it did. When the catalog has both, the photo that stays is the real one and the other becomes a **virtual copy** of it, with its own edits.
+- What goes with a photo (its .xmp, the JPG of a RAW + JPG pair) goes with it, and is copied beside the copy that stays when that one has none. If it has a different one, the photo is left alone.
+- Files in a hidden, zipped or not reachable Lightroom catalog stay, and so do hidden files and those inside libraries. Backup Manager's lists are updated right after.
 
 ### Duplicates (Images)
 

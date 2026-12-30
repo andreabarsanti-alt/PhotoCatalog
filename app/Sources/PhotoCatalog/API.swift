@@ -23,6 +23,7 @@ final class API: @unchecked Sendable {
     // FileDuplicates.swift: what was read of Backup Manager's lists, by drive, while they don't change
     let fileDupLock = NSLock()
     var fileDupCache: [String: (stamp: String, groups: [FileDuplicates.Group])] = [:]
+    var fileOtherCache: [String: (stamp: String, groups: [FileDuplicates.Group])] = [:]
     var fileDupListed: (version: Int, files: [String: String])?
     var fileDupUse: (version: Int, use: FileDuplicates.LightroomUse)?
     private var photoCounted = (version: -1, n: (catalogs: 0, all: 0))
@@ -697,7 +698,7 @@ final class API: @unchecked Sendable {
             guard let dest = choose("Choose where to move the discarded \(only == true ? "videos" : "photos") of \(s.name) (by date: YYYY/MM/DD)", "Move Here", true, [], true) else { return #"{"cancelled":true}"# }
             guard !busy else { throw AppError("Wait until the running task ends.") }
             try leaveOutDestination(dest, from: s)
-            let mark = name.isEmpty ? nil : Actions.Mark(name: name, keyword: (body["mode"] as? String) == "keyword", backup: body["backup"] as? Bool ?? true)
+            let mark = name.isEmpty ? nil : Actions.Mark(name: name, keyword: (body["mode"] as? String) == "keyword", backup: body["backup"] as? Bool ?? true, replace: body["replace"] as? Bool ?? true)
             return try start("Moving discards of \(s.name)", commit: { "Clean \(s.name): \($0)" }) { [cat, bm] job in try Actions.moveFolderDiscards(cat, source: sid, to: dest, mark: mark, bm: bm, job: job, only: only) }
         case .photos, .library:
             let album = name.isEmpty ? "PhotoCatalog Discards" : name

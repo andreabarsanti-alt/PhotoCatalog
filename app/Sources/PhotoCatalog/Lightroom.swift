@@ -289,7 +289,7 @@ enum Lightroom {
         return moved
     }
 
-    /// Photos whose file is also elsewhere, under the same name: the catalog points to that copy. Only the file's folder changes, so edits, virtual
+    /// Photos whose file is also elsewhere, maybe under another name: the catalog points to that copy. Only the file's folder and name change, so edits, virtual
     /// copies, keywords and collections stay. Folders the catalog has not are added, with those above them up to the root folder, as Lightroom does.
     /// Where the catalog has the photo at `to` too, and `merge` allows it, the one at `from` becomes a virtual copy of that one, with all it has (its own
     /// virtual copies too), and its file's row goes: nothing done to either is lost.
@@ -314,14 +314,15 @@ enum Lightroom {
                 names[folder] = n
                 return n
             }
-            var chosen: [Int: (from: String, old: String, name: String, to: String, twin: (file: Int, image: Int)?)] = [:]       // file → where it goes (a folder)
+            var chosen: [Int: (from: String, old: String, name: String, to: String, new: String, twin: (file: Int, image: Int)?)] = [:]       // file → where it goes (a folder)
             for m in moves {
                 let name = norm((m.from as NSString).lastPathComponent)
-                guard name == norm((m.to as NSString).lastPathComponent), let f = folders[norm(dir(m.from))], let x = try files(f.id)[name] else { continue }
+                let new = (m.to as NSString).lastPathComponent
+                guard let f = folders[norm(dir(m.from))], let x = try files(f.id)[name] else { continue }
                 var twin: (file: Int, image: Int)?
                 if let there = folders[norm(dir(m.to))] {
-                    if there.id == f.id { continue }
-                    if let t = try files(there.id)[name] {
+                    if there.id == f.id, norm(new) == name { continue }
+                    if let t = try files(there.id)[norm(new)] {
                         guard m.merge else { continue }
                         var masters: [Int] = []
                         try db.query("SELECT id_local FROM Adobe_images WHERE rootFile = ? AND masterImage IS NULL", [t.id]) { if let i = $0.int(0) { masters.append(i) } }
@@ -329,7 +330,7 @@ enum Lightroom {
                         twin = (t.id, masters[0])
                     }
                 }
-                chosen[x.id] = (m.from, f.path + x.name, x.name, dir(m.to), twin)
+                chosen[x.id] = (m.from, f.path + x.name, x.name, dir(m.to), new, twin)
             }
             // a stack goes whole or not at all
             var stacks: [Int: Set<Int>] = [:]
@@ -384,11 +385,17 @@ enum Lightroom {
                                      [t.file, t.image, name, now, i.id])
                     }
                     try db.query("DELETE FROM AgLibraryFile WHERE id_local = ?", [id])
-                    out[c.from] = (c.old, f.path + c.name, true)
+                    out[c.from] = (c.old, f.path + c.new, true)
                     continue
                 }
                 try db.query("UPDATE AgLibraryFile SET folder = ? WHERE id_local = ?", [f.id, id])
-                out[c.from] = (c.old, f.path + c.name, false)
+                if norm(c.new) != norm(c.name) {
+                    // `originalFilename` stays: it is the name it was imported with
+                    let e = (c.new as NSString).pathExtension
+                    try db.query("UPDATE AgLibraryFile SET baseName = ?, extension = ?, idx_filename = ?, lc_idx_filename = ?, lc_idx_filenameExtension = ? WHERE id_local = ?",
+                                 [(c.new as NSString).deletingPathExtension, e, c.new, c.new.lowercased(), e.lowercased(), id])
+                }
+                out[c.from] = (c.old, f.path + (norm(c.new) == norm(c.name) ? c.name : c.new), false)
             }
             try joinNested(db, added)
             // one real photo behind every virtual copy, of a file the catalog has; else nothing is changed

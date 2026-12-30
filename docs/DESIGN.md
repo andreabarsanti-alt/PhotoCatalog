@@ -24,6 +24,7 @@
 | `FinalCutOutside.swift` | the originals of a Final Cut library that are also in folders, and moving those copies out |
 | `FinalCut.swift` | Final Cut libraries: what is in them, what Final Cut can make again moved to the Trash |
 | `FileDuplicates.swift` | the Duplicates (File) tab: photos and videos more than once on a drive, from Backup Manager's lists |
+| `Beside.swift` | the files that go with a photo (.xmp, JPG of a pair) when an identical copy takes its place |
 | `Duplicates.swift` | grouping, scores, keep/discard rules, flows and sequences; `Fields`: the details shown and tested by rules |
 | `Formula.swift` | formula rules: a JavaScript expression (JavaScriptCore) per photo; fields read through a proxy, so a photo lacking a field the formula uses stays undecided |
 | `Actions.swift` | moving discards (never a file another folder source keeps; marked first in the Lightroom catalogs that list them), Photos album, export |
@@ -255,7 +256,8 @@ Added hidden; once shown it is like any other, except that it is never written a
 
 Only when asked, with Lightroom closed (`pgrep` and the `.lock` file) and after the user chose to back up
 (`Lightroom.backup`: a copy in `PhotoCatalog Backups` next to the catalog) or said they have a backup:
-- Clean of a folder: the discards a catalog lists are put in a collection (or keyword) there first, then moved;
+- Clean of a folder: a discard a catalog lists, with a file of its groups that stays on the same drive and is byte for byte the same (`Actions.replacements`),
+  gives its place there to that file (`repoint`). The others are put in a collection (or keyword) there first; then all are moved;
   the entries get `marked`, so they are not listed as "in no folder". A catalog this Mac can't reach: those stay.
 - Moved… of a folder: `Lightroom.moveFolder` repoints the root folders at or inside the old place
   (`AgLibraryRootFolder.absolutePath`), or gives the folders inside a root a new root folder at the new place
@@ -263,7 +265,7 @@ Only when asked, with Lightroom closed (`pgrep` and the `.lock` file) and after 
   Folders that end up in the same place are joined (`joinNested`, `joinRoot`, `place`): a root folder inside another one
   that lists its parent becomes a folder of it, else Lightroom shows it twice. Where both list a photo of the same name
   they are left apart (or the move is refused, when they are the very same folder).
-- Duplicates (File): `Lightroom.repoint` changes `AgLibraryFile.folder` of single photos to the folder of a copy of the same name. Missing folders are
+- Duplicates (File): `Lightroom.repoint` changes `AgLibraryFile.folder` of single photos (and its name columns, not `originalFilename`) to those of an identical copy. Missing folders are
   added with all those above them up to the root folder (Lightroom always has them; `parentId` stays empty), or a root folder when none holds the place.
   A folder stack goes whole or not at all: Lightroom has none across two folders.
   Where the catalog has that copy too, the photo's `Adobe_images` rows go to that file with `masterImage` set (a virtual copy has the same rows in the other
@@ -311,14 +313,18 @@ name, parent folder's name, size, date; per physical drive, without obsolete vol
 `duplicates` is not used: it is cut at 1,000 files. Only photos and videos (`Media` extensions) and the .xmp of one in the same group
 are kept (`FileDuplicates.media`), without those whose copies are all hidden or in a library: the totals are lower than Backup Manager's.
 
-`file-duplicates/move` moves a group's files out of one folder to `PhotoCatalog Duplicates/<volume>/<path>` in a folder chosen (that
-name is left out of the count). Each must be as listed and byte for byte the same as a copy that stays, which is as listed too,
+`other: true` asks for the second list (`FileDuplicates.others`), made only then: files of the same type and size (from 20 KB) whose name is the same without
+what tells a copy (`base`: "copy", "copia", -1, (2)), or whose date is the same, in any folder; only a guess until compared. Files named and placed alike are one
+group (`labels`: how those of each folder are named), so a folder can be in it twice. `File.each` has the name and date in each place.
+
+`file-duplicates/move` takes `keep`: the copies in that folder stay, the others go to `PhotoCatalog Duplicates/<volume>/<path>` in a folder chosen (that
+name is left out of the count). Each must be as listed and byte for byte the same as the one that stays, which is as listed too,
 another file (no hard link) and not a waiting discard. Files hidden or in a library stay. `standings` says what can be done with each file:
 those listed by a Lightroom catalog (hidden and zipped too), and those of the same name beside them (.xmp, the JPG of a RAW + JPG pair, which
 Lightroom does not list), are moved only with `lightroom: true`, and only if every catalog that lists them can be changed (here, not hidden,
-not zipped). A copy the catalog does not list is preferred; when it lists them all (`merge`) the photo becomes a virtual copy. Order: all compared (what is beside a photo must be the same beside the copy that
-stays); `Lightroom.prepare`, then `Lightroom.repoint` (one transaction a catalog); then the files are moved, those beside them last; the catalogs
-are read again. Stopped anywhere, a catalog points to files that are there. Tags go to the copy that stays; the photo moved is forgotten. All moved files, and those found not as listed, are told
+not zipped). One that lists the copy that stays too (`merge`) gets a virtual copy. What is beside a photo (`Beside`) is copied beside the one that stays when
+missing there; when different, the photo stays. Order, a folder at a time: all compared; `Lightroom.prepare`, then `Lightroom.repoint` (one transaction a
+catalog); then the files are moved, those beside them last. At the end the catalogs are read again. Stopped anywhere, a catalog points to files that are there. Tags go to the copy that stays; the photo moved is forgotten. All moved files, and those found not as listed, are told
 to Backup Manager (`Job.touch`).
 
 ## Lightroom's previews

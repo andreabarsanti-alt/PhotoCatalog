@@ -103,9 +103,9 @@ async function load() {
     }
     if (route() === "explore") { XF = XF || await get("explore"); XQ.catalogs = XQ.catalogs.filter(isScope); XV = {}; await Promise.all([explore(false, true), xSuggest()]); }
     if (route() === "files") {
-      const id = filesDrive(); if (FD && (FD.id || "") !== id) FD = null;
-      const r = id ? await post("file-duplicates/drive", { drive: id, limit: FLIMIT }) : { rows: await post("file-duplicates", {}) };
-      if (route() === "files" && filesDrive() === id) FD = r;
+      const id = filesDrive(), other = FOTHER; if (FD && (FD.id || "") !== id) FD = null;
+      const r = id ? await post("file-duplicates/drive", { drive: id, other: FOTHER, limit: FLIMIT }) : { rows: await post("file-duplicates", {}) };
+      if (route() === "files" && filesDrive() === id && other === FOTHER) FD = r;
     }
     if (route() === "videos") { const was = J(chosen()), r = await post("videos", { ...VOPT, catalogs: chosen() }); if (was === J(chosen()) || !VID) VID = r; }
     if (route() === "find") { const sc = SCOPE, r = await post("readiness", { catalogs: sc }); if (sc === SCOPE || !READY) READY = r; }
@@ -586,40 +586,41 @@ function exploreResults() {
 
 // ---------- duplicates (file): Backup Manager's lists ----------
 
-let FD = null, FLIMIT = 50;      // the drives ({ rows }), or the drive open
+let FD = null, FLIMIT = 50, FOTHER = false;      // the drives ({ rows }), or the drive open
 const filesDrive = () => decodeURIComponent(location.hash.replace(/^#\/files\/?/, "").replace(/^#.*/, ""));
 function filesPage() {
-  const id = filesDrive(), intro = `Photos and videos whose file is more than once on the <b>same physical drive</b> (its volumes together; a Mac counts as one), from Backup Manager's lists: same name, in a folder of the same name, same size and date. The same file on two drives is a copy, not a duplicate.`;
+  const id = filesDrive(), intro = `Photos and videos whose file is more than once on the <b>same physical drive</b> (its volumes together; a Mac counts as one), from Backup Manager's lists: same name, in a folder of the same name, same size and date. The same file on two drives is a copy, not a duplicate. Open a drive to see also those under other names or in other folders.`;
   if (!FD) return ERR ? "" : `<p class="sub">Reading Backup Manager's lists…</p>`;
   if (!id) return !FD.rows ? "" : `<p class="sub">${intro}</p>
     <div class="tw"><table><tr><th>Drive</th><th>Scanned</th><th class="r">Files duplicated</th><th class="r">Extra copies</th><th class="r">Space they take</th></tr>${FD.rows.map(d =>
-      `<tr><td>${d.files ? `<a href="#/files/${encodeURIComponent(d.id)}"><b>${esc(d.label)}</b></a>` : esc(d.label)}${d.here ? ` <span class="pill ok">here</span>` : ""}</td><td class="sub">${d.scanned ? when(d.scanned) : ""}</td>
+      `<tr><td><a href="#/files/${encodeURIComponent(d.id)}"><b>${esc(d.label)}</b></a>${d.here ? ` <span class="pill ok">here</span>` : ""}</td><td class="sub">${d.scanned ? when(d.scanned) : ""}</td>
         ${d.files ? `<td class="r num">${num(d.files)}</td><td class="r num">${num(d.extra)}</td><td class="r num">${bytes(d.bytes)}</td>` : `<td class="r sub">none</td><td></td><td></td>`}</tr>`).join("")}</table></div>
     <p class="sub">After changes made in Finder or another app, scan the drive in Backup Manager. What PhotoCatalog moves is reported to it.</p>`;
   if (FD.id !== id) return `<p class="sub">Loading…</p>`;
   const names = m => Object.entries(m).map(([n, c]) => `${num(c)} in ${esc(n)}`).join(", ");
-  const uses = f => Object.values(f.lightroom).reduce((a, b) => a + b, 0), cats = f => Object.keys(f.lightroom).map(n => `<b>${esc(n)}</b>`).join(", ");
-  // what can be done with the copies in one folder, and why not
-  const row = (g, f, i) => { const lr = uses(f), all = n => n === g.files ? (n === 1 ? "It is" : `All ${num(n)} are`) : `${num(n)} ${n === 1 ? "is" : "are"}`;
-    return `<tr><td><span class="mono" style="overflow-wrap:anywhere">${esc(f.shown)}</span>
-      ${lr ? `<div class="sub">${all(lr)} used by Lightroom (${cats(f)}).${f.repoint ? ` ${f.repoint === lr ? (lr === 1 ? "It" : "They") : num(f.repoint)} can be moved out: Lightroom is changed to use the copy that stays, edits and keywords are kept.` : ""}${f.merge ? ` ${f.merge === f.repoint ? "The catalog has" : `Of ${f.merge} the catalog has`} the other copy too: ${f.merge === 1 ? "this one becomes a virtual copy" : "these become virtual copies"} of it, and nothing done to either is lost.` : ""}</div>` : ""}
-      ${Object.entries(f.stays).map(([why, n]) => `<div class="sub">${num(n)} can't be moved from here: ${esc(why)}.</div>`).join("")}
-      ${f.fixed ? `<div class="sub">${all(f.fixed)} hidden or inside a library: can't be moved from here.</div>` : ""}
-      ${f.movable ? `<div class="sub">${all(f.movable)} not used by Lightroom: can be moved out.</div>` : ""}
-      ${Object.keys(f.catalogs).length ? `<div class="sub warnt" title="Unless the copy that stays is in them too">Moved out, they leave these catalogs: ${names(f.catalogs)}</div>` : ""}</td>
+  // what happens when the copies in one folder stay
+  const row = (g, f, i) => { const k = f.keep, n = k.free + k.repoint, two = g.folders.length === 2, them = two && g.files === 1 ? "The other copy" : "The other copies";
+    return `<tr><td><span class="mono" style="overflow-wrap:anywhere">${esc(f.shown)}</span>${f.label ? ` <span class="pill">${esc(f.label)}</span>` : ""}
+      <div class="sub">${Object.keys(f.lightroom).length ? `Used by Lightroom: ${names(f.lightroom)}.` : "Not used by Lightroom."}</div>
+      ${f.away ? "" : `<div class="sub"><b>If ${g.files === 1 ? "this one stays" : "these stay"}:</b> ${n ? `${num(n)} of the other ${g.files * (g.folders.length - 1) === 1 ? "copy" : "copies"} moved out.` : "nothing can be moved out."}
+        ${k.repoint ? `Lightroom (${k.changes.map(esc).join(", ")}) then uses ${g.files === 1 ? "this one" : "these"} instead of ${num(k.repoint)} of them; edits and keywords are kept.` : ""}
+        ${k.merge ? `${num(k.merge)} ${k.merge === 1 ? "is" : "are"} in the catalog twice: ${k.merge === 1 ? "it becomes a virtual copy" : "they become virtual copies"} of the photo that stays, with ${k.merge === 1 ? "its" : "their"} own edits.` : ""}
+        ${k.away ? `${num(k.away)} can't be reached now.` : ""}${k.fixed ? ` ${num(k.fixed)} hidden or inside a library: stay.` : ""}</div>`}
+      ${f.away ? "" : Object.entries(k.stays).map(([why, c]) => `<div class="sub">${num(c)} can't be moved: ${esc(why)}.</div>`).join("")}
+      ${!f.away && Object.keys(k.catalogs).length + Object.keys(k.leaves).length ? `<div class="sub warnt" title="Unless the copy that stays is in them too">${them} leave${them.endsWith("y") ? "s" : ""} these catalogs: ${names(sumOf(k.catalogs, k.leaves))}</div>` : ""}</td>
     <td class="r" style="white-space:nowrap">${f.away ? `<span class="sub">${esc(f.away)}</span>` : `<button class="small" onclick="actions.fileReveal(${J(g.id)}, ${i})">Show in Finder</button>
-      ${f.movable ? `<button class="small primary" ${OFF()} title="To a folder you choose. The other copies stay; nothing is deleted" onclick="actions.fileMove(${J(g.id)}, ${i})">Move ${f.movable === 1 ? "this copy" : `these ${num(f.movable)} copies`} out…</button>` : ""}
-      ${f.repoint ? `<button class="small ${f.movable ? "" : "primary"}" ${OFF()} title="Lightroom's catalog is changed to use the copies that stay, then these are moved to a folder you choose. Nothing is deleted" onclick="actions.fileMove(${J(g.id)}, ${i}, true)">Move ${f.movable + f.repoint === 1 ? "this copy" : `${f.movable ? "all" : "these"} ${num(f.movable + f.repoint)} copies`} out, update Lightroom…</button>` : ""}`}</td></tr>`; };
-  // no folder has a copy to move
-  const stuck = g => g.folders.some(f => f.movable || f.repoint) ? "" : `<p class="sub"><b>Nothing to move here.</b> ${g.folders.some(uses) ? `Lightroom uses ${g.folders.every(uses) ? "the copies in every folder" : "these copies"}, so they are removed there. In <a href="#/find">Duplicates (Images)</a> find them by <b>File name</b> and <b>Size</b> (all of them, AND), discard those of one folder in Review (rule: Keep by a field, Path), then Clean puts them in a Lightroom collection and moves the files out.` : "These copies are hidden or inside a library."}</p>`;
+      <button class="small primary" ${n ? OFF() : "disabled"} title="The other copies are moved to a folder you choose. Nothing is deleted" onclick="actions.fileKeep(${J(g.id)}, ${i})">Keep ${g.files === 1 ? "this one" : "these"}…</button>`}</td></tr>`; };
+  const tab = (o, t) => `<a class="${FOTHER === o ? "on" : ""}" href="javascript:void(0)" onclick="actions.fileList(${o})">${t}</a>`;
   return `<p class="sub"><a href="#/files">← All drives</a></p><h2 style="margin:6px 0">${esc(FD.label)}</h2>
-    ${FD.files ? `<p><b>${plural(FD.files, "file")}</b> more than once on this drive; the extra copies take ${bytes(FD.bytes)}.${FD.scanned ? ` <span class="sub">Scanned ${when(FD.scanned)}.</span>` : ""}</p>
-    <p class="sub">Each box is a set of files that are in all the folders it shows. Choose one folder and move its copies out, to a place you choose: the copies in the other folders stay. Each file is first compared with one that stays; nothing is deleted. Backup Manager's lists are updated right after. If this drive has a backup, do the same there.</p>` : `<div class="empty">No photo or video is on this drive more than once.</div>`}
-    ${FD.groups.map(g => `<div class="card" style="margin-bottom:12px"><div class="hd"><b>${plural(g.files, "file")}, ${g.files === 1 ? "" : "each "}in ${g.folders.length} folders</b><span class="num">${bytes(g.bytes)} extra</span></div>
-      <table>${g.folders.map((f, i) => row(g, f, i)).join("")}</table>${stuck(g)}
-      <details><summary class="sub">The files</summary><table>${g.list.map(x => `<tr><td class="mono" style="overflow-wrap:anywhere">${esc(x.name)}</td><td class="r num">${bytes(x.size)}</td></tr>`).join("")}</table>${g.files > g.list.length ? `<p class="sub">… and ${num(g.files - g.list.length)} more</p>` : ""}</details></div>`).join("")}
-    ${FD.total > FD.groups.length ? `<div class="btns"><button onclick="FLIMIT+=200; load()">Show more (${num(FD.total - FD.groups.length)} left)</button></div>` : ""}`;
+    <nav class="steps">${tab(false, "Same name and folder name")}${tab(true, "Other names or folders")}</nav>
+    ${FD.other !== FOTHER ? `<p class="sub">Loading…</p>` : `${FD.files ? `<p><b>${plural(FD.files, "file")}</b> ${FOTHER ? "probably more than once on this drive, under another name (photo-1, photo copy…) or in a folder of another name" : "more than once on this drive"}; the extra copies take ${bytes(FD.bytes)}.${FD.scanned ? ` <span class="sub">Scanned ${when(FD.scanned)}.</span>` : ""}</p>
+    <p class="sub">Each box is a set of files that are in all the places it shows. Choose the place whose copies stay: the others are moved out, to a folder you choose, and nothing is deleted. Each file is first compared with the one that stays${FOTHER ? ": here they only have the same size and type and a similar name or the same date, so some may turn out to be different, and those stay" : ""}. Backup Manager's lists are updated right after. If this drive has a backup, do the same there.</p>` : `<div class="empty">${FOTHER ? "No likely copies under other names or in other folders." : "No photo or video is on this drive more than once under the same name."}</div>`}
+    ${FD.groups.map(g => `<div class="card" style="margin-bottom:12px"><div class="hd"><b>${plural(g.files, "file")}, ${g.files === 1 ? "" : "each "}in ${g.folders.length} ${FOTHER ? "copies" : "folders"}</b><span class="num">${bytes(g.bytes)} extra</span></div>
+      <table>${g.folders.map((f, i) => row(g, f, i)).join("")}</table>
+      <details><summary class="sub">The files</summary><table>${g.list.map(x => `<tr>${(x.names || [x.name]).map(n => `<td class="mono" style="overflow-wrap:anywhere">${esc(n)}</td>`).join("")}<td class="r num">${bytes(x.size)}</td></tr>`).join("")}</table>${g.files > g.list.length ? `<p class="sub">… and ${num(g.files - g.list.length)} more</p>` : ""}</details></div>`).join("")}
+    ${FD.total > FD.groups.length ? `<div class="btns"><button onclick="FLIMIT+=200; load()">Show more (${num(FD.total - FD.groups.length)} left)</button></div>` : ""}`}`;
 }
+const sumOf = (a, b) => { const r = { ...a }; for (const [n, x] of Object.entries(b)) r[n] = (r[n] || 0) + x; return r; };
 
 // ---------- videos ----------
 
@@ -1393,15 +1394,23 @@ window.actions = {
       buttons: [{ label: "Cancel", value: null }, { label: "Move to the Trash", value: "go", primary: true }] });
     if (d.value) act(() => post("finalcut/clean", { path: FC.path, files }));
   },
-  fileReveal: (group, from) => act(() => post("file-duplicates/reveal", { drive: FD.id, group, from })),
-  fileMove: async (group, from, lightroom) => {
-    const f = FD.groups.find(g => g.id === group).folders[from], all = { ...f.catalogs };
-    if (lightroom) for (const [n, x] of Object.entries(f.leaves)) all[n] = (all[n] || 0) + x;
-    const c = Object.entries(all);
+  fileReveal: (group, from) => act(() => post("file-duplicates/reveal", { drive: FD.id, other: FOTHER, group, from })),
+  fileList: other => { if (FOTHER === other) return; FOTHER = other; FLIMIT = 50; render(); load(); },
+  fileKeep: async (group, i) => {
+    const g = FD.groups.find(g => g.id === group), f = g.folders[i], k = f.keep;
+    // with those Lightroom uses, or only the others
+    let lightroom = false, backup = false;
+    if (k.repoint) {
+      const d = await dialog({ title: "Lightroom uses some of these copies", html: `<p>The copies in <span class="mono">${esc(f.shown)}</span>${f.label ? ` (${esc(f.label)})` : ""} stay. ${k.changes.map(n => `<b>${esc(n)}</b>`).join(", ")} will use them instead of <b>${plural(k.repoint, "file")}</b> moved out: edits, keywords and collections are kept.</p>
+          ${k.merge ? `<p><b>${num(k.merge)}</b> of these ${k.merge === 1 ? "is" : "are"} in the catalog twice: the photo that stays remains the real one, and ${k.merge === 1 ? "the other becomes a virtual copy" : "the others become virtual copies"} of it, with ${k.merge === 1 ? "its" : "their"} own edits.</p>` : ""}
+          <p>Quit Lightroom Classic first. PhotoCatalog can back the catalog up next to it, in a <span class="mono">PhotoCatalog Backups</span> folder.</p>`,
+        buttons: [{ label: "Cancel", value: null }, ...(k.free ? [{ label: `Only the ${num(k.free)} it doesn't use`, value: "free" }] : []), { label: "I have a backup: go on", value: "nobackup" }, { label: "Back up and go on", value: "backup", primary: true }] });
+      if (!d.value) return;
+      lightroom = d.value !== "free"; backup = d.value === "backup";
+    }
+    const c = Object.entries(lightroom ? sumOf(k.catalogs, k.leaves) : k.catalogs);
     if (c.length && !confirm(`${c.map(([n, x]) => `${num(x)} in ${n}`).join(", ")}: once moved away, these photos are no longer in those catalogs, unless the copy that stays is in them too.\n\nContinue?`)) return;
-    const backup = lightroom ? await askBackup(f.changes, `${plural(f.repoint, "photo")} will point to the copy that stays (edits, keywords and collections are kept)${f.merge ? `; ${num(f.merge)} of them, whose other copy is in the catalog too, as ${f.merge === 1 ? "a virtual copy" : "virtual copies"} of it` : ""}, then the copies in <span class="mono">${esc(f.shown)}</span> are moved out.`) : false;
-    if (backup == null) return;
-    act(() => post("file-duplicates/move", { drive: FD.id, group, from, lightroom: !!lightroom, backup }));
+    act(() => post("file-duplicates/move", { drive: FD.id, other: FOTHER, group, keep: i, lightroom, backup }));
   },
   reveal: id => act(() => post("reveal", { id })),
   clean: async (id, kind) => {
@@ -1410,12 +1419,13 @@ window.actions = {
     if (kind === "folder" && pend?.hidden && !confirm(`${num(pend.hidden)} of the ${num(pend.here)} files to move ${pend.hidden === 1 ? "is" : "are"} also in hidden or zipped catalogs.\n\nThose catalogs are not changed: once the files are moved, they will list them as missing. Continue?`)) return;
     if (kind === "folder" && lr.length) {
       const d = await dialog({ title: "Discards that Lightroom lists", html: `<p>${lr.map(([n, c]) => `${num(c)} in <b>${esc(n)}</b>`).join(", ")}.
-          They are moved away like the others, and marked in the catalog first so you can remove them in Lightroom (it then shows them as missing).</p>`,
+          They are moved away like the others. Where an <b>identical file</b> of the same group stays on that drive, Lightroom is changed to use it, with all its edits (a virtual copy, if the catalog has that one too).
+          The others are marked in the catalog first, so you can remove them in Lightroom (it then shows them as missing).</p>`,
         input: { label: "Put them in this collection (or keyword:NAME for a keyword)", value: "PhotoCatalog Discards" },
         buttons: [{ label: "Cancel", value: null }, { label: "Continue", value: "go", primary: true }] });
       if (!d.value || !d.input) return;
       if (d.input.startsWith("keyword:")) { body.mode = "keyword"; body.name = d.input.slice(8).trim(); } else body.name = d.input;
-      const b = await askBackup(lr.map(([n]) => n), `the discards are put in ${body.mode === "keyword" ? "the keyword" : "the collection"} “${esc(body.name)}”.`);
+      const b = await askBackup(lr.map(([n]) => n), `the discards with an identical file that stays use that one, the others are put in ${body.mode === "keyword" ? "the keyword" : "the collection"} “${esc(body.name)}”.`);
       if (b == null) return; body.backup = b;
     }
     if (kind === "photos" || kind === "library") {

@@ -111,10 +111,44 @@ enum Actions {
     }
 
     /// How folder discards that Lightroom catalogs list are marked there.
-    struct Mark { var name: String; var keyword: Bool; var backup: Bool }
+    struct Mark { var name: String; var keyword: Bool; var backup: Bool; var replace = true }     // replace: those with an identical file that stays are not marked, Lightroom uses that one
+
+    /// Discard → the photo of its groups that is the very same file content and stays: its place in Lightroom can go to that one. With what goes with the
+    /// photo (`Beside`), copied there when missing; one that has something different beside it is left out.
+    private static func replacements(_ cat: Catalog, _ list: [(String, Source, Photo)], _ job: Job) -> [String: String] {
+        cat.lock.lock()
+        let want = Set(list.map(\.0)), twins = cat.twins
+        var mates: [String: [String]] = [:]
+        for g in cat.groups { for id in g.photos where want.contains(id) { mates[id, default: []] += g.photos.filter { $0 != id } } }
+        func ok(_ id: String) -> Bool { ([id] + (twins[id] ?? [])).allSatisfy { cat.decisions[$0]?.action != "discard" } }
+        var pairs: [(id: String, file: String, others: [(String, String)])] = []
+        for (id, s, p) in list {
+            guard let f = Place.file(s, p) else { continue }
+            let mine = Place.volume(f), type = (f as NSString).pathExtension.lowercased()
+            // on the same drive (another one may be a backup), the kept ones first
+            let o = (mates[id] ?? []).filter(ok).compactMap { m -> (String, String)? in
+                guard let (os, op) = cat.photo(m), os.kind == .folder, op.size == p.size, let of = Place.file(os, op), Place.volume(of) == mine, (of as NSString).pathExtension.lowercased() == type,
+                      !FileDuplicates.fixed(op.key) else { return nil }
+                return (m, of)
+            }.sorted { (cat.decisions[$0.0]?.action == "keep" ? 0 : 1, $0.1) < (cat.decisions[$1.0]?.action == "keep" ? 0 : 1, $1.1) }
+            if !o.isEmpty { pairs.append((id, f, o)) }
+        }
+        let own = Set(Set(pairs.flatMap { p in cat.lightroom.folder[p.id] ?? [] }.map { Catalog.split($0).0 }).flatMap { l in (cat.photos[l] ?? [:]).keys.map { $0.precomposedStringWithCanonicalMapping.lowercased() } })
+        cat.lock.unlock()
+        var out: [String: String] = [:], beside = Beside()
+        for (i, p) in pairs.enumerated() {
+            if job.isCancelled { break }
+            job.step(i, pairs.count, "Comparing with the copy that stays: \(Catalog.last(p.file))")
+            guard let o = p.others.first(where: { Videos.identical(p.file, $0.1, job) == true }) else { continue }
+            let b = beside.plan(p.file, o.1, own: { own.contains($0.precomposedStringWithCanonicalMapping.lowercased()) }, job)
+            if let c = b.clash { job.say("\(p.file): \(c), which goes with it, is not the same beside the copy that stays, so it is marked in Lightroom instead"); continue }
+            if !job.isCancelled, Beside.bring(b.copy, job) { out[p.id] = o.0 }
+        }
+        return out
+    }
 
     /// Folder discards: moved into `dest` (YYYY/MM/DD), then forgotten by the catalog (they are no longer in the folder).
-    /// Those that Lightroom catalogs list are first marked in them (`mark`), so Lightroom shows what to remove; a
+    /// Those that Lightroom catalogs list: where an identical file stays (`replacements`) the catalog uses that one; the others are marked (`mark`), so Lightroom shows what to remove; a
     /// discard listed by a catalog this Mac cannot change now stays in place.
     static func moveFolderDiscards(_ cat: Catalog, source sid: String, to dest: URL, mark: Mark?, bm: BackupManager?, job: Job, only: Bool? = nil) throws -> String {
         let twins = cat.twins
@@ -129,7 +163,7 @@ enum Actions {
         // Lightroom first: if a catalog can't be changed, nothing is moved
         var byCatalog: [String: [(String, String)]] = [:]      // catalog id → (discard id, entry key)
         for (id, _, _) in list { for e in cat.lightroom.folder[id] ?? [] { let (l, k) = Catalog.split(e); if cat.sources[l]?.isZip == false { byCatalog[l, default: []].append((id, k)) } } }
-        var blocked = Set<String>(), markedText: [String] = []
+        var blocked = Set<String>(), markedText: [String] = [], replaced = 0, changedCatalogs: [Source] = []
         if !byCatalog.isEmpty {
             guard let mark else { throw AppError("Some of these discards are in Lightroom catalogs: choose how to mark them there.") }
             for (l, xs) in byCatalog {
@@ -141,9 +175,28 @@ enum Actions {
                 }
                 try Lightroom.checkClosed(ls.path)
             }
-            for (l, xs) in byCatalog where cat.sources[l].map(Place.sourceHere) == true {
+            let listed = Set(byCatalog.values.flatMap { $0.map(\.0) })
+            let replace = mark.replace ? replacements(cat, list.filter { listed.contains($0.0) && !blocked.contains($0.0) }, job) : [:]
+            if job.isCancelled { throw AppError("Stopped while comparing: nothing was moved.") }
+            for (l, all) in byCatalog where cat.sources[l].map(Place.sourceHere) == true {
                 let ls = cat.sources[l]!
+                var xs = all
                 _ = try Lightroom.prepare(ls.path, backup: mark.backup, job: job)
+                // those with an identical file that stays: the catalog uses that one, nothing to remove there
+                let moves = xs.compactMap { x -> (from: String, to: String, merge: Bool)? in
+                    guard let k = replace[x.0], let (ks, kp) = cat.photo(k), let f = Place.file(ks, kp), FileManager.default.fileExists(atPath: f) else { return nil }
+                    return (x.1, f, (cat.lightroom.folder[k] ?? []).contains { e in let (el, ek) = Catalog.split(e); return el == l && cat.photos[el]?[ek].map { $0.marked == nil && $0.leaving == nil } == true })
+                }
+                if !moves.isEmpty {
+                    let done = try Lightroom.repoint(ls.path, moves), copies = done.values.filter(\.copy).count
+                    if !done.isEmpty {
+                        try cat.moveLightroomFiles(l, Dictionary(done.values.map { ($0.old, $0.new) }, uniquingKeysWith: { a, _ in a }))
+                        replaced += done.count; changedCatalogs.append(ls)
+                        job.say("\(ls.name): \(done.count) photos now use the identical file that stays" + (copies > 0 ? ", \(copies) as virtual copies of the photo already there" : ""))
+                    }
+                    xs = xs.filter { done[$0.1] == nil }
+                    if xs.isEmpty { continue }
+                }
                 let n = try Lightroom.mark(ls.path, paths: xs.map(\.1), name: mark.name, keyword: mark.keyword)
                 let how = (mark.keyword ? "keyword " : "collection ") + mark.name
                 try cat.markLightroom(xs.map { Catalog.id(l, $0.1) }, how)
@@ -174,7 +227,12 @@ enum Actions {
         }
         job.flushTouched()
         try cat.forget(moved)
+        for l in changedCatalogs {
+            do { job.say("\(l.name): " + (try Lightroom.read(l, cat: cat, task: job))); try cat.updateSource(l.id) { $0.imported = isoNow() } }
+            catch { job.say("\(l.name) could not be read again: \(error.localizedDescription)") }
+        }
         return "Moved \(gone) file\(gone == 1 ? "" : "s") to \(dest.path)" + videos + (failed > 0 ? "; \(failed) could not be moved" : "")
+            + (replaced > 0 ? "; Lightroom now uses the identical file that stays for \(replaced)" : "")
             + (markedText.isEmpty ? "" : "; marked in Lightroom (\(markedText.joined(separator: ", ")) with the \(mark!.keyword ? "keyword" : "collection") “\(mark!.name)”): remove them there")
             + (missed > 0 ? "; \(missed) of them are now missing from hidden or zipped catalogs" : "")
             + (blocked.isEmpty ? "" : "; \(blocked.count) left in place: a Lightroom catalog that lists them is not on this Mac")
