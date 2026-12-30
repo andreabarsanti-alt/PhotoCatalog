@@ -280,6 +280,78 @@ enum Lightroom {
         return moved
     }
 
+    /// Photos whose file is also elsewhere, under the same name: the catalog points to that copy. Only the file's folder changes, so edits, virtual
+    /// copies, keywords and collections stay. Folders the catalog has not are added, with those above them up to the root folder, as Lightroom does.
+    /// Left as they are: photos the catalog has not at `from`, or has at `to` too, and those stacked with photos that would not go with them (a
+    /// stack is of one folder). All in one transaction. Returns those changed: the `from` asked → the old and new path as the catalog writes them.
+    static func repoint(_ catalogPath: String, _ moves: [(from: String, to: String)]) throws -> [String: (old: String, new: String)] {
+        func norm(_ p: String) -> String { p.precomposedStringWithCanonicalMapping.lowercased() }
+        func dir(_ p: String) -> String { (p as NSString).deletingLastPathComponent + "/" }
+        let db = try SQLite(catalogPath, readOnly: false)
+        var out: [String: (old: String, new: String)] = [:]
+        try db.query("BEGIN IMMEDIATE")
+        do {
+            var roots: [(id: Int, path: String)] = [], folders: [String: (id: Int, path: String)] = [:]
+            try db.query("SELECT id_local, absolutePath FROM AgLibraryRootFolder") { r in if let i = r.int(0), let p = r.text(1) { roots.append((i, p)) } }
+            try db.query("SELECT f.id_local, rf.absolutePath || f.pathFromRoot FROM AgLibraryFolder f JOIN AgLibraryRootFolder rf ON f.rootFolder = rf.id_local") { r in
+                if let i = r.int(0), let p = r.text(1) { folders[norm(p)] = (i, p) } }
+            var names: [Int: [String: (id: Int, name: String)]] = [:]          // folder → its files
+            func files(_ folder: Int) throws -> [String: (id: Int, name: String)] {
+                if let n = names[folder] { return n }
+                var n: [String: (id: Int, name: String)] = [:]
+                try db.query("SELECT id_local, baseName || '.' || extension FROM AgLibraryFile WHERE folder = ?", [folder]) { r in if let i = r.int(0), let t = r.text(1) { n[norm(t)] = (i, t) } }
+                names[folder] = n
+                return n
+            }
+            var chosen: [Int: (from: String, old: String, name: String, to: String)] = [:]       // file → where it goes (a folder)
+            for m in moves {
+                let name = norm((m.from as NSString).lastPathComponent)
+                guard name == norm((m.to as NSString).lastPathComponent), let f = folders[norm(dir(m.from))], let x = try files(f.id)[name] else { continue }
+                if let there = folders[norm(dir(m.to))] { if there.id == f.id { continue }; if try files(there.id)[name] != nil { continue } }
+                chosen[x.id] = (m.from, f.path + x.name, x.name, dir(m.to))
+            }
+            // a stack goes whole or not at all
+            var stacks: [Int: Set<Int>] = [:]
+            try db.query("SELECT s.stack, i.rootFile FROM AgLibraryFolderStackImage s JOIN Adobe_images i ON i.id_local = s.image") { r in
+                if let s = r.int(0), let f = r.int(1) { stacks[s, default: []].insert(f) } }
+            var again = true
+            while again {
+                again = false
+                for s in stacks.values where s.contains(where: { chosen[$0] != nil }) && Set(s.map { chosen[$0].map { norm($0.to) } ?? "" }).count > 1 {
+                    for f in s { chosen[f] = nil }
+                    again = true
+                }
+            }
+            var added = Set<Int>()
+            func folder(_ path: String) throws -> (id: Int, path: String) {
+                if let f = folders[norm(path)] { return f }
+                func add(_ root: Int, _ rel: String, _ full: String) throws -> (id: Int, path: String) {
+                    let i = try insert(db, "AgLibraryFolder", [("id_global", UUID().uuidString), ("parentId", nil), ("pathFromRoot", rel), ("rootFolder", root), ("visibility", nil)])
+                    folders[norm(full)] = (i, full)
+                    return (i, full)
+                }
+                guard let r = roots.filter({ norm(path).hasPrefix(norm($0.path)) }).max(by: { $0.path.count < $1.path.count }) else {
+                    let i = try insert(db, "AgLibraryRootFolder", [("id_global", UUID().uuidString), ("absolutePath", path), ("name", (trim(path) as NSString).lastPathComponent), ("relativePathFromCatalog", nil)])
+                    roots.append((i, path)); added.insert(i)
+                    return try add(i, "", path)
+                }
+                if norm(path) == norm(r.path) { return try add(r.id, "", r.path) }
+                // the folder above first; written as the catalog has that one
+                let above = try folder(dir(trim(path))), full = above.path + (trim(path) as NSString).lastPathComponent + "/"
+                let rel = String(full.precomposedStringWithCanonicalMapping.dropFirst(r.path.precomposedStringWithCanonicalMapping.count))
+                return try add(r.id, rel, full)
+            }
+            for (id, c) in chosen {
+                let f = try folder(c.to)
+                try db.query("UPDATE AgLibraryFile SET folder = ? WHERE id_local = ?", [f.id, id])
+                out[c.from] = (c.old, f.path + c.name)
+            }
+            try joinNested(db, added)
+            try db.query("COMMIT")
+        } catch { try? db.query("ROLLBACK"); throw error }
+        return out
+    }
+
     /// Root folders inside another one that lists the folder they are in, or others in it (one of the two is in `changed`) become folders
     /// of that one: Lightroom would show the same folder twice.
     private static func joinNested(_ db: SQLite, _ changed: Set<Int>) throws {

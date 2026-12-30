@@ -15,6 +15,7 @@ final class Explore: @unchecked Sendable {
         var fileDate: Bool
         var names: [UInt8]          // to search in: file name and original name, folded
         var folder: Int             // in `folders`
+        var library: String? = nil  // the Final Cut library it is in
     }
     private(set) var rows: [Row] = []
     private(set) var folders: [[UInt8]] = [[]]
@@ -216,6 +217,19 @@ final class Explore: @unchecked Sendable {
             guard let c = cat.content(cid) else { continue }
             add(c.items, cid, byMonth: cat.sources[cid].map { $0.kind == .library || $0.kind == .photos } ?? false)
         }
+        // the videos kept in Final Cut libraries: in no catalog, but one may be the only copy
+        var seen = Set<String>()
+        for (sid, lib, v) in cat.finalCutVideos() {
+            guard let s = cat.sources[sid], seen.insert(Videos.libraryKey(s.machine, s.path + "/" + v.path)).inserted, at[Catalog.id(sid, v.path)] == nil else { continue }
+            let id = Catalog.id(sid, v.path), p = Catalog.finalCutPhoto(v)
+            let source = sourceAt[sid] ?? { sources.append(s); sourceAt[sid] = sources.count - 1; return sources.count - 1 }()
+            // the library and the event are what people know it by
+            let dir = s.path + "/" + Marks.parent(v.path)
+            let folder = folderAt[dir] ?? { folders.append(Self.fold(dir)); folderAt[dir] = folders.count - 1; return folders.count - 1 }()
+            at[id] = rows.count
+            rows.append(Row(n: rows.count, item: .init(id: id, entry: nil, dir: dir, name: Catalog.last(v.path), status: .ok, others: [], leaving: false), source: source, photo: p,
+                            catalogs: [Catalog.finalcut], date: p.modified, fileDate: true, names: Self.fold(Catalog.last(v.path)), folder: folder, library: s.path + "/" + lib))
+        }
         guard loose else { return }
         for (sid, m) in cat.photos {
             guard let s = cat.sources[sid], s.kind == .folder else { continue }
@@ -227,6 +241,47 @@ final class Explore: @unchecked Sendable {
 }
 
 extension Catalog {
+    /// What stands for the Final Cut libraries where catalogs are chosen in Explore.
+    static let finalcut = "finalcut"
+
+    /// The original videos in the Final Cut libraries of the lists (source, library, file), as `foundView` shows them: not proxies, renders or
+    /// other files made by Final Cut. They are in no catalog and not in `photos`: nothing but Explore works on them.
+    func finalCutVideos() -> [(String, String, BackupManager.File)] {
+        lock.lock(); defer { lock.unlock() }
+        var out: [(String, String, BackupManager.File)] = []
+        for (sid, f) in shared.sorted(by: { $0.key < $1.key }) {
+            guard let s = sources[sid], inUse(s) else { continue }
+            let ex = Exclusions(s)
+            for l in f.found where l.kind == .finalcut && !ex.hasFiles(in: (l.path as NSString).deletingLastPathComponent) {
+                for v in l.videos where Self.isFinalCutOriginal(v.path, in: l.path) { out.append((sid, l.path, v)) }
+            }
+        }
+        return out
+    }
+    /// <library>/<event>/Original Media/…
+    private static func isFinalCutOriginal(_ path: String, in lib: String) -> Bool {
+        let parts = path.dropFirst(lib.count + 1).split(separator: "/")
+        return parts.count > 2 && parts[1] == "Original Media"
+    }
+
+    /// Such a video as a photo of its source, with what the list says of it.
+    static func finalCutPhoto(_ v: BackupManager.File) -> Photo {
+        var p = Photo(key: v.path)
+        p.name = last(v.path); p.type = Media.type(ofExtension: (v.path as NSString).pathExtension); p.video = true
+        p.size = v.size; p.mtime = v.mtime; p.modified = Media.local(Date(timeIntervalSince1970: Double(v.mtime)))
+        return p
+    }
+
+    /// `photo`, and also a video in a Final Cut library: to show it, find it in Finder or copy it.
+    func photoOrVideo(_ pid: String) -> (Source, Photo)? {
+        if let x = photo(pid) { return x }
+        lock.lock(); defer { lock.unlock() }
+        let (sid, k) = Self.split(pid)
+        guard k.contains(".fcpbundle/"), let s = sources[sid], let l = shared[sid]?.found.first(where: { $0.kind == .finalcut && k.hasPrefix($0.path + "/") }),
+              Self.isFinalCutOriginal(k, in: l.path), let v = l.videos.first(where: { $0.path == k }) else { return nil }
+        return (s, Self.finalCutPhoto(v))
+    }
+
     /// The index of every photo in a catalog; `loose`: and of those in none (from then on they stay in it). Kept as long as
     /// the catalogs' contents are.
     func explore(loose: Bool = false) -> Explore {
@@ -245,7 +300,7 @@ extension API {
     /// explore/values: what to suggest for a `field`; the others do something with the photos chosen (ExploreActions.swift).
     func exploreRequest(_ method: String, _ what: String, _ body: [String: Any]) throws -> String {
         if method == "GET" {
-            return try json(["filters": Explore.filters.map { ["id": $0.id, "label": $0.label, "hint": $0.hint, "kind": $0.kind, "suggest": $0.suggest as Any] },
+            return try json(["finalcut": cat.finalCutVideos().count, "filters": Explore.filters.map { ["id": $0.id, "label": $0.label, "hint": $0.hint, "kind": $0.kind, "suggest": $0.suggest as Any] },
                              "sorts": Explore.sorts.map { ["id": $0.id, "label": $0.label] },
                              "details": Explore.details.map { ["id": $0.0, "label": $0.1, "kind": Fields.kind($0.0), "suggest": Explore.suggested.contains($0.0)] },
                              "ops": Dictionary(uniqueKeysWithValues: ["number", "date", "flag", "text"].map { k in (k, Explore.ops(k).map { ["id": $0.0, "label": $0.1] }) })])
@@ -254,13 +309,13 @@ extension API {
         if !what.isEmpty { return try exploreAction(what, body) }
         let offset = max(0, body["offset"] as? Int ?? 0), limit = min(max(1, body["limit"] as? Int ?? 120), 1000)
         let x = cat.explore(loose: Catalog.all(body["catalogs"] as? [String])), tags = exploreTags(x), found = try exploreFind(x, body, tags)
-        struct Ref: Encodable { var id: String; var name: String }
+        struct Ref: Encodable { var id: String; var name: String; var library: String? }
         struct Hit: Encodable { var photo: ItemView; var place: String; var catalogs: [Ref]; var date: String?; var fileDate: Bool; var tags: [String]; var keywords: [String] }
         struct Page: Encodable { var total: Int; var photos: [Hit] }
         cat.lock.lock(); defer { cat.lock.unlock() }
         return try JSON.string(Page(total: found.count, photos: found.dropFirst(offset).prefix(limit).map { i in
             let r = x.rows[i]
-            return Hit(photo: itemView(r.item, others: []), place: Place.label(x.sources[r.source], r.photo), catalogs: r.catalogs.map { Ref(id: $0, name: cat.catalogName($0)) }, date: r.date, fileDate: r.fileDate,
+            return Hit(photo: itemView(r.item, others: []), place: Place.label(x.sources[r.source], r.photo), catalogs: r.catalogs.map { Ref(id: $0, name: r.library.map(Lightroom.name) ?? cat.catalogName($0), library: r.library) }, date: r.date, fileDate: r.fileDate,
                        tags: tags[i] ?? [], keywords: r.photo.keywords ?? [])
         }))
     }

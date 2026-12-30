@@ -114,6 +114,9 @@ the photos in no catalog are in it too (`loose`, rows without catalogs), left ou
   `POST explore/values` gives what to suggest for a field (`suggested`; `tags`: tags and keywords).
 - **Tags** (`Tags.swift`) belong to the photo, not the record: `tags(of:)` joins those of every id that is the same file. They follow
   a folder that moves (`carry`) and go with a photo that is forgotten. The index reads them live (`tagStamp`) and is not made again.
+- **Final Cut**: the original videos of the Final Cut libraries in the lists (`Catalog.finalCutVideos`: `<event>/Original Media`, not proxies or renders) are rows too,
+  since one may be the only copy. They are not in `photos`, so nothing else works on them: `photoOrVideo` makes the `Photo` from the list (name, size,
+  file date; camera and capture date are not read). Their catalog is `finalcut`, all libraries together; `library` says which one.
 - `POST explore/<action>` takes the photos chosen: `ids`, or `all` with the search and `except`. `selection` (what can be done with them),
   `tag`, `untag`, `lightroom` (keyword or collection, in every catalog here that lists them), `album`, `catalog`, `copy`. None moves or deletes.
 
@@ -260,6 +263,10 @@ Only when asked, with Lightroom closed (`pgrep` and the `.lock` file) and after 
   Folders that end up in the same place are joined (`joinNested`, `joinRoot`, `place`): a root folder inside another one
   that lists its parent becomes a folder of it, else Lightroom shows it twice. Where both list a photo of the same name
   they are left apart (or the move is refused, when they are the very same folder).
+- Duplicates (File): `Lightroom.repoint` changes `AgLibraryFile.folder` of single photos to the folder of a copy of the same name. Missing folders are
+  added with all those above them up to the root folder (Lightroom always has them; `parentId` stays empty), or a root folder when none holds the place.
+  A folder stack goes whole or not at all: Lightroom has none across two folders.
+
 A keyword goes under the catalog's root keyword (the one without a name, parent of all the top ones), or is the only one of that name anywhere.
 Rows are written with only the columns the catalog's version has (`Lightroom.insert`; version 13 has no
 `id_global` in collections), dates as Lightroom writes them (seconds since 2001).
@@ -303,9 +310,12 @@ are kept (`FileDuplicates.media`), without those whose copies are all hidden or 
 
 `file-duplicates/move` moves a group's files out of one folder to `PhotoCatalog Duplicates/<volume>/<path>` in a folder chosen (that
 name is left out of the count). Each must be as listed and byte for byte the same as a copy that stays, which is as listed too,
-another file (no hard link) and not a waiting discard. Files listed by a Lightroom catalog (hidden and zipped too), those of the
-same name beside them (`lists`: .xmp, the JPG of a RAW + JPG pair, which Lightroom does not list), hidden or in a
-library stay. Tags go to the copy that stays; the photo moved is forgotten. All moved files, and those found not as listed, are told
+another file (no hard link) and not a waiting discard. Files hidden or in a library stay. `standings` says what can be done with each file:
+those listed by a Lightroom catalog (hidden and zipped too), and those of the same name beside them (.xmp, the JPG of a RAW + JPG pair, which
+Lightroom does not list), are moved only with `lightroom: true`, and only if every catalog that lists them can be changed (here, not hidden,
+not zipped) and does not list the copy that stays too. Order: all compared (what is beside a photo must be the same beside the copy that
+stays); `Lightroom.prepare`, then `Lightroom.repoint` (one transaction a catalog); then the files are moved, those beside them last; the catalogs
+are read again. Stopped anywhere, a catalog points to files that are there. Tags go to the copy that stays; the photo moved is forgotten. All moved files, and those found not as listed, are told
 to Backup Manager (`Job.touch`).
 
 ## Lightroom's previews

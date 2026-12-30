@@ -669,6 +669,16 @@ final class Catalog: @unchecked Sendable {
         try savePhotos(id)
     }
 
+    /// Photos of a Lightroom catalog now point to a copy elsewhere (old path as Lightroom has it → new): their entries follow until it is read again.
+    func moveLightroomFiles(_ id: String, _ moved: [String: String]) throws {
+        lock.lock(); defer { lock.unlock() }
+        guard var m = photos[id] else { return }
+        for (old, new) in moved { if var p = m.removeValue(forKey: old) { p.key = new; m[new] = p } }
+        photos[id] = m
+        invalidate()
+        try savePhotos(id)
+    }
+
     /// A Lightroom catalog's folder at `old` now points to `new`: its entries there follow (with their marks) until
     /// the catalog is read again.
     func moveLightroomEntries(_ id: String, from old: String, to new: String) throws {

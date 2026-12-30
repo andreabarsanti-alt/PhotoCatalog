@@ -52,7 +52,7 @@ extension API {
             func parts(_ m: [String: [String]]) -> [Part] { m.compactMap { id, k in cat.sources[id].map { Part(id: id, name: $0.name, photos: k.count, here: Place.sourceHere($0)) } }.sorted { $0.name < $1.name } }
             let tags = cat.explore().tags(cat)
             let n = rows.reduce(into: [String: Int]()) { for t in tags[$1.n] ?? [] { $0[t, default: 0] += 1 } }
-            return try JSON.string(View(total: rows.count, files: rows.filter { kind($0) == .folder }.count, lightroom: parts(entries(rows)), libraries: parts(inLibraries(rows)),
+            return try JSON.string(View(total: rows.count, files: rows.filter { kind($0) == .folder && $0.library == nil }.count, lightroom: parts(entries(rows)), libraries: parts(inLibraries(rows)),
                                         tags: n.sorted { ($1.value, $0.key) < ($0.value, $1.key) }.prefix(50).map { Tag(name: $0.key, photos: $0.value) }))
         case "tag", "untag":
             let list = Explore.list(name), text = list.joined(separator: ", ")
@@ -66,7 +66,7 @@ extension API {
         case "catalog":
             try free()
             guard let id = body["catalog"] as? String, let l = cat.catalogs[id], l.deleted != true else { throw AppError("Unknown local catalog.") }
-            let files = rows.filter { kind($0) == .folder && !$0.catalogs.contains(id) }.map { Catalog.split($0.item.id) }
+            let files = rows.filter { kind($0) == .folder && $0.library == nil && !$0.catalogs.contains(id) }.map { Catalog.split($0.item.id) }
             let already = rows.filter { $0.catalogs.contains(id) }.count, not = rows.count - files.count - already
             if !files.isEmpty {
                 try cat.updateCatalog(id) { c in
@@ -76,7 +76,7 @@ extension API {
             unlock()
             if !files.isEmpty { git.commit("\(l.name): \(photos(files.count)) taken in") }
             return try json(["message": "Added \(photos(files.count)) to \(l.name)" + (already > 0 ? "; \(already) in it already" : "")
-                             + (not > 0 ? "; \(not) can't be: they are in a Photos library, or in no folder listed" : "")])
+                             + (not > 0 ? "; \(not) can't be: they are in a Photos or Final Cut library, or in no folder listed" : "")])
         case "lightroom":
             try free()
             guard !name.isEmpty else { throw AppError("Type a name.") }
@@ -111,7 +111,7 @@ extension API {
             }
         case "copy":
             try free()
-            let list = rows.compactMap { r in cat.photo(r.item.id).map { (r.item.id, $0.0, $0.1) } }
+            let list = rows.compactMap { r in (r.library != nil ? cat.sources[Catalog.split(r.item.id).0].map { ($0, r.photo) } : cat.photo(r.item.id)).map { (r.item.id, $0.0, $0.1) } }
             unlock()
             guard let dest = choose("Choose the folder to copy \(photos(list.count)) into (by date: YYYY/MM/DD)", "Copy Here", true, [], true) else { return #"{"cancelled":true}"# }
             try free()

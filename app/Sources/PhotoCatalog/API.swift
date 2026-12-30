@@ -24,6 +24,7 @@ final class API: @unchecked Sendable {
     let fileDupLock = NSLock()
     var fileDupCache: [String: (stamp: String, groups: [FileDuplicates.Group])] = [:]
     var fileDupListed: (version: Int, files: [String: String])?
+    var fileDupUse: (version: Int, use: FileDuplicates.LightroomUse)?
     private var photoCounted = (version: -1, n: (catalogs: 0, all: 0))
 
     /// `bm`: Backup Manager's data folder (its drives and folders are followed; `now`: before anything else).
@@ -427,7 +428,7 @@ final class API: @unchecked Sendable {
             try leaveOutDestination(dest)
             return try start("Exporting", commit: { _ in "Export" }) { [cat] job in try Actions.export(cat, keptOnly: keptOnly, videos: videos, to: dest, job: job) }
         case ("POST", "reveal"):
-            guard let id = body["id"] as? String, let (s, p) = cat.photo(id), Place.here(s, p), let f = Place.file(s, p),
+            guard let id = body["id"] as? String, let (s, p) = cat.photoOrVideo(id), Place.here(s, p), let f = Place.file(s, p),
                   FileManager.default.fileExists(atPath: f) else { throw AppError("The file is not on this Mac.") }
             reveal(URL(fileURLWithPath: f))
             return #"{"ok":true}"#
@@ -718,7 +719,7 @@ final class API: @unchecked Sendable {
     /// A JPEG of the photo (≤ 480 px), when this Mac can reach it.
     func preview(_ id: String) -> Data? {
         previewLock.lock(); if let d = previews[id] { previewLock.unlock(); return d }; previewLock.unlock()
-        guard let (s, p) = cat.photo(id), Place.here(s, p) else { return nil }
+        guard let (s, p) = cat.photoOrVideo(id), Place.here(s, p) else { return nil }
         var d: Data?
         if s.kind == .photos {
             if (try? Importer.photosAccess()) != nil, let a = PHAsset.fetchAssets(withLocalIdentifiers: [p.key], options: nil).firstObject,

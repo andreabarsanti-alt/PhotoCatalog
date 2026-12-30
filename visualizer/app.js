@@ -19,7 +19,7 @@ const SIG_HELP = { phash: "the same picture (perceptual hash)", fuzzy: "nearly t
   name: "same file name and capture minute", samename: "same file name, whatever the date (many different photos share one: confirm with pHash)", blank: "nearly uniform pictures (black frames, blank scans)" };
 // a catalog's kind, and what else to know of it
 const kindPill = c => `<span class="pill">${KIND[c.kind]}</span>${c.zip ? ` <span class="pill warn" title="PhotoCatalog never changes it">zipped, read only</span>` : ""}`;
-const KIND = { local: "Local catalog", folder: "Folder", lightroom: "Lightroom catalog", library: "Photos library", photos: "System Photos library" };
+const KIND = { local: "Local catalog", folder: "Folder", lightroom: "Lightroom catalog", library: "Photos library", photos: "System Photos library", finalcut: "Final Cut" };
 
 // A dialog over the page: resolves with { value: the button's value (null: cancelled), input: the text typed }.
 function dialog({ title, html, input, select, buttons }) {
@@ -216,7 +216,10 @@ function tick(l, id, all) {
   return !n.length ? [NONE] : all.every(x => n.includes(x)) ? [] : n;
 }
 // The same for catalogs, with "All photos" above them: it has them all, so a catalog unticked under it leaves the others.
-const tickCat = (l, id) => id === EVERY ? (l.includes(EVERY) ? [] : [EVERY]) : tick(l.includes(EVERY) ? [] : l, id, CATS.map(c => c.id));
+const allCats = () => CATS;
+// Explore also looks in the Final Cut libraries: together they are like one more catalog there
+const xCats = () => XF?.finalcut ? [...CATS, { id: "finalcut", name: "Final Cut libraries", kind: "finalcut", photos: XF.finalcut }] : CATS;
+const tickCat = (l, id, cats = CATS) => id === EVERY ? (l.includes(EVERY) ? [] : [EVERY]) : tick(l.includes(EVERY) ? [] : l, id, cats.map(c => c.id));
 const chosenText = (names, of, what) => names.length === of ? `all ${plural(of, what)}` : !names.length ? `<span class="warnt">none chosen</span>` : `${num(names.length)} of ${plural(of, what)} · ${esc(names.join(", "))}`;
 const fold = (k, title, html) => `<details class="pick" ${FOLD[k] ? "open" : ""} ontoggle="if (FOLD.${k} !== this.open) { FOLD.${k} = this.open; saveFlow(); }"><summary>${title}</summary>${html}</details>`;
 
@@ -231,7 +234,7 @@ function driveBar() {
 }
 
 // What Duplicates (or Explore) works on: all the catalogs, those chosen, or all photos.
-function scopeBar(chosen = SCOPE, action = "scope") {
+function scopeBar(chosen = SCOPE, action = "scope", CATS = allCats()) {
   if (!CATS.length) return "";
   const every = chosen.includes(EVERY); if (every) chosen = [];
   const on = CATS.filter(c => ticked(chosen, c.id));
@@ -555,7 +558,7 @@ function explorePage() {
   if (!CATS.length) return `<div class="empty">No catalogs yet: add one in <a href="#/">Catalogs</a>.</div>`;
   if (!XF) return `<p class="sub">Loading…</p>`;
   return `<div class="card" style="margin-top:14px"><div class="btns" style="margin:0;gap:8px 18px">${XF.filters.map(f => `<span class="btns" style="margin:0;${f.kind === "details" ? "flex-basis:100%" : ""}"><b>${esc(f.label)}</b> ${XFILTER[f.kind](f)}</span>`).join("")}</div>
-      <div class="btns" style="margin-top:8px">${scopeBar(XQ.catalogs, "xScope")}<select style="width:auto;margin-left:auto" onchange="actions.xSort(this.value)">${XF.sorts.map(s => `<option value="${s.id}" ${XQ.sort === s.id ? "selected" : ""}>${esc(s.label)}</option>`).join("")}</select></div></div>
+      <div class="btns" style="margin-top:8px">${scopeBar(XQ.catalogs, "xScope", xCats())}<select style="width:auto;margin-left:auto" onchange="actions.xSort(this.value)">${XF.sorts.map(s => `<option value="${s.id}" ${XQ.sort === s.id ? "selected" : ""}>${esc(s.label)}</option>`).join("")}</select></div></div>
     <div id="xlists">${xLists()}</div><div id="xbar">${xBar()}</div><div id="xres">${exploreResults()}</div>`;
 }
 
@@ -574,8 +577,8 @@ function exploreResults() {
   if (XERR) return `<p class="warnt">${esc(XERR)}</p>`;
   if (!XR) return `<p class="sub">Loading…</p>`;
   const card = (h, i) => photoCard(h.photo, { pick: { on: xOn(h.photo.id), click: `actions.xPick(${i}, event.shiftKey)` }, tip: h.keywords.length ? "Keywords: " + h.keywords.join(", ") : "",
-    date: !h.date ? "no date" : h.file_date ? `<span title="The file's date: when it was taken is not known (Read details, in Duplicates (Images) → Find, reads it)">file ${esc(h.date.slice(0, 10))}</span>` : esc(h.date.slice(0, 10)),
-    more: `<span class="pill ${h.photo.here ? "ok" : "warn"}" title="${h.photo.here ? "Where it is" : "Where it is: not reachable now"}">${esc(placeName(h.place))}</span> ` + h.catalogs.map(c => `<a class="pill" href="#/catalog/${c.id}" title="Open ${esc(c.name)}" onclick="event.stopPropagation()">${esc(c.name)}</a>`).join(" ") + (h.catalogs.length ? "" : `<span class="pill">in no catalog</span>`) + h.tags.map(t => ` <span class="pill ok" title="Tag">${esc(t)}</span>`).join("") });
+    date: !h.date ? "no date" : h.file_date ? `<span title="The file's date: when it was taken is not known${h.catalogs.some(c => c.library) ? "" : " (Read details, in Duplicates (Images) → Find, reads it)"}">file ${esc(h.date.slice(0, 10))}</span>` : esc(h.date.slice(0, 10)),
+    more: `<span class="pill ${h.photo.here ? "ok" : "warn"}" title="${h.photo.here ? "Where it is" : "Where it is: not reachable now"}">${esc(placeName(h.place))}</span> ` + h.catalogs.map(c => `<a class="pill" href="${c.library ? `#/finalcut/${encodeURIComponent(c.library)}` : `#/catalog/${c.id}`}" title="Open ${esc(c.name)}" onclick="event.stopPropagation()">${esc(c.name)}</a>`).join(" ") + (h.catalogs.length ? "" : `<span class="pill">in no catalog</span>`) + h.tags.map(t => ` <span class="pill ok" title="Tag">${esc(t)}</span>`).join("") });
   const left = XR.total - XR.photos.length;
   return `${XR.total ? `<div class="phs" id="xphs">${XR.photos.map(card).join("")}</div>` : `<div class="empty">${xAsked() || XQ.catalogs.length ? "No photos found." : "The catalogs have no photos yet."}</div>`}
     ${left > 0 ? `<div class="btns"><button onclick="actions.xMore()">Show more (${num(left)} left)</button></div>` : ""}`;
@@ -599,14 +602,16 @@ function filesPage() {
   // what can be done with the copies in one folder, and why not
   const row = (g, f, i) => { const lr = uses(f), all = n => n === g.files ? (n === 1 ? "It is" : `All ${num(n)} are`) : `${num(n)} ${n === 1 ? "is" : "are"}`;
     return `<tr><td><span class="mono" style="overflow-wrap:anywhere">${esc(f.shown)}</span>
-      ${lr ? `<div class="sub">${all(lr)} used by Lightroom (${cats(f)}): can't be moved from here, Lightroom would lose ${lr === 1 ? "it" : "them"}.</div>` : ""}
+      ${lr ? `<div class="sub">${all(lr)} used by Lightroom (${cats(f)}).${f.repoint ? ` ${f.repoint === lr ? (lr === 1 ? "It" : "They") : num(f.repoint)} can be moved out: Lightroom is changed to use the copy that stays, edits and keywords are kept.` : ""}</div>` : ""}
+      ${Object.entries(f.stays).map(([why, n]) => `<div class="sub">${num(n)} can't be moved from here: ${esc(why)}.</div>`).join("")}
       ${f.fixed ? `<div class="sub">${all(f.fixed)} hidden or inside a library: can't be moved from here.</div>` : ""}
       ${f.movable ? `<div class="sub">${all(f.movable)} not used by Lightroom: can be moved out.</div>` : ""}
       ${Object.keys(f.catalogs).length ? `<div class="sub warnt" title="Unless the copy that stays is in them too">Moved out, they leave these catalogs: ${names(f.catalogs)}</div>` : ""}</td>
     <td class="r" style="white-space:nowrap">${f.away ? `<span class="sub">${esc(f.away)}</span>` : `<button class="small" onclick="actions.fileReveal(${J(g.id)}, ${i})">Show in Finder</button>
-      ${f.movable ? `<button class="small primary" ${OFF()} title="To a folder you choose. The other copies stay; nothing is deleted" onclick="actions.fileMove(${J(g.id)}, ${i})">Move ${f.movable === 1 ? "this copy" : `these ${num(f.movable)} copies`} out…</button>` : ""}`}</td></tr>`; };
+      ${f.movable ? `<button class="small primary" ${OFF()} title="To a folder you choose. The other copies stay; nothing is deleted" onclick="actions.fileMove(${J(g.id)}, ${i})">Move ${f.movable === 1 ? "this copy" : `these ${num(f.movable)} copies`} out…</button>` : ""}
+      ${f.repoint ? `<button class="small ${f.movable ? "" : "primary"}" ${OFF()} title="Lightroom's catalog is changed to use the copies that stay, then these are moved to a folder you choose. Nothing is deleted" onclick="actions.fileMove(${J(g.id)}, ${i}, true)">Move ${f.movable + f.repoint === 1 ? "this copy" : `${f.movable ? "all" : "these"} ${num(f.movable + f.repoint)} copies`} out, update Lightroom…</button>` : ""}`}</td></tr>`; };
   // no folder has a copy to move
-  const stuck = g => g.folders.some(f => f.movable) ? "" : `<p class="sub"><b>Nothing to move here.</b> ${g.folders.some(uses) ? `Lightroom uses ${g.folders.every(uses) ? "the copies in every folder" : "these copies"}, so they are removed there. In <a href="#/find">Duplicates (Images)</a> find them by <b>File name</b> and <b>Size</b> (all of them, AND), discard those of one folder in Review (rule: Keep by a field, Path), then Clean puts them in a Lightroom collection and moves the files out.` : "These copies are hidden or inside a library."}</p>`;
+  const stuck = g => g.folders.some(f => f.movable || f.repoint) ? "" : `<p class="sub"><b>Nothing to move here.</b> ${g.folders.some(uses) ? `Lightroom uses ${g.folders.every(uses) ? "the copies in every folder" : "these copies"}, so they are removed there. In <a href="#/find">Duplicates (Images)</a> find them by <b>File name</b> and <b>Size</b> (all of them, AND), discard those of one folder in Review (rule: Keep by a field, Path), then Clean puts them in a Lightroom collection and moves the files out.` : "These copies are hidden or inside a library."}</p>`;
   return `<p class="sub"><a href="#/files">← All drives</a></p><h2 style="margin:6px 0">${esc(FD.label)}</h2>
     ${FD.files ? `<p><b>${plural(FD.files, "file")}</b> more than once on this drive; the extra copies take ${bytes(FD.bytes)}.${FD.scanned ? ` <span class="sub">Scanned ${when(FD.scanned)}.</span>` : ""}</p>
     <p class="sub">Each box is a set of files that are in all the folders it shows. Choose one folder and move its copies out, to a place you choose: the copies in the other folders stay. Each file is first compared with one that stays; nothing is deleted. Backup Manager's lists are updated right after. If this drive has a backup, do the same there.</p>` : `<div class="empty">No photo or video is on this drive more than once.</div>`}
@@ -1041,7 +1046,7 @@ function helpPage() {
     A Lightroom catalog is changed only with Lightroom closed, after a backup.</p>
     <p><b>Hidden and zipped catalogs.</b> <b>Hide…</b> in a catalog's page leaves it out of Explore, Duplicates (Images), Clean and Export, and its ratings and keywords are not used. Nothing is forgotten: it is under <b>Hidden</b> in Catalogs, where it can be opened or shown again (then run Find duplicates again).
     A zipped Lightroom catalog (.lrcat.zip, or a backup's .zip) can be read too. It starts hidden, is never changed, and doesn't count as the other catalog when photos are taken out of one. Clean says how many files hidden or zipped catalogs also have: those catalogs will list them as missing.</p>
-    <p><b>Explore.</b> Finds photos in all the catalogs, or those you choose, by name, folder, date, tag, keyword and any other detail (camera, rating, size…), on drives not connected too. A photo whose capture date is not known is found by its file's date.
+    <p><b>Explore.</b> Finds photos in all the catalogs, or those you choose, by name, folder, date, tag, keyword and any other detail (camera, rating, size…), on drives not connected too. The original videos in Final Cut libraries are found too, by name, library, event, date, size and tag (<b>Look in</b> can leave them out). A photo whose capture date is not known is found by its file's date.
     Click photos to choose them, then give them <b>tags</b> (PhotoCatalog's own), a <b>Lightroom</b> keyword or collection, put them in a <b>Photos</b> album or a local catalog, or copy them to a folder. Details of files are read when a folder is added; those of Lightroom and Photos at once.</p>
     <p><b>Backup Manager keeps the files.</b> Its drives and Mac folders are where a local catalog's folders are chosen, connected or not, and where the files of the catalogs are looked up. What PhotoCatalog moves is reported to it. After moving files in Finder, scan there, or Refresh a catalog here.
     Its folders are in PhotoCatalog only once a catalog has them.</p>
@@ -1098,7 +1103,7 @@ window.actions = {
     actions.xSoon();
   },
   xSort: s => { XQ.sort = s; actions.xRun(); },
-  xScope: id => { XQ.catalogs = tickCat(XQ.catalogs, id); render(); actions.xSoon(); },
+  xScope: id => { XQ.catalogs = tickCat(XQ.catalogs, id, xCats()); render(); actions.xSoon(); },
   xMore: () => actions.xRun(true),
   xClear: () => { XQ.filters = {}; XQ.catalogs = []; render(); actions.xSoon(); },
   // choosing photos: only the cards that change are touched, so the previews stay
@@ -1389,10 +1394,14 @@ window.actions = {
     if (d.value) act(() => post("finalcut/clean", { path: FC.path, files }));
   },
   fileReveal: (group, from) => act(() => post("file-duplicates/reveal", { drive: FD.id, group, from })),
-  fileMove: (group, from) => {
-    const f = FD.groups.find(g => g.id === group).folders[from], c = Object.entries(f.catalogs);
+  fileMove: async (group, from, lightroom) => {
+    const f = FD.groups.find(g => g.id === group).folders[from], all = { ...f.catalogs };
+    if (lightroom) for (const [n, x] of Object.entries(f.leaves)) all[n] = (all[n] || 0) + x;
+    const c = Object.entries(all);
     if (c.length && !confirm(`${c.map(([n, x]) => `${num(x)} in ${n}`).join(", ")}: once moved away, these photos are no longer in those catalogs, unless the copy that stays is in them too.\n\nContinue?`)) return;
-    act(() => post("file-duplicates/move", { drive: FD.id, group, from }));
+    const backup = lightroom ? await askBackup(f.changes, `${plural(f.repoint, "photo")} will point to the copy that stays (edits, keywords and collections are kept), then the copies in <span class="mono">${esc(f.shown)}</span> are moved out.`) : false;
+    if (backup == null) return;
+    act(() => post("file-duplicates/move", { drive: FD.id, group, from, lightroom: !!lightroom, backup }));
   },
   reveal: id => act(() => post("reveal", { id })),
   clean: async (id, kind) => {

@@ -60,6 +60,7 @@ Requires macOS 13 or later; runs on Apple silicon and Intel Macs (universal).
 Find photos in all the catalogs at once, in those you choose, or in **All photos** (also those in no catalog): by file name or folder (any words, in any order), date
 (from, to; a year or a month is enough), tag or keyword, and any other detail: camera, lens, rating, type, size, location… Each photo shows the drive or Mac it is on and the catalogs it is in. Drives need not be connected. Until a photo's
 details are read (see Duplicates (Images)) and its capture date known, its file's date is used.
+The original videos inside **Final Cut libraries** are found too (by name, library, event, file date, size or tag), so one kept only there is not lost from sight.
 
 Choose some of the photos found, or all, and:
 
@@ -73,7 +74,8 @@ Choose some of the photos found, or all, and:
 Photos and videos whose file is more than once on the same physical drive, straight from Backup Manager's lists (its own
 Duplicates tab has the other files too). A photo's .xmp goes with it. For each set of folders holding the same files, choose the one to move them away from. Before a file is moved
 its content is compared with a copy that stays; nothing is deleted: they go to a folder "PhotoCatalog Duplicates" where you
-choose. Files a Lightroom catalog lists (and the .xmp or JPG that goes with them), hidden ones and those inside libraries stay. Backup Manager's lists are updated right after.
+choose. Photos that a Lightroom catalog uses can be moved too: the catalog is first changed to use the copy that stays (Lightroom closed, backed up first),
+so edits, keywords and collections are kept. They stay when the catalog lists the other copies too, or is hidden, zipped or not reachable. Hidden files and those inside libraries stay. Backup Manager's lists are updated right after.
 
 ### Duplicates (Images)
 

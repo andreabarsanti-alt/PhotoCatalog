@@ -170,7 +170,7 @@ extension API {
 
     /// A photo as the page shows it (Catalogs, Explore).
     func itemView(_ i: Content.Item, others: [String]) -> ItemView {
-        let x = cat.photo(i.id), s = x?.0, p = x?.1
+        let x = cat.photoOrVideo(i.id), s = x?.0, p = x?.1
         return ItemView(id: i.id, entry: i.entry, name: i.name, path: s.flatMap { s in p.flatMap { Place.file(s, $0) } } ?? "", taken: p?.taken, size: p?.size, video: p?.video == true,
                         here: s != nil && p != nil && Place.here(s!, p!), status: i.status.rawValue, leaving: i.leaving, others: others,
                         decision: cat.decisions[i.id]?.action, kind: s?.kind.rawValue ?? "")
