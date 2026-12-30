@@ -266,6 +266,9 @@ Only when asked, with Lightroom closed (`pgrep` and the `.lock` file) and after 
 - Duplicates (File): `Lightroom.repoint` changes `AgLibraryFile.folder` of single photos to the folder of a copy of the same name. Missing folders are
   added with all those above them up to the root folder (Lightroom always has them; `parentId` stays empty), or a root folder when none holds the place.
   A folder stack goes whole or not at all: Lightroom has none across two folders.
+  Where the catalog has that copy too, the photo's `Adobe_images` rows go to that file with `masterImage` set (a virtual copy has the same rows in the other
+  tables as a photo, so these stay as they are) and its `AgLibraryFile` row is deleted. They are not stacked with the photo, as Lightroom would.
+- A file has one entry here whatever its virtual copies: the photo's, with the copies' keywords, highest rating and edited flag. `mark` marks the photo.
 
 A keyword goes under the catalog's root keyword (the one without a name, parent of all the top ones), or is the only one of that name anywhere.
 Rows are written with only the columns the catalog's version has (`Lightroom.insert`; version 13 has no
@@ -313,7 +316,7 @@ name is left out of the count). Each must be as listed and byte for byte the sam
 another file (no hard link) and not a waiting discard. Files hidden or in a library stay. `standings` says what can be done with each file:
 those listed by a Lightroom catalog (hidden and zipped too), and those of the same name beside them (.xmp, the JPG of a RAW + JPG pair, which
 Lightroom does not list), are moved only with `lightroom: true`, and only if every catalog that lists them can be changed (here, not hidden,
-not zipped) and does not list the copy that stays too. Order: all compared (what is beside a photo must be the same beside the copy that
+not zipped). A copy the catalog does not list is preferred; when it lists them all (`merge`) the photo becomes a virtual copy. Order: all compared (what is beside a photo must be the same beside the copy that
 stays); `Lightroom.prepare`, then `Lightroom.repoint` (one transaction a catalog); then the files are moved, those beside them last; the catalogs
 are read again. Stopped anywhere, a catalog points to files that are there. Tags go to the copy that stays; the photo moved is forgotten. All moved files, and those found not as listed, are told
 to Backup Manager (`Job.touch`).

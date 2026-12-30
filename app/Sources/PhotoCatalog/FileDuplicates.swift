@@ -24,6 +24,7 @@ enum FileDuplicates {
     enum Standing {
         case free, fixed
         case repoint([Root], [String])      // Lightroom uses it: the folders whose copy its catalogs can point to, and those catalogs
+        case merge([Root], [String])        // the same, but a catalog lists every other copy too: this one becomes a virtual copy there
         case with([String], [String])       // goes with these photos of the same folder, which can be repointed (their `tail`s); their catalogs
         case stays(String, [String])        // Lightroom uses it, or a photo it goes with, and that can't be changed: why, and the catalogs
     }
@@ -227,11 +228,12 @@ extension API {
             guard let ids = use.files[key] else { out.append(.free); continue }
             if let w = ids.lazy.compactMap(locked).first { out.append(.stays(w, ids)); continue }
             let there = g.roots.indices.filter { $0 != n }.map { g.roots[$0] }.filter { !FileDuplicates.fixed(FileDuplicates.join($0.path, f.tail)) }
-            let targets = there.filter { o in Set(use.files[fileKey(items[o.item]!, FileDuplicates.join(o.path, f.tail))] ?? []).isDisjoint(with: ids) }
-            let near = targets.filter { !away($0.item) }
-            if near.isEmpty { out.append(.stays(there.isEmpty ? "the other copies are hidden or inside a library" : targets.isEmpty ? "the catalog lists the other copies too: remove one of the two in Lightroom" : "the other copy can't be reached now", ids)); continue }
+            // better one these catalogs don't list; else this photo becomes a virtual copy of that one there
+            func twice(_ o: FileDuplicates.Root) -> Bool { !Set(use.files[fileKey(items[o.item]!, FileDuplicates.join(o.path, f.tail))] ?? []).isDisjoint(with: ids) }
+            let near = there.filter { !away($0.item) }, targets = near.filter { !twice($0) } + near.filter(twice)
+            if near.isEmpty { out.append(.stays(there.isEmpty ? "the other copies are hidden or inside a library" : "the other copy can't be reached now", ids)); continue }
             can[key] = f.tail
-            out.append(.repoint(near, ids))
+            if targets.allSatisfy(twice) { out.append(.merge(targets, ids)) } else { out.append(.repoint(targets, ids)) }
         }
         for (x, f) in g.files.enumerated() {
             guard case .free = out[x] else { continue }
@@ -261,7 +263,7 @@ extension API {
         case "drive":
             struct Folder: Encodable { var shown: String; var movable = 0; var bytes: Int64 = 0; var away: String?; var fixed = 0; var catalogs: [String: Int] = [:]
                 // used by Lightroom: how many by catalog; those that can move once the catalogs `changes` point to another copy, the local catalogs they leave; why the others stay
-                var lightroom: [String: Int] = [:]; var repoint = 0; var changes: [String] = []; var leaves: [String: Int] = [:]; var stays: [String: Int] = [:] }
+                var lightroom: [String: Int] = [:]; var repoint = 0; var merge = 0; var changes: [String] = []; var leaves: [String: Int] = [:]; var stays: [String: Int] = [:] }
             struct FileView: Encodable { var name: String; var size: Int64; var mtime: Int64 }
             struct GroupView: Encodable { var id: String; var folders: [Folder]; var files: Int; var bytes: Int64; var list: [FileView] }
             struct View: Encodable { var id: String; var label: String; var scanned: String?; var files: Int; var extra: Int; var bytes: Int64; var total: Int; var groups: [GroupView] }
@@ -278,7 +280,8 @@ extension API {
                         switch s {
                         case .fixed: f.fixed += 1
                         case .stays(let why, let ids): used(ids); f.stays[why, default: 0] += 1
-                        case .repoint(_, let ids), .with(_, let ids):
+                        case .repoint(_, let ids), .merge(_, let ids), .with(_, let ids):
+                            if case .merge = s { f.merge += 1 }
                             used(ids); f.repoint += 1; changes.formUnion(ids)
                             for c in cat.catalogs(sid, FileDuplicates.join(r.path, x.tail)) where cat.sources[c]?.kind != .lightroom { f.leaves[cat.catalogName(c), default: 0] += 1 }
                         case .free:
@@ -308,7 +311,9 @@ extension API {
             let withLightroom = body["lightroom"] as? Bool ?? false, backup = body["backup"] as? Bool ?? true
             if withLightroom {
                 var ids = Set<String>()
-                for case .repoint(_, let c) in standings(g, n, items, lightroomUse(), away: { BackupManager.away(items[$0]!) != nil }) { ids.formUnion(c) }
+                for s in standings(g, n, items, lightroomUse(), away: { BackupManager.away(items[$0]!) != nil }) {
+                    switch s { case .repoint(_, let c), .merge(_, let c): ids.formUnion(c); default: break }
+                }
                 for l in ids { if let s = cat.sources[l] { try Lightroom.checkClosed(s.path) } }
             }
             guard let dest = choose("Choose where to move the \(g.files.count) duplicates in \(shown(r)). They go in a folder “\(FileDuplicates.folder)” there", "Move Here", true, [], true) else { return #"{"cancelled":true}"# }
@@ -344,7 +349,7 @@ extension API {
             cat.lock.lock(); defer { cat.lock.unlock() }
             return ([id] + (cat.twins[id] ?? [])).contains { cat.decisions[$0].map { $0.action == "discard" && $0.done == nil } ?? false }
         }
-        var moved = 0, bytes: Int64 = 0, fixed = 0, lightroom = 0, changed = 0, different = 0, failed = 0, repointed = 0, step = 0, forget = Set<String>()
+        var moved = 0, bytes: Int64 = 0, fixed = 0, lightroom = 0, changed = 0, different = 0, failed = 0, repointed = 0, merged = 0, step = 0, forget = Set<String>()
         func save() throws { job.flushTouched(); try cat.forget(forget); forget = [] }
 
         /// The copy that stays, compared with this one; nil: this one stays (said why).
@@ -409,7 +414,9 @@ extension API {
             let use = lightroomUse()
             for (f, s) in zip(g.files, standing) {
                 if job.isCancelled { break }
-                guard case .repoint(let targets, let ids) = s, let same = compare(f, targets) else { continue }
+                let targets: [Root], ids: [String]
+                switch s { case .repoint(let t, let c), .merge(let t, let c): (targets, ids) = (t, c); default: continue }
+                guard let same = compare(f, targets) else { continue }
                 let path = full(r, f), there = (full(same, f) as NSString).deletingLastPathComponent
                 let lost = beside(path).first { n in
                     // a photo of its own in the catalog is looked at by itself
@@ -429,10 +436,14 @@ extension API {
                     let mine = ready.filter { $0.catalogs.contains(l) && asListed(full($0.same, $0.f), $0.f) }
                     _ = try Lightroom.prepare(s.path, backup: backup, job: job)
                     try Lightroom.checkClosed(s.path)        // the backup can take a while
-                    let done = try Lightroom.repoint(s.path, mine.map { (full(r, $0.f), full($0.same, $0.f)) })
+                    let done = try Lightroom.repoint(s.path, mine.map { x in
+                        // one being taken out of the catalog is no photo to be a copy of
+                        (full(r, x.f), full(x.same, x.f), use.files[fileKey(items[x.same.item]!, FileDuplicates.join(x.same.path, x.f.tail))]?.contains(l) == true)
+                    })
+                    let copies = done.values.filter(\.copy).count; merged += copies
                     for x in mine where done[full(r, x.f)] != nil { pointed[x.f.tail, default: []].insert(l) }
                     if !done.isEmpty { try cat.moveLightroomFiles(l, Dictionary(done.values.map { ($0.old, $0.new) }, uniquingKeysWith: { a, _ in a })) }
-                    job.say("\(s.name): \(done.count) photo\(done.count == 1 ? "" : "s") now point\(done.count == 1 ? "s" : "") to the copy that stays")
+                    job.say("\(s.name): \(done.count) photo\(done.count == 1 ? "" : "s") now use\(done.count == 1 ? "s" : "") the copy that stays" + (copies > 0 ? ", \(copies) as virtual cop\(copies == 1 ? "y" : "ies") of the photo already there" : ""))
                 } catch { refused.insert(l); job.say("\(s.name) was not changed: \(error.localizedDescription)") }
             }
             // moved once every catalog that lists them points elsewhere
@@ -440,7 +451,7 @@ extension API {
                 if job.isCancelled { break }
                 guard pointed[x.f.tail] == Set(x.catalogs) else {
                     lightroom += 1
-                    if refused.isDisjoint(with: x.catalogs) { job.say("Left in place: \(rel(x.f)) (Lightroom has it in a stack with photos that stay, lists the other copy too, or changed since PhotoCatalog read it)") }
+                    if refused.isDisjoint(with: x.catalogs) { job.say("Left in place: \(rel(x.f)) (Lightroom has it in a stack with photos that stay, is taking the other copy out, or changed since PhotoCatalog read it)") }
                     continue
                 }
                 repointed += 1
@@ -457,7 +468,7 @@ extension API {
         for (f, s) in zip(g.files, standing) {
             if job.isCancelled { break }
             switch s {
-            case .repoint: if !withLightroom { lightroom += 1 }; continue
+            case .repoint, .merge: if !withLightroom { lightroom += 1 }; continue
             case .fixed: fixed += 1; continue
             case .stays(let why, let ids): lightroom += 1; job.say("Left in place: \(rel(f)) (\(ids.map { cat.catalogName($0) }.joined(separator: ", ")): \(why))"); continue
             case .with(let photos, _): guard gone.isSuperset(of: photos) else { lightroom += 1; continue }
@@ -467,7 +478,7 @@ extension API {
         }
         try save()
         let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-        return "Moved \(moved) file\(moved == 1 ? "" : "s") (\(size)) to \(to.path)" + (repointed > 0 ? "; Lightroom now uses the other copy of \(repointed)" : "")
+        return "Moved \(moved) file\(moved == 1 ? "" : "s") (\(size)) to \(to.path)" + (repointed > 0 ? "; Lightroom now uses the other copy of \(repointed)" + (merged > 0 ? " (\(merged) as virtual copies)" : "") : "")
             + [(lightroom, "are used by Lightroom, or go with a photo it uses"), (fixed, "are hidden or part of a library"), (changed, "are not there as listed, or have no other copy that stays"),
             (different, "have a different content"), (failed, "could not be compared or moved")].filter { $0.0 > 0 }.map { "; \($0.0) left in place: they \($0.1)" }.joined()
     }

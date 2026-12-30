@@ -602,7 +602,7 @@ function filesPage() {
   // what can be done with the copies in one folder, and why not
   const row = (g, f, i) => { const lr = uses(f), all = n => n === g.files ? (n === 1 ? "It is" : `All ${num(n)} are`) : `${num(n)} ${n === 1 ? "is" : "are"}`;
     return `<tr><td><span class="mono" style="overflow-wrap:anywhere">${esc(f.shown)}</span>
-      ${lr ? `<div class="sub">${all(lr)} used by Lightroom (${cats(f)}).${f.repoint ? ` ${f.repoint === lr ? (lr === 1 ? "It" : "They") : num(f.repoint)} can be moved out: Lightroom is changed to use the copy that stays, edits and keywords are kept.` : ""}</div>` : ""}
+      ${lr ? `<div class="sub">${all(lr)} used by Lightroom (${cats(f)}).${f.repoint ? ` ${f.repoint === lr ? (lr === 1 ? "It" : "They") : num(f.repoint)} can be moved out: Lightroom is changed to use the copy that stays, edits and keywords are kept.` : ""}${f.merge ? ` ${f.merge === f.repoint ? "The catalog has" : `Of ${f.merge} the catalog has`} the other copy too: ${f.merge === 1 ? "this one becomes a virtual copy" : "these become virtual copies"} of it, and nothing done to either is lost.` : ""}</div>` : ""}
       ${Object.entries(f.stays).map(([why, n]) => `<div class="sub">${num(n)} can't be moved from here: ${esc(why)}.</div>`).join("")}
       ${f.fixed ? `<div class="sub">${all(f.fixed)} hidden or inside a library: can't be moved from here.</div>` : ""}
       ${f.movable ? `<div class="sub">${all(f.movable)} not used by Lightroom: can be moved out.</div>` : ""}
@@ -1399,7 +1399,7 @@ window.actions = {
     if (lightroom) for (const [n, x] of Object.entries(f.leaves)) all[n] = (all[n] || 0) + x;
     const c = Object.entries(all);
     if (c.length && !confirm(`${c.map(([n, x]) => `${num(x)} in ${n}`).join(", ")}: once moved away, these photos are no longer in those catalogs, unless the copy that stays is in them too.\n\nContinue?`)) return;
-    const backup = lightroom ? await askBackup(f.changes, `${plural(f.repoint, "photo")} will point to the copy that stays (edits, keywords and collections are kept), then the copies in <span class="mono">${esc(f.shown)}</span> are moved out.`) : false;
+    const backup = lightroom ? await askBackup(f.changes, `${plural(f.repoint, "photo")} will point to the copy that stays (edits, keywords and collections are kept)${f.merge ? `; ${num(f.merge)} of them, whose other copy is in the catalog too, as ${f.merge === 1 ? "a virtual copy" : "virtual copies"} of it` : ""}, then the copies in <span class="mono">${esc(f.shown)}</span> are moved out.`) : false;
     if (backup == null) return;
     act(() => post("file-duplicates/move", { drive: FD.id, group, from, lightroom: !!lightroom, backup }));
   },

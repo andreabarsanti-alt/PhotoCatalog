@@ -75,7 +75,7 @@ Photos and videos whose file is more than once on the same physical drive, strai
 Duplicates tab has the other files too). A photo's .xmp goes with it. For each set of folders holding the same files, choose the one to move them away from. Before a file is moved
 its content is compared with a copy that stays; nothing is deleted: they go to a folder "PhotoCatalog Duplicates" where you
 choose. Photos that a Lightroom catalog uses can be moved too: the catalog is first changed to use the copy that stays (Lightroom closed, backed up first),
-so edits, keywords and collections are kept. They stay when the catalog lists the other copies too, or is hidden, zipped or not reachable. Hidden files and those inside libraries stay. Backup Manager's lists are updated right after.
+so edits, keywords and collections are kept. When the catalog has the other copy too, the photo becomes a **virtual copy** of that one, with its own edits. They stay when the catalog is hidden, zipped or not reachable. Hidden files and those inside libraries stay. Backup Manager's lists are updated right after.
 
 ### Duplicates (Images)
 

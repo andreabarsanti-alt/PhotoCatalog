@@ -25,6 +25,7 @@ enum Lightroom {
         LEFT JOIN AgInternedExifLens lens ON exif.lensRef = lens.id_local
         LEFT JOIN Adobe_imageDevelopSettings dev ON i.id_local = dev.image
         WHERE rf.absolutePath IS NOT NULL AND lf.baseName IS NOT NULL
+        ORDER BY i.masterImage IS NULL
         """
 
     /// Reads the catalog's list of files and what Lightroom knows of them. No photo file is opened.
@@ -49,6 +50,13 @@ enum Lightroom {
             p.iso = r.int(11); p.exposure = r.double(12); p.lat = r.double(13); p.lon = r.double(14)
             p.keywords = r.text(15).map { $0.split(separator: "\u{1F}").map(String.init) }
             p.wb = r.text(16); p.gray = r.int(17).map { $0 != 0 }; p.edited = r.int(18).map { $0 != 0 }
+            // a photo comes after its virtual copies: it is what counts, with their keywords, the highest rating, and edited if one is
+            if let c = m[path] {
+                let k = p.keywords ?? [], more = (c.keywords ?? []).filter { !k.contains($0) }
+                if !more.isEmpty { p.keywords = k + more }
+                if let r = c.rating { p.rating = max(r, p.rating ?? r) }
+                if c.edited == true { p.edited = true }
+            }
             m[path] = p
         }
         // those put in the "take out" collection and still there: they count as out of this catalog
@@ -161,7 +169,8 @@ enum Lightroom {
             SELECT rf.absolutePath || f.pathFromRoot || lf.baseName || '.' || lf.extension, i.id_local FROM Adobe_images i
             JOIN AgLibraryFile lf ON i.rootFile = lf.id_local JOIN AgLibraryFolder f ON lf.folder = f.id_local
             JOIN AgLibraryRootFolder rf ON f.rootFolder = rf.id_local
-            """) { r in if let p = r.text(0), let i = r.int(1) { ids[p] = i } }
+            ORDER BY i.masterImage IS NULL
+            """) { r in if let p = r.text(0), let i = r.int(1) { ids[p] = i } }       // the photo, not one of its virtual copies
         let targets = paths.compactMap { ids[$0] }
         try db.query("BEGIN")
         do {
@@ -282,13 +291,15 @@ enum Lightroom {
 
     /// Photos whose file is also elsewhere, under the same name: the catalog points to that copy. Only the file's folder changes, so edits, virtual
     /// copies, keywords and collections stay. Folders the catalog has not are added, with those above them up to the root folder, as Lightroom does.
-    /// Left as they are: photos the catalog has not at `from`, or has at `to` too, and those stacked with photos that would not go with them (a
+    /// Where the catalog has the photo at `to` too, and `merge` allows it, the one at `from` becomes a virtual copy of that one, with all it has (its own
+    /// virtual copies too), and its file's row goes: nothing done to either is lost.
+    /// Left as they are: photos the catalog has not at `from`, or has at `to` too without `merge`, and those stacked with photos that would not go with them (a
     /// stack is of one folder). All in one transaction. Returns those changed: the `from` asked → the old and new path as the catalog writes them.
-    static func repoint(_ catalogPath: String, _ moves: [(from: String, to: String)]) throws -> [String: (old: String, new: String)] {
+    static func repoint(_ catalogPath: String, _ moves: [(from: String, to: String, merge: Bool)]) throws -> [String: (old: String, new: String, copy: Bool)] {
         func norm(_ p: String) -> String { p.precomposedStringWithCanonicalMapping.lowercased() }
         func dir(_ p: String) -> String { (p as NSString).deletingLastPathComponent + "/" }
         let db = try SQLite(catalogPath, readOnly: false)
-        var out: [String: (old: String, new: String)] = [:]
+        var out: [String: (old: String, new: String, copy: Bool)] = [:]
         try db.query("BEGIN IMMEDIATE")
         do {
             var roots: [(id: Int, path: String)] = [], folders: [String: (id: Int, path: String)] = [:]
@@ -303,12 +314,22 @@ enum Lightroom {
                 names[folder] = n
                 return n
             }
-            var chosen: [Int: (from: String, old: String, name: String, to: String)] = [:]       // file → where it goes (a folder)
+            var chosen: [Int: (from: String, old: String, name: String, to: String, twin: (file: Int, image: Int)?)] = [:]       // file → where it goes (a folder)
             for m in moves {
                 let name = norm((m.from as NSString).lastPathComponent)
                 guard name == norm((m.to as NSString).lastPathComponent), let f = folders[norm(dir(m.from))], let x = try files(f.id)[name] else { continue }
-                if let there = folders[norm(dir(m.to))] { if there.id == f.id { continue }; if try files(there.id)[name] != nil { continue } }
-                chosen[x.id] = (m.from, f.path + x.name, x.name, dir(m.to))
+                var twin: (file: Int, image: Int)?
+                if let there = folders[norm(dir(m.to))] {
+                    if there.id == f.id { continue }
+                    if let t = try files(there.id)[name] {
+                        guard m.merge else { continue }
+                        var masters: [Int] = []
+                        try db.query("SELECT id_local FROM Adobe_images WHERE rootFile = ? AND masterImage IS NULL", [t.id]) { if let i = $0.int(0) { masters.append(i) } }
+                        guard masters.count == 1 else { continue }
+                        twin = (t.id, masters[0])
+                    }
+                }
+                chosen[x.id] = (m.from, f.path + x.name, x.name, dir(m.to), twin)
             }
             // a stack goes whole or not at all
             var stacks: [Int: Set<Int>] = [:]
@@ -341,12 +362,45 @@ enum Lightroom {
                 let rel = String(full.precomposedStringWithCanonicalMapping.dropFirst(r.path.precomposedStringWithCanonicalMapping.count))
                 return try add(r.id, rel, full)
             }
+            // named as Lightroom named the others here ("Copy 1", in its language)
+            var word = "Copy"
+            if chosen.values.contains(where: { $0.twin != nil }) {
+                try db.query("""
+                    SELECT substr(copyName, 1, length(copyName) - 2) FROM Adobe_images WHERE masterImage IS NOT NULL AND copyName GLOB '?* [0-9]' GROUP BY 1 ORDER BY count(*) DESC LIMIT 1
+                    """) { if let w = $0.text(0) { word = w } }
+            }
+            let now = Date().timeIntervalSinceReferenceDate
             for (id, c) in chosen {
                 let f = try folder(c.to)
+                if let t = c.twin {
+                    var used = Set<String>(), images: [(id: Int, name: String?)] = [], n = 1
+                    try db.query("SELECT copyName FROM Adobe_images WHERE rootFile = ?", [t.file]) { if let c = $0.text(0) { used.insert(c) } }
+                    try db.query("SELECT id_local, copyName FROM Adobe_images WHERE rootFile = ? ORDER BY masterImage IS NOT NULL, id_local", [id]) { r in if let i = r.int(0) { images.append((i, r.text(1))) } }
+                    for i in images {
+                        var name = i.name ?? ""
+                        if name.isEmpty || used.contains(name) { while used.contains("\(word) \(n)") { n += 1 }; name = "\(word) \(n)" }
+                        used.insert(name)
+                        try db.query("UPDATE Adobe_images SET rootFile = ?, masterImage = ?, copyName = ?, copyCreationTime = CASE WHEN masterImage IS NULL THEN ? ELSE copyCreationTime END, sidecarStatus = 0 WHERE id_local = ?",
+                                     [t.file, t.image, name, now, i.id])
+                    }
+                    try db.query("DELETE FROM AgLibraryFile WHERE id_local = ?", [id])
+                    out[c.from] = (c.old, f.path + c.name, true)
+                    continue
+                }
                 try db.query("UPDATE AgLibraryFile SET folder = ? WHERE id_local = ?", [f.id, id])
-                out[c.from] = (c.old, f.path + c.name)
+                out[c.from] = (c.old, f.path + c.name, false)
             }
             try joinNested(db, added)
+            // one real photo behind every virtual copy, of a file the catalog has; else nothing is changed
+            for t in Set(chosen.values.compactMap { $0.twin?.file }) {
+                var real = 0, copies = 0, row = 0
+                try db.query("""
+                    SELECT coalesce(sum(i.masterImage IS NULL), 0), coalesce(sum(m.id_local IS NOT NULL AND m.masterImage IS NULL AND m.rootFile = i.rootFile), 0) - count(i.masterImage)
+                    FROM Adobe_images i LEFT JOIN Adobe_images m ON m.id_local = i.masterImage WHERE i.rootFile = ?
+                    """, [t]) { real = $0.int(0) ?? 0; copies = $0.int(1) ?? -1 }
+                try db.query("SELECT count(*) FROM AgLibraryFile WHERE id_local = ?", [t]) { row = $0.int(0) ?? 0 }
+                guard real == 1, copies == 0, row == 1 else { throw AppError("A virtual copy would be without its photo: the catalog was not changed.") }
+            }
             try db.query("COMMIT")
         } catch { try? db.query("ROLLBACK"); throw error }
         return out
