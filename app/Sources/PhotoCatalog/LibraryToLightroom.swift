@@ -156,8 +156,9 @@ extension Lightroom {
         return "s = { " + v.map { "\($0.0) = \($0.1)" }.joined(separator: ",\n") + " }\n"
     }
 
-    /// Adds to the catalog at `path` the photos of the library that it doesn't have, with their keywords, captions, places and albums. One transaction: all or nothing.
-    static func fill(_ path: String, from lib: String, _ photos: [Photo], titles: [String: String], albums: [Library.Album], job: Job) throws -> Filled {
+    /// Adds to the catalog at `path` the photos that it doesn't have, with their keywords, captions, places and albums. `file`: where each one is, inside
+    /// `base` (a root folder, ending with "/"); none: only in iCloud. One transaction: all or nothing.
+    static func fill(_ path: String, base: String, _ photos: [Photo], file: (Photo) -> String?, titles: [String: String], albums: [Library.Album], job: Job) throws -> Filled {
         let db = try SQLite(path, readOnly: false), now = Date().timeIntervalSinceReferenceDate
         var out = Filled(), columns: [String: Set<String>] = [:], last = 0
         try db.query("SELECT value FROM Adobe_variablesTable WHERE name = 'Adobe_entityIDCounter'") { last = Int($0.double(0) ?? 0) }
@@ -175,7 +176,7 @@ extension Lightroom {
         }
         func next() -> Int { last += 1; return last }
 
-        let base = lib + "/originals/", low = { (s: String) in s.precomposedStringWithCanonicalMapping.lowercased() }
+        let low = { (s: String) in s.precomposedStringWithCanonicalMapping.lowercased() }
         var have: [String: Int] = [:]           // file in the library → its photo
         try db.query("""
             SELECT rf.absolutePath || f.pathFromRoot || lf.idx_filename, i.id_local FROM Adobe_images i JOIN AgLibraryFile lf ON i.rootFile = lf.id_local
@@ -183,9 +184,11 @@ extension Lightroom {
             """) { r in if let p = r.text(0), let i = r.int(1) { have[low(p)] = i } }
         var images: [String: Int] = [:], todo: [(Photo, String, String)] = []       // photo, path, format
         for p in photos {
-            guard let file = p.file else { out.cloud += 1; continue }
-            let full = lib + "/" + file
-            if let i = have[low(full)] { images[p.key] = i; out.already += 1; continue }
+            // one that left the library: where it went, unless Lightroom moved or removed it since
+            let full = file(p)
+            if let i = full.flatMap({ have[low($0)] }) ?? p.went.flatMap({ have[low($0)] }) { images[p.key] = i; out.already += 1; continue }
+            if p.moved != nil { out.already += 1; continue }
+            guard let full else { out.cloud += 1; continue }
             guard full.hasPrefix(base), let f = format(full) else { out.other += 1; continue }
             todo.append((p, full, f))
         }
@@ -199,7 +202,7 @@ extension Lightroom {
             try db.query("SELECT id_local, absolutePath FROM AgLibraryRootFolder") { if low($0.text(1) ?? "") == low(base) { root = $0.int(0) } }
             if let root { try db.query("SELECT id_local, pathFromRoot FROM AgLibraryFolder WHERE rootFolder = ?", [root]) { if let i = $0.int(0), let p = $0.text(1) { folders[p] = i } } }
             func folder(_ rel: String) throws -> Int {
-                if root == nil { root = try add("AgLibraryRootFolder", [("absolutePath", base), ("name", "originals")]) }
+                if root == nil { root = try add("AgLibraryRootFolder", [("absolutePath", base), ("name", Catalog.last(trim(base)))]) }
                 if folders[""] == nil { folders[""] = try add("AgLibraryFolder", [("pathFromRoot", ""), ("rootFolder", root!)]) }
                 if let f = folders[rel] { return f }
                 folders[rel] = try add("AgLibraryFolder", [("pathFromRoot", rel), ("rootFolder", root!)])
@@ -389,7 +392,7 @@ extension API {
             try cat.updateSource(sid) { $0.imported = isoNow() }
             if job.isCancelled { throw AppError("Stopped: nothing was changed.") }
             let photos = (cat.photos[sid] ?? [:]).values.sorted { ($0.taken ?? "", $0.key) < ($1.taken ?? "", $1.key) }, x = try Library.albums(s.path)
-            return try Lightroom.fill(path, from: s.path, photos, titles: x.titles, albums: x.albums, job: job)
+            return try Lightroom.fill(path, base: s.path + "/originals/", photos, file: { p in p.file.map { s.path + "/" + $0 } }, titles: x.titles, albums: x.albums, job: job)
         }
         if let l = lightroomOf(sid) {
             guard Place.sourceHere(l), FileManager.default.fileExists(atPath: l.path) else { throw AppError("\(l.name) is not at \(l.path) now: connect its drive, or choose where it is on its page.") }

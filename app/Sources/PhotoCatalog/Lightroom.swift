@@ -415,7 +415,7 @@ enum Lightroom {
 
     /// Root folders inside another one that lists the folder they are in, or others in it (one of the two is in `changed`) become folders
     /// of that one: Lightroom would show the same folder twice.
-    private static func joinNested(_ db: SQLite, _ changed: Set<Int>) throws {
+    static func joinNested(_ db: SQLite, _ changed: Set<Int>) throws {
         var touched = changed, gone = Set<Int>()
         var roots: [(id: Int, path: String)] = []
         try db.query("SELECT id_local, absolutePath FROM AgLibraryRootFolder ORDER BY length(absolutePath), id_local") { r in

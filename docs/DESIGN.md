@@ -19,6 +19,7 @@
 | `Import.swift` | folders (listed from the file system; prepared with ImageIO), the system Photos library (PhotoKit); `Importer.prepared` |
 | `Lightroom.swift` | Lightroom catalogs as an index of the folders (SQLite, read from a cached copy, never opened in place); writing: backup, marking discards, folders moved |
 | `LibraryToLightroom.swift` | a new Lightroom catalog of a Photos library's originals, and adding to it later; albums and titles of a library |
+| `LibraryOut.swift` | the photos of a Photos library to folders by date, the Lightroom catalog made from it following them; the library retired |
 | `Library.swift` | a Photos library at a path (`.photoslibrary`, on a drive too): its database (a copy) and originals, without Photos |
 | `Media.swift` | metadata, perceptual hashes, previews |
 | `LightroomFiles.swift` | the previews and helper files beside a Lightroom catalog, moved to the Trash |
@@ -289,6 +290,17 @@ Rows are written with only the columns the catalog's version has (`Lightroom.ins
 - Again on a linked catalog: closed and backed up first, adds the photos and album members it doesn't have; nothing is changed or removed. A photo removed in Lightroom comes back.
 - `Catalog.index` matches an entry inside a library to the library's photo by its file name (the key), also when the original is only in iCloud by now: one photo in
   Explore, and the library doesn't count as another catalog on the Lightroom page. Folders inside a library are never listed as folder sources.
+
+`catalog/move-out` (`API.moveOut`, `LibraryOut.swift`) ends the migration. Without `to` it checks, asks for the folder and answers what would happen; with `to` and `how`
+(`copy`, or `move` with `backed: true`) it does it. In a move the originals are deleted from the library: the one place where PhotoCatalog removes a photo's file, on the user's request, and only
+when its copy is there.
+- Nothing starts if a photo the library shows has an original that is not on disk: the photo, the video of a Live Photo (`UUID_3`, resource subtype 18), the RAW file of a pair (`UUID_4`, 17).
+  Files are looked for, the database's availability is not trusted. Edited versions (`resources/renders`, `_1_201_a`, `_2_0_a`) that are missing are only counted.
+- First `fill`, so the catalog has every photo; `addFolders` lists the new folders with ids from the catalog's counter. Then batches of 500 (a stack is never split, and goes to one folder):
+  each photo's place is written (`Photo.went`); files are made (same disk: a second link when moving, a clone when copying on APFS; else a copy under a temporary name, compared, then renamed);
+  `repoint`; edited versions and RAW files are added by `fill` as photos of their own; only then are the originals removed, and `Photo.moved` says it is done.
+- Again after a stop: a photo is out when the catalog no longer lists it inside the library and its file is at `went`; one still listed there is done again, at the same place.
+- At the end the empty root folder leaves the catalog, tags and open decisions go to the new files (`Catalog.follow`), `Source.out` is set and the library is hidden. Not if a photo failed.
 
 ### Folders found by name
 

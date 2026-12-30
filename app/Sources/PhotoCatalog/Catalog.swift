@@ -42,6 +42,7 @@ struct Source: Codable {
     var changed: String? = nil      // when the user last changed these choices (the newest wins after a Sync)
     var copies: [LightroomCopy]? = nil  // folder: its subfolders that are copies of a folder a Lightroom catalog lists
     var library: String? = nil      // Lightroom: made here from this Photos library (its source), whose originals it lists
+    var out: String? = nil          // library: retired, all its photos were copied or moved to this folder (LibraryOut.swift)
     var hidden: Bool? = nil         // a catalog left out of everything but its own page (`changed` is set with it)
 
     /// A zipped Lightroom catalog: only read, never written; hidden when it is added.
@@ -100,6 +101,8 @@ struct Photo: Codable {
         var gray: Bool?
         var marked: String?  // Lightroom index: a discard PhotoCatalog moved away and marked in the catalog (how)
         var leaving: String?  // Lightroom entry or library photo: when it was put with those to take out of its catalog
+        var went: String?  // library photo: its place outside the library (written before it is there)
+        var moved: String?  // library photo: when it was there, and the Lightroom catalog pointed to it
         var lightroom: [String]?  // the Lightroom catalogs that list this folder photo (Catalog.photo)
         var catalogs: [String]?  // the names of the catalogs it is in (Catalog.photo)
         var tags: [String]?  // PhotoCatalog's own (Catalog.photo; kept in tags.jsonl)
@@ -143,6 +146,8 @@ struct Photo: Codable {
     var marked: String? { get { self[\.marked] } set { self[\.marked] = newValue } }
     var lightroom: [String]? { get { self[\.lightroom] } set { self[\.lightroom] = newValue } }
 
+    var went: String? { get { self[\.went] } set { self[\.went] = newValue } }
+    var moved: String? { get { self[\.moved] } set { self[\.moved] = newValue } }
     var leaving: String? { get { self[\.leaving] } set { self[\.leaving] = newValue } }
     var catalogs: [String]? { get { self[\.catalogs] } set { self[\.catalogs] = newValue } }
 

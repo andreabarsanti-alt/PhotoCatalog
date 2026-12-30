@@ -338,7 +338,7 @@ function catalogPage() {
         ${c.hidden ? `<button class="primary" ${OFF()} onclick="actions.hide(${id}, ${name}, false)">Show again</button>` : `<button class="primary" ${c.photos ? "" : "disabled"} onclick="actions.duplicatesIn(${id})">Find duplicates</button>
         <button ${OFF()} title="Leave it out of everything but this page. Nothing is forgotten" onclick="actions.hide(${id}, ${name}, true)">Hide…</button>`}
         ${local ? (c.photos || c.folders ? `<button ${OFF()} title="List its folders again" onclick="actions.refresh(${id})">Refresh</button>` : "") : c.here ? `<button ${OFF()} onclick="actions.refresh(${id})">${c.read ? "Read again" : "Read"}</button>` : ""}
-        ${c.kind === "library" && c.here ? `<button ${OFF()} title="A Lightroom catalog of the same photos, which stay in the library" onclick="actions.toLightroom(${id})">${c.linked ? "Add new photos to its Lightroom catalog…" : "Make a Lightroom catalog…"}</button>` : ""}
+        ${c.kind === "library" && c.here ? `<button ${c.out ? "hidden" : ""} ${OFF()} title="A Lightroom catalog of the same photos, which stay in the library" onclick="actions.toLightroom(${id})">${c.linked ? "Add new photos to its Lightroom catalog…" : "Make a Lightroom catalog…"}</button>${c.linked ? `<button class="${c.out ? "" : "primary"}" ${OFF()} title="Its photos go to folders by date, the Lightroom catalog follows them, and the library is retired" onclick="actions.moveOut(${id})">${c.out ? "Take out new photos…" : "Move its photos to folders…"}</button>` : ""}` : ""}
         <button onclick="actions.rename(${id}, ${name}, ${local})">Rename</button><button class="danger" ${OFF()} onclick="actions.remove(${id}, ${name}, ${local})">Remove</button></div></div>${away}
       ${c.hidden ? `<div class="sub" style="margin-top:6px">Hidden: Explore, Duplicates (Images) and Clean leave it out, and its ratings and keywords are not used. The file, tags and decisions stay.</div>` : ""}${linkNote(c)}`;
   return `${head}${local ? foldersBox() : ""}<div id="prep">${PREP?.id === c.id && PREP.photos ? prepCard(PREP, c.id) : ""}</div><div id="lrfiles">${LRF?.id === c.id ? lrFiles() : ""}</div>
@@ -349,7 +349,9 @@ function catalogPage() {
 // A Photos library and the Lightroom catalog made from it.
 function linkNote(c) {
   const o = c.linked && [...CATS, ...HIDDEN].find(x => x.id === c.linked), a = o && `<a href="#/catalog/${encodeURIComponent(o.id)}">${esc(o.name)}</a>`;
-  return o ? `<div class="sub" style="margin-top:6px">${c.kind === "library" ? `Linked to the Lightroom catalog ${a}, which lists the originals in this library.` : `Made from the Photos library ${a}: the originals are inside it. In Lightroom, don't move, rename or delete them on disk, and don't remove the library.`}</div>`
+  if (c.out) return `<div class="card" style="margin-top:10px"><b>Retired.</b> All its photos are in <span class="mono">${esc(c.out)}</span>${a ? `, where the Lightroom catalog ${a} uses them` : ""}. When you have checked them there, delete the library's file in Finder. Don't delete the photos inside Photos: with iCloud Photos on, they would go from iCloud and from your other devices too.</div>`;
+  if (o?.out) return `<div class="sub" style="margin-top:6px">Made from the Photos library ${a}: its photos are now in <span class="mono">${esc(o.out)}</span>.</div>`;
+  return o ? `<div class="sub" style="margin-top:6px">${c.kind === "library" ? `Linked to the Lightroom catalog ${a}, which lists the originals in this library. To leave Photos, move its photos to folders: the catalog follows them and the library is retired.` : `Made from the Photos library ${a}: the originals are inside it. In Lightroom, don't move, rename or delete them on disk, and don't remove the library.`}</div>`
     : c.kind === "photos" ? `<div class="sub" style="margin-top:6px">To make a Lightroom catalog of it, add its file too (Add Photos library…, usually in Pictures).</div>` : "";
 }
 
@@ -1074,7 +1076,9 @@ function helpPage() {
     only their own Mac lists them, prepares them, shows them and moves them. A Mac that replaces an old one can take its name, and with it its catalogs and folders.</p>
     <p><b>In Lightroom and discarded.</b> A folder photo that a Lightroom catalog lists is one photo: discarding it moves the file away and marks it in the catalog (a collection or keyword), so you remove it in Lightroom.</p>
     <p><b>A Lightroom catalog of a Photos library.</b> On the library's page, <b>Make a Lightroom catalog…</b> makes one that lists the same originals, which stay in the library, with their keywords, captions, places and albums. The two are linked:
-    a photo counts once, and later you can add the new ones. In Lightroom, never move, rename or delete those photos on disk.</p>
+    a photo counts once, and later you can add the new ones. While they are in the library, never move, rename or delete those photos on disk in Lightroom.</p>
+    <p><b>From Photos to Lightroom.</b> Then <b>Move its photos to folders…</b>, on the same page, takes them out of the library into folders by year and month, under their real names; the Lightroom catalog follows them and the library is retired (under Hidden).
+    <b>Copy</b> leaves the library whole, for you to delete in Finder later; <b>Move</b> takes the originals out of it, so have a backup first. It doesn't start if any original is only in iCloud.</p>
     <p><b>Photos library.</b> Read through macOS (allow access in System Settings → Privacy & Security → Photos). Photos kept only in iCloud are compared by their preview when the Mac has one.</p>
     <p class="sub">PhotoCatalog ${esc(S?.version)} · <a href="javascript:void(0)" onclick="actions.checkUpdate(true)">check for updates</a></p></div>`;
 }
@@ -1100,6 +1104,29 @@ window.actions = {
         <p class="sub warnt">In Lightroom, never move, rename or delete these photos on disk, or save metadata to the files: it would damage the Photos library. Removing them from the catalog is fine.</p>
         <p class="sub">Next, choose where the catalog goes.</p>`, buttons: [{ label: "Cancel", value: false }, { label: "Choose the folder…", value: true, primary: true }] });
     if (d.value) act(() => post("catalog/to-lightroom", { id }));
+  },
+  moveOut: async id => {
+    const c = OPEN.row;
+    let p; try { ERR = ""; MSG = "Looking for the originals…"; render(); p = await post("catalog/move-out", { id }); } catch (e) { ERR = e.message; } finally { MSG = ""; render(); }
+    if (!p || p.cancelled) return;
+    const to = `<span class="mono">${esc(p.to)}</span>`;
+    const space = p.clones ? `They are on the same disk, where a copy takes no more space.` : `${bytes(p.bytes)} to copy, ${bytes(p.free)} free there.`;
+    const d = await dialog({ title: "Move the photos to folders", html: `<p>${plural(p.photos, "photo")} of <b>${esc(c.name)}</b> go to ${to}, in a folder for each year and month, under their real names. None of the originals is only in iCloud. The Lightroom catalog <b>${esc(p.lightroom)}</b> then uses them there, with its edits, keywords and collections, and the library is retired.</p>
+        <p>Next to them go the videos of Live Photos, the RAW files of pairs${p.edited ? ` and the edited version of ${plural(p.edited, "photo")} (<span class="mono">-edited</span>)` : ""}. RAW files and edited versions are in Lightroom too.</p>
+        ${p.no_edit ? `<p class="warnt">${plural(p.no_edit, "photo")} edited in Photos ${p.no_edit === 1 ? "has" : "have"} no edited version on this disk: only the original goes.</p>` : ""}
+        ${p.left ? `<p class="warnt">${plural(p.left, "other file")} stay only in the library: Recently Deleted, the other frames of bursts and the like. Details lists some.</p>` : ""}
+        <p><b>Copy</b>: the library stays whole, and you delete it later, when you have checked. ${space}${p.copy ? "" : ` <b class="warnt">Not enough space.</b>`}</p>
+        <p><b>Move</b>: each original leaves the library once it is safe in its folder. It can't be undone.${p.move ? "" : ` <b class="warnt">Not enough space for this either.</b>`}</p>`,
+      buttons: [{ label: "Cancel", value: null }].concat(p.move ? [{ label: "Move…", value: "move", primary: !p.copy }] : [], p.copy ? [{ label: "Copy", value: "copy", primary: true }] : []) });
+    if (!d.value) return;
+    if (d.value === "move") {
+      const w = await dialog({ title: "Do you have a backup of the Photos library?", html: `<p>The originals are taken out of <b>${esc(c.name)}</b>. Afterwards Photos can't open them, and the only way back is a backup of the library.</p>
+          <p>Make one before you go on (Time Machine, or a copy of <span class="mono">${esc(c.path)}</span> on another drive), and quit Photos.</p>`,
+        buttons: [{ label: "Cancel", value: null, primary: true }, { label: "I have a backup: move them", value: "yes" }] });
+      if (!w.value) return;
+    }
+    const b = await askBackup([p.lightroom], "its photos will point to the new folders. Edits, keywords and collections are kept.");
+    if (b !== null) act(() => post("catalog/move-out", { id, to: p.to, how: d.value, backed: d.value === "move", backup: b }));
   },
   newCatalog: async () => { const n = await actions.makeCatalog(); if (n) location.hash = "#/catalog/" + n; },
   makeCatalog: async () => {

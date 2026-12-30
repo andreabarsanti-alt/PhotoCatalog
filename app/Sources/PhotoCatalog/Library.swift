@@ -131,7 +131,7 @@ enum Library {
         let fm = FileManager.default
         for var p in list {
             if let f = p.file, !fm.fileExists(atPath: (s.path as NSString).appendingPathComponent(f)) { p.file = nil }
-            p.leaving = m[p.key]?.leaving
+            p.leaving = m[p.key]?.leaving; p.went = m[p.key]?.went; p.moved = m[p.key]?.moved
             if let old = m[p.key], old.name == p.name, old.size == p.size || p.size == nil {
                 // the same original: keeps what Prepare made
                 p.hash = old.hash; p.hash8 = old.hash8; p.v = old.v

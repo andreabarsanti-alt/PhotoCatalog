@@ -7,6 +7,7 @@ how each part works; read the section you touch and keep it up to date. The Pyth
 ## Rules
 
 - Never delete photos: discards are moved (folders), put in an album (Photos) or a collection/keyword (Lightroom, must be closed).
+  One exception, the user's decision: Move its photos to folders… with Move takes the originals out of a Photos library, once each is safe in its folder.
 - Sources belong to a Mac (named in `/Users/Shared/.machine-name`, shared with BackupManager) or to an external drive;
   never act on photos that `Place.here` says are not reachable here.
 - This repo is public. Work directly on `main` (no feature branches or PRs; the user's decision).

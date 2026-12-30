@@ -15,6 +15,7 @@ extension API {
         var folders: Int
         var hidden: Bool
         var zip: Bool                   // a zipped Lightroom catalog: only read
+        var out: String? = nil          // a Photos library whose photos are all in this folder now
         var linked: String? = nil }     // the Lightroom catalog made from this Photos library, or the other way round
 
     /// Every catalog, the hidden ones too.
@@ -37,6 +38,7 @@ extension API {
             guard let c = cat.content(s.id) else { return nil }
             var r = row(s.id, s.kind.rawValue, s.name, c)
             r.path = s.path; r.place = Place.label(s, nil); r.here = Place.sourceHere(s); r.machine = s.machine; r.read = s.imported
+            r.out = s.out
             r.linked = s.kind == .library ? lightroomOf(s.id)?.id : s.library.flatMap { cat.sources[$0]?.id }
             if s.kind == .lightroom, let v = Place.volume(s.path) { r.place = "drive \(v)" }
             if s.kind != .photos, !r.here, shouldBeHere(s.path, s.machine) { r.broken = 1 }
@@ -256,6 +258,7 @@ extension API {
             return try JSON.string(Open(row: row, folders: folders, single: cat.catalogs[id]?.folders.filter { $0.out != true && cat.photos[$0.source]?[$0.dir] != nil }.count ?? 0, missing: s?.kind == .lightroom ? missingRows(s!, c) : [],
                                         unlisted: rows(c) { $0.status == .unlisted }.map { Unlisted(dir: $0.dir, photos: $0.chosen) }, left: c.count(.out), only: c.items.reduce(0) { $0 + (onlyHere($1, id, pictures) ? 1 : 0) }, takeOut: Lightroom.takeOut))
         case "to-lightroom": return try libraryToLightroom(body)
+        case "move-out": return try moveOut(body)
         case "folders":
             cat.lock.lock(); defer { cat.lock.unlock() }
             let c = try content(), dir = body["dir"] as? String ?? ""
