@@ -160,7 +160,7 @@ extension Catalog {
         let places = Set((scope ?? []).filter { $0.hasPrefix(Self.placeMark) }.map { String($0.dropFirst(Self.placeMark.count)) })
         guard !places.isEmpty else { return nil }
         lock.lock(); defer { lock.unlock() }
-        return Set(sources.values.filter { places.contains(Place.label($0, nil)) }.map(\.id))
+        return Set((Array(sources.values) + finalCuts.values.map(\.source)).filter { places.contains(Place.label($0, nil)) }.map(\.id))
     }
 
     /// Name of a catalog of any kind (or of a drive a search was limited to).

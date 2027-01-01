@@ -603,6 +603,7 @@ final class API: @unchecked Sendable {
             }
             s.kind = .library; s.path = u.standardizedFileURL.path; s.name = u.deletingPathExtension().lastPathComponent
             if let v = Place.volume(s.path) { s.machine = nil; s.name += " (\(v))" }
+        case "finalcut": return try addFinalCut()
         case "photos":
             s.kind = .photos; s.name = "Photos (\(Machine.name), \(Machine.user))"
         default: throw AppError("Unknown kind of source.")

@@ -33,14 +33,10 @@ enum Videos {
                                                   name: p.orig ?? (f as NSString).lastPathComponent, kind: s.kind.rawValue, machine: s.machine, bm: s.bm.map { ($0, k) }))
             }
         }
-        for (sid, f) in cat.shared {
-            guard let s = cat.sources[sid], cat.inUse(s), on?.contains(sid) != false else { continue }
-            let ex = Exclusions(s)
-            for l in f.found where l.kind == .finalcut && !l.videos.isEmpty && !ex.hasFiles(in: (l.path as NSString).deletingLastPathComponent) {
-                for v in l.videos where v.size > 0 {
-                    by[v.size, default: []].append(Copy(ids: [], place: "lib:" + sid + "/" + l.path, size: v.size, mtime: v.mtime, path: s.path + "/" + v.path, name: (v.path as NSString).lastPathComponent,
-                                                        kind: "finalcut", machine: s.machine, bm: s.bm.map { ($0, v.path) }))
-                }
+        for (s, l) in cat.finalCutFound() where on?.contains(s.id) != false {
+            for v in l.videos where v.size > 0 {
+                by[v.size, default: []].append(Copy(ids: [], place: "lib:" + s.id + "/" + l.path, size: v.size, mtime: v.mtime, path: s.path + "/" + v.path, name: (v.path as NSString).lastPathComponent,
+                                                    kind: "finalcut", machine: s.machine, bm: s.bm.map { ($0, v.path) }))
             }
         }
         return by.compactMapValues { x in
@@ -223,7 +219,7 @@ extension API {
         for (size, set) in sets {
             for c in set {
                 if places[c.place] == nil {
-                    let lib = c.place.hasPrefix("lib:"), sid = lib ? Catalog.split(String(c.place.dropFirst(4))).0 : c.place, s = cat.sources[sid]
+                    let lib = c.place.hasPrefix("lib:"), sid = lib ? Catalog.split(String(c.place.dropFirst(4))).0 : c.place, s = cat.sourceOrLibrary(sid)
                     let name = lib ? ((c.place as NSString).lastPathComponent as NSString).deletingPathExtension : s?.name ?? sid
                     names[c.place] = name
                     places[c.place] = PlaceView(place: c.place, name: name, kind: c.kind, videos: 0, where: s.map { Place.label($0, nil) } ?? "")
@@ -284,9 +280,9 @@ extension API {
     }
 
     struct FoundView: Encodable { var kind: String; var name: String; var path: String; var place: String; var here: Bool; var files: Int; var videos: Int; var size: Int64
-        var source: String?; var backup: Bool; var zip: Bool; var machine: String? }
+        var source: String?; var backup: Bool; var zip: Bool; var machine: String?; var added: String? = nil }        // added: the id of a Final Cut library added by hand
 
-    /// The Lightroom catalogs, Photos libraries and Final Cut libraries in Backup Manager's lists (not in folders left out).
+    /// The Lightroom catalogs, Photos libraries and Final Cut libraries in Backup Manager's lists (not in folders left out), and the Final Cut libraries added by hand.
     func foundView() -> [FoundView] {
         cat.lock.lock(); defer { cat.lock.unlock() }
         let read = Dictionary(cat.sources.values.filter { $0.kind == .lightroom || $0.kind == .library }.map { (Videos.libraryKey($0.machine, $0.path), $0.id) }, uniquingKeysWith: { a, _ in a })
@@ -297,10 +293,19 @@ extension API {
             for l in f.found where !ex.hasFiles(in: (l.path as NSString).deletingLastPathComponent) {
                 let path = s.path + "/" + l.path, key = Videos.libraryKey(s.machine, path)
                 guard seen.insert(key).inserted else { continue }
-                out.append(FoundView(kind: l.kind.rawValue, name: Lightroom.name(l.path), path: path, place: Place.label(s, nil),
-                                     here: (s.machine == nil || s.machine == Machine.name) && FileManager.default.fileExists(atPath: path), files: l.files, videos: l.videos.count, size: l.size,
-                                     source: read[key], backup: BackupManager.inBackups(l.path), zip: l.kind == .lightroom && Lightroom.isZip(l.path), machine: s.machine))
+                out.append(view(s, l, path, key))
             }
+        }
+        for (s, l) in cat.finalCutFound() {
+            let path = s.path + "/" + l.path, key = Videos.libraryKey(s.machine, path)
+            guard seen.insert(key).inserted else { continue }
+            var v = view(s, l, path, key); v.added = s.id
+            out.append(v)
+        }
+        func view(_ s: Source, _ l: BackupManager.Found, _ path: String, _ key: String) -> FoundView {
+            FoundView(kind: l.kind.rawValue, name: Lightroom.name(l.path), path: path, place: Place.label(s, nil),
+                                     here: (s.machine == nil || s.machine == Machine.name) && FileManager.default.fileExists(atPath: path), files: l.files, videos: l.videos.count, size: l.size,
+                                     source: read[key], backup: BackupManager.inBackups(l.path), zip: l.kind == .lightroom && Lightroom.isZip(l.path), machine: s.machine)
         }
         return out.sorted { ($0.backup ? 1 : 0, $0.place, $0.name) < ($1.backup ? 1 : 0, $1.place, $1.name) }
     }

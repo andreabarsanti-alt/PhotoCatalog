@@ -6,6 +6,7 @@ import Foundation
 //   photos/<source id>.jsonl one photo per line, sorted by key; for a Lightroom catalog, the files it lists (an index:
 //                            they are not photos of their own, the folder sources hold them, matched by path)
 //   catalogs.jsonl           the local catalogs (folders put together here), one per line (Catalogs.swift)
+//   finalcut.jsonl           the Final Cut libraries added by hand, one per line (FinalCutAdded.swift)
 //   searches.jsonl           the last Find duplicates: when, by what, on which catalogs
 //   decisions.jsonl          one keep/discard decision per line, sorted by photo id
 //   tags.jsonl               the tags given in Explore, one photo per line, sorted by photo id
@@ -247,6 +248,7 @@ final class Catalog: @unchecked Sendable {
     // Catalogs.swift
     var catalogs: [String: LocalCatalog] = [:]
     var search: Search?
+    private(set) var finalCuts: [String: AddedLibrary] = [:]     // FinalCutAdded.swift
     /// Changes whenever photos or catalogs do.
     private(set) var version = 0
     var marksCache: [String: [(String, Marks)]] = [:], dirCache: [String: [String: [String]]] = [:]
@@ -381,6 +383,7 @@ final class Catalog: @unchecked Sendable {
     var acceptedFile: URL { root.appendingPathComponent("accepted.jsonl") }
     var catalogsFile: URL { root.appendingPathComponent("catalogs.jsonl") }
     var searchesFile: URL { root.appendingPathComponent("searches.jsonl") }
+    var finalCutFile: URL { root.appendingPathComponent("finalcut.jsonl") }
     var tagsFile: URL { root.appendingPathComponent("tags.jsonl") }
     func photosFile(_ id: String) -> URL { root.appendingPathComponent("photos/\(id).jsonl") }
 
@@ -401,6 +404,7 @@ final class Catalog: @unchecked Sendable {
         presets = Dictionary(readLines(presetsFile, Preset.self).map { ($0.name, $0) }, uniquingKeysWith: { a, b in (a.at ?? "") >= (b.at ?? "") ? a : b })
         accepted = Dictionary(readLines(acceptedFile, Accepted.self).map { ($0.key, $0) }, uniquingKeysWith: { a, b in a.at >= b.at ? a : b })
         catalogs = Dictionary(readLines(catalogsFile, LocalCatalog.self).map { ($0.id, $0) }, uniquingKeysWith: { a, b in a.changed >= b.changed ? a : b })
+        finalCuts = Dictionary(readLines(finalCutFile, AddedLibrary.self).map { ($0.id, $0) }, uniquingKeysWith: { a, b in a.at >= b.at ? a : b })
         marksCache = [:]; dirCache = [:]
         search = readLines(searchesFile, Search.self).max { $0.at < $1.at }
         groups = Array(Dictionary(readLines(groupsFile, Group.self).map { ($0.id, $0) }, uniquingKeysWith: { _, b in b }).values).sorted { $0.id < $1.id }
@@ -410,7 +414,7 @@ final class Catalog: @unchecked Sendable {
     func normalize() throws -> Bool {
         lock.lock(); defer { lock.unlock() }
         func now() -> [URL: Data] {
-            let files = [sourcesFile, decisionsFile, groupsFile, presetsFile, acceptedFile, catalogsFile, searchesFile, tagsFile] + sources.keys.flatMap(photosFiles)
+            let files = [sourcesFile, decisionsFile, groupsFile, presetsFile, acceptedFile, catalogsFile, searchesFile, tagsFile, finalCutFile] + sources.keys.flatMap(photosFiles)
             return Dictionary(files.compactMap { f in (try? Data(contentsOf: f)).map { (f, $0) } }, uniquingKeysWith: { a, _ in a })
         }
         let before = now()
@@ -419,6 +423,7 @@ final class Catalog: @unchecked Sendable {
         if !accepted.isEmpty { try saveAccepted() }
         if !catalogs.isEmpty { try saveCatalogs() }
         if !tags.isEmpty { try saveTags() }
+        if !finalCuts.isEmpty { try saveFinalCuts() }
         if let search { try saveSearch(search) }
         for id in sources.keys { try savePhotos(id) }
         return now() != before
@@ -516,6 +521,13 @@ final class Catalog: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         marksCache = [:]; dirCache = [:]; version += 1
         try writeLines(catalogs.values.sorted { $0.id < $1.id }, to: catalogsFile)
+    }
+
+    private func saveFinalCuts() throws { try writeLines(finalCuts.values.sorted { $0.id < $1.id }, to: finalCutFile) }
+    func setFinalCut(_ a: AddedLibrary) throws {
+        lock.lock(); defer { lock.unlock() }
+        finalCuts[a.id] = a; version += 1
+        try saveFinalCuts()
     }
 
     func saveSearch(_ s: Search) throws {

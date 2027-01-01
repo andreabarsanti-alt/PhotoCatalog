@@ -278,7 +278,7 @@ function catalogsPage() {
     : !cats.length ? `<div class="empty">None of this kind${hid.length ? " but the hidden ones" : ""}.</div>` : "";
   return `<div class="btns" style="margin:14px 0"><button class="primary" onclick="actions.newCatalog()">New local catalog…</button>
       <button ${OFF()} onclick="actions.add('lightroom')">Add Lightroom catalog…</button><button ${OFF()} onclick="actions.add('library')">Add Photos library…</button>
-      <button ${OFF()} onclick="actions.add('photos')">Add this account's System Photos library</button></div>
+      <button ${OFF()} onclick="actions.add('finalcut')">Add Final Cut library…</button>      <button ${OFF()} onclick="actions.add('photos')">Add this account's System Photos library</button></div>
     ${waitingNote()}${bar}${kind?.[0] === "finalcut" ? "" : `<div class="tw">${none || table(cats)}</div>${hidden}`}${!kind || kind[0] === "finalcut" ? finalCutTable(fcs) : ""}
     ${["lightroom", "library"].filter(k => !kind || kind[2].includes(k)).map(foundTable).join("")}${CATS.length ? coverage() : ""}`;
 }
@@ -441,7 +441,7 @@ async function loadTree() {
   TREE = Object.fromEntries(parts);
 }
 
-// The Final Cut libraries in Backup Manager's lists: nothing of them is kept, their page reads them.
+// The Final Cut libraries in Backup Manager's lists, and those added by hand: their page reads them.
 function finalCutTable(l) {
   return !l.length ? "" : `<div class="tw" style="margin-top:14px"><table><tr><th>Final Cut library</th><th>Where</th><th class="r">Originals</th><th></th></tr>${l.map(f => { const to = `#/finalcut/${encodeURIComponent(f.path)}`;
     return `<tr class="link" onclick="location.hash=${J(to)}"><td><b><a href="${to}">${esc(f.name)}</a></b> <span class="pill">Final Cut library</span>${f.backup ? ` <span class="pill">backup</span>` : ""}<div class="sub mono">${esc(f.path)}</div></td><td><span class="where ${f.here ? "" : "away"}">${esc(f.place)}</span></td>
@@ -478,7 +478,7 @@ function finalCutPage() {
   const states = a => a.length ? [["found", "with the original"], ["only", "only copy"], ["unsure", "not sure"]].map(([s, t]) => [count(a, s), t]).filter(x => x[0]).map(([n, t]) => `${num(n)} ${t}`).join(" · ") : "none";
   const head = `<div class="hd" style="margin-top:16px;flex-wrap:wrap"><div>${back}<h2 style="margin:4px 0 0">${esc(l.name)} <span class="pill">Final Cut library</span></h2>
       <div class="sub">${esc(l.place)} · <span class="mono">${esc(l.path)}</span></div></div>
-      ${l.here ? `<div class="btns" style="margin:0"><button onclick="actions.fcReveal('')">Show in Finder</button><button onclick="load()">Read again</button></div>` : ""}</div>`;
+      <div class="btns" style="margin:0">${l.here ? `<button onclick="actions.fcReveal('')">Show in Finder</button><button onclick="load()">Read again</button>` : ""}${l.added ? `<button class="danger" ${OFF()} onclick="actions.fcRemove()">Remove</button>` : ""}</div></div>`;
   if (!l.here) return `${head}<div class="empty">Its drive or Mac is not here now: connect it to see what is in the library.</div>`;
   const pill = m => m.state === "found" ? `<span class="pill ok">original found</span>` : m.state === "only" ? `<span class="pill bad">only copy</span>` : `<span class="pill warn">not sure</span>`;
   const box = (p, ok) => `<input type="checkbox" ${FCPICK.has(p) ? "checked" : ""} ${ok ? "" : `disabled style="opacity:.3"`} onchange="actions.fcPick([${J(p)}], this.checked)">`;
@@ -1063,7 +1063,7 @@ function helpPage() {
     Its folders are in PhotoCatalog only once a catalog has them.</p>
     <p><b>Videos.</b> In Duplicates (Images) choose Videos, then the same steps: Find shows how many have exactly the same size, Review lists them, the biggest first. Clean compares their content before it moves one. Videos in Final Cut libraries are only shown there.</p>
     <p><b>Lightroom's previews.</b> A Lightroom catalog's page shows how much its previews and helper files take. They can go to the Trash with Lightroom closed; it makes them again. The previews stay while a photo of the catalog can't be found: one may be the only picture left of it. Smart previews, edit data and backups are only shown.</p>
-    <p><b>Final Cut libraries.</b> In Catalogs, those in Backup Manager's lists. Click one (its drive connected) to see its events: missing originals, proxies, optimized media, render and analysis files. For each proxy it says <b>original found</b> (a video of the same name and length, that can be read), <b>only copy</b> (no original) or <b>not sure</b> (another length, or the original can't be reached from here).
+    <p><b>Final Cut libraries.</b> In Catalogs, those in Backup Manager's lists, and those you add with <b>Add Final Cut library…</b>. Click one (its drive connected) to see its events: missing originals, proxies, optimized media, render and analysis files. For each proxy it says <b>original found</b> (a video of the same name and length, that can be read), <b>only copy</b> (no original) or <b>not sure</b> (another length, or the original can't be reached from here).
     You can move to the Trash the proxies and optimized files whose original was found, and the render and analysis files of events with all their originals. Everything is checked again just before; the rest always stays. Final Cut must be closed.
     <b>Originals also elsewhere</b> are the folders with videos of the same size as an event's. You can move those copies out, each compared by content first: the ones in Final Cut always stay, and the library may then hold the only copy.</p>
     <p><b>Duplicates (File).</b> Photos and videos whose file is more than once on one drive, straight from Backup Manager's lists (which has the other files too). For each set choose the folder to move the copies out of. Each is moved only after its content was compared with a copy that stays, to a folder “PhotoCatalog Duplicates” where you choose; nothing is deleted. Files that a Lightroom catalog lists (and the .xmp or JPG that goes with them), hidden ones and those inside libraries can't be moved from here; when Lightroom uses every copy, use Duplicates (Images). Backup Manager is told at once and its lists follow.</p>
@@ -1427,6 +1427,7 @@ window.actions = {
   fcOpen: name => { FCOPEN.has(name) ? FCOPEN.delete(name) : FCOPEN.add(name); render(); },
   fcPick: (paths, on) => { for (const p of paths) on ? FCPICK.add(p) : FCPICK.delete(p); render(); },
   fcReveal: file => act(() => post("finalcut/reveal", { path: FC.path, file })),
+  fcRemove: () => { if (confirm(`Remove ${FC.name} from the list?\n\nThe library itself and its videos are not touched.`)) act(async () => { await post("finalcut/remove", { path: FC.path }); location.hash = "#/"; }); },
   fcOutside: async (event, dir) => {
     const o = FCOUT.find(x => x.event === event && x.dir === dir), c = Object.entries(o.catalogs);
     const d = await dialog({ title: "Move the copies outside Final Cut", html: `<p>${plural(o.movable, "video")} in <span class="mono" style="overflow-wrap:anywhere">${esc(dir)}</span> that ${o.movable === 1 ? "is" : "are"} also in <b>${esc(event)}</b>. Each is compared with the one in Final Cut, then moved to a folder you choose; nothing is deleted.</p>

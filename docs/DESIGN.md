@@ -18,6 +18,7 @@
 | `Videos.swift` | videos of the same size; the comparison before one is moved; catalogs and libraries found in the lists |
 | `Import.swift` | folders (listed from the file system; prepared with ImageIO), the system Photos library (PhotoKit); `Importer.prepared` |
 | `Lightroom.swift` | Lightroom catalogs as an index of the folders (SQLite, read from a cached copy, never opened in place); writing: backup, marking discards, folders moved |
+| `FinalCutAdded.swift` | Final Cut libraries added by hand, and all of them together (`Catalog.finalCutFound`) |
 | `LibraryToLightroom.swift` | a new Lightroom catalog of a Photos library's originals, and adding to it later; albums and titles of a library |
 | `LibraryOut.swift` | the photos of a Photos library to folders by date, the Lightroom catalog made from it following them; the library retired |
 | `Library.swift` | a Photos library at a path (`.photoslibrary`, on a drive too): its database (a copy) and originals, without Photos |
@@ -48,6 +49,7 @@ All text, one record per line, sorted:
 | `photos/<source>.jsonl` | one photo: `key` (path relative to the folder, absolute path for Lightroom, UUID in a library, Photos identifier) and its details (`file`: the original inside a library); `hash` (256-bit pHash), `hash8` (64-bit), `tried` (they could not be made); `size` + `mtime` to notice changes; `sent`: added to Photos by PhotoCatalog (counts as catalogued). Records of one file in several folder sources (folders inside one another) are found by `Place.fileKey` (`Catalog.twins`); a Lightroom catalog's records are its index (see below) |
 | `v` in `photos/<source>.jsonl` | details version (`Media.detailsVersion`): files read by an older version (or 1.x) get their details read again on import, hashes kept; folder `added` is the file's creation date (when it arrived) |
 | `catalogs.jsonl` | local catalogs: `id`, `name`, `folders` (marks: `source`, `dir`, `out`), `changed` (the newest wins after a Sync), `hidden`, `deleted` |
+| `finalcut.jsonl` | Final Cut libraries added by hand: `id` (made from the place), `path`, `name`, `machine`, `user`, `at` (the newest wins after a Sync), `files`, `size`, `videos` (`path`, `size`, `mtime`), `deleted` |
 | `searches.jsonl` | the last Find duplicates: `at`, `signals`, `and`, `catalogs` (none: all; `everything`: all photos) |
 | `decisions.jsonl` | `id` (`<source>/<key>`), `action` (keep / discard), `at`, `done` (what was done with a discard), `by` ("rule" when a rule made it; none: by hand), `loose` (made on a photo in no catalog) |
 | `tags.jsonl` | the tags given in Explore: `id` (photo), `tags`, `at` (the newest wins after a Sync); an empty list is kept, so a Sync does not bring them back |
@@ -117,7 +119,7 @@ the photos in no catalog are in it too (`loose`, rows without catalogs), left ou
   `POST explore/values` gives what to suggest for a field (`suggested`; `tags`: tags and keywords).
 - **Tags** (`Tags.swift`) belong to the photo, not the record: `tags(of:)` joins those of every id that is the same file. They follow
   a folder that moves (`carry`) and go with a photo that is forgotten. The index reads them live (`tagStamp`) and is not made again.
-- **Final Cut**: the original videos of the Final Cut libraries in the lists (`Catalog.finalCutVideos`: `<event>/Original Media`, not proxies or renders) are rows too,
+- **Final Cut**: the original videos of the Final Cut libraries, listed or added by hand (`Catalog.finalCutVideos`: `<event>/Original Media`, not proxies or renders) are rows too,
   since one may be the only copy. They are not in `photos`, so nothing else works on them: `photoOrVideo` makes the `Photo` from the list (name, size,
   file date; camera and capture date are not read). Their catalog is `finalcut`, all libraries together; `library` says which one.
 - `POST explore/<action>` takes the photos chosen: `ids`, or `all` with the search and `except`. `selection` (what can be done with them),
@@ -361,10 +363,13 @@ offered, whole. Previews only when no photo of the catalog is `missing` or `unkn
 
 ## Final Cut libraries
 
-`FinalCut.swift`, `#/finalcut/<path>`, from Catalogs. The libraries are those of `foundView`; nothing is stored: the page reads the
+`FinalCut.swift`, `#/finalcut/<path>`, from Catalogs. The libraries are those of `foundView`; nothing read by the page is stored: it reads the
 library on its drive (lengths are kept in memory while a file doesn't change). **A proxy may be the only copy of a video, on purpose:
 one without an original is never removed.**
 
+- **Added by hand** (`FinalCutAdded.swift`, `finalcut.jsonl`), for those not in Backup Manager's lists: what the lists would say of one is kept, and read again
+  when its page opens. `Catalog.finalCutFound` gives both kinds, the listed one first when a library is both; `AddedLibrary.source` stands for the folder it
+  is in (`sourceOrLibrary`), never in `sources`: an older version would drop a kind of source it doesn't know. Only these have Remove.
 - A proxy or optimized file is `found` only with an original in the same event, of the same name, the same length (`tolerance`), with a
   picture and a sound if the copy has them, a picture not smaller, and that is another file outside any `Transcoded Media` (`isOther`: a
   link back to the proxy is no original). `only`: no original of that name. `unsure`: anything else, links not reachable from here too.

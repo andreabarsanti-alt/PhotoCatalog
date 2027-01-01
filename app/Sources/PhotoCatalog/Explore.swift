@@ -220,7 +220,7 @@ final class Explore: @unchecked Sendable {
         // the videos kept in Final Cut libraries: in no catalog, but one may be the only copy
         var seen = Set<String>()
         for (sid, lib, v) in cat.finalCutVideos() {
-            guard let s = cat.sources[sid], seen.insert(Videos.libraryKey(s.machine, s.path + "/" + v.path)).inserted, at[Catalog.id(sid, v.path)] == nil else { continue }
+            guard let s = cat.sourceOrLibrary(sid), seen.insert(Videos.libraryKey(s.machine, s.path + "/" + v.path)).inserted, at[Catalog.id(sid, v.path)] == nil else { continue }
             let id = Catalog.id(sid, v.path), p = Catalog.finalCutPhoto(v)
             let source = sourceAt[sid] ?? { sources.append(s); sourceAt[sid] = sources.count - 1; return sources.count - 1 }()
             // the library and the event are what people know it by
@@ -244,17 +244,13 @@ extension Catalog {
     /// What stands for the Final Cut libraries where catalogs are chosen in Explore.
     static let finalcut = "finalcut"
 
-    /// The original videos in the Final Cut libraries of the lists (source, library, file), as `foundView` shows them: not proxies, renders or
+    /// The original videos in the Final Cut libraries, listed or added by hand (source, library, file), as `foundView` shows them: not proxies, renders or
     /// other files made by Final Cut. They are in no catalog and not in `photos`: nothing but Explore works on them.
     func finalCutVideos() -> [(String, String, BackupManager.File)] {
         lock.lock(); defer { lock.unlock() }
         var out: [(String, String, BackupManager.File)] = []
-        for (sid, f) in shared.sorted(by: { $0.key < $1.key }) {
-            guard let s = sources[sid], inUse(s) else { continue }
-            let ex = Exclusions(s)
-            for l in f.found where l.kind == .finalcut && !ex.hasFiles(in: (l.path as NSString).deletingLastPathComponent) {
-                for v in l.videos where Self.isFinalCutOriginal(v.path, in: l.path) { out.append((sid, l.path, v)) }
-            }
+        for (s, l) in finalCutFound() {
+            for v in l.videos where Self.isFinalCutOriginal(v.path, in: l.path) { out.append((s.id, l.path, v)) }
         }
         return out
     }
@@ -277,7 +273,7 @@ extension Catalog {
         if let x = photo(pid) { return x }
         lock.lock(); defer { lock.unlock() }
         let (sid, k) = Self.split(pid)
-        guard k.contains(".fcpbundle/"), let s = sources[sid], let l = shared[sid]?.found.first(where: { $0.kind == .finalcut && k.hasPrefix($0.path + "/") }),
+        guard k.contains(".fcpbundle/"), let s = sourceOrLibrary(sid), let l = (shared[sid]?.found ?? finalCuts[sid].map { [$0.found] })?.first(where: { $0.kind == .finalcut && k.hasPrefix($0.path + "/") }),
               Self.isFinalCutOriginal(k, in: l.path), let v = l.videos.first(where: { $0.path == k }) else { return nil }
         return (s, Self.finalCutPhoto(v))
     }

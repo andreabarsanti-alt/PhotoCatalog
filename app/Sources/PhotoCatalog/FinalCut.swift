@@ -21,7 +21,7 @@ enum FinalCut {
         var proxies: [Media] = [], optimized: [Media] = []
         var render: Folder?, analysis: Folder?
         var whole = true }                                                  // everything could be read
-    struct Library: Encodable { var path: String; var name: String; var place: String; var here: Bool; var open: Bool; var outside: String?; var events: [Event] }
+    struct Library: Encodable { var path: String; var name: String; var place: String; var here: Bool; var open: Bool; var added: Bool; var outside: String?; var events: [Event] }
 
     static let proxyFolder = "Transcoded Media/Proxy Media", optimizedFolder = "Transcoded Media/High Quality Media"
     static let renderFolder = "Render Files", analysisFolder = "Analysis Files"
@@ -169,9 +169,9 @@ enum FinalCut {
         return e
     }
 
-    static func library(_ path: String, name: String, place: String, here: Bool) -> Library {
+    static func library(_ path: String, name: String, place: String, here: Bool, added: Bool) -> Library {
         let cache = path + "/.fcpcache", to = type(cache) == S_IFLNK ? (try? FileManager.default.destinationOfSymbolicLink(atPath: cache)) : nil
-        return Library(path: path, name: name, place: place, here: here, open: here && isOpen, outside: to == "." ? nil : to,
+        return Library(path: path, name: name, place: place, here: here, open: here && isOpen, added: added, outside: to == "." ? nil : to,
                        events: here ? eventNames(path).compactMap { event(path, $0) } : [])
     }
 
@@ -224,8 +224,10 @@ enum FinalCut {
 
 extension API {
     func finalCutRequest(_ what: String, _ body: [String: Any]) throws -> String {
-        guard let path = body["path"] as? String, let f = foundView().first(where: { $0.kind == "finalcut" && $0.path == path }) else { throw AppError("This library is not in Backup Manager's lists any more.") }
-        if what.isEmpty { return try JSON.string(FinalCut.library(f.path, name: f.name, place: f.place, here: f.here)) }
+        guard let path = body["path"] as? String, let f = foundView().first(where: { $0.kind == "finalcut" && $0.path == path }) else { throw AppError("This library is not in Catalogs any more.") }
+        if what == "remove" { return try removeFinalCut(f.added ?? "") }
+        if what.isEmpty, f.here, let id = f.added { refreshFinalCut(id) }
+        if what.isEmpty { return try JSON.string(FinalCut.library(f.path, name: f.name, place: f.place, here: f.here, added: f.added != nil)) }
         guard f.here else { throw AppError("\(f.name) can't be reached now (\(f.place)).") }
         switch what {
         case "reveal":

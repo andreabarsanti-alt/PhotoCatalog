@@ -111,7 +111,7 @@ extension API {
             }
         case "copy":
             try free()
-            let list = rows.compactMap { r in (r.library != nil ? cat.sources[Catalog.split(r.item.id).0].map { ($0, r.photo) } : cat.photo(r.item.id)).map { (r.item.id, $0.0, $0.1) } }
+            let list = rows.compactMap { r in (r.library != nil ? cat.sourceOrLibrary(Catalog.split(r.item.id).0).map { ($0, r.photo) } : cat.photo(r.item.id)).map { (r.item.id, $0.0, $0.1) } }
             unlock()
             guard let dest = choose("Choose the folder to copy \(photos(list.count)) into (by date: YYYY/MM/DD)", "Copy Here", true, [], true) else { return #"{"cancelled":true}"# }
             try free()

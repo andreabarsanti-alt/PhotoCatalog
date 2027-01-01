@@ -35,7 +35,7 @@ Requires macOS 13 or later; runs on Apple silicon and Intel Macs (universal).
   from Finder. A folder inside one can be left out.
 - **Lightroom's previews**: a Lightroom catalog's page shows what its previews and helper files take, and moves them to the Trash (Lightroom
   closed). The previews stay while a photo of the catalog can't be found. Smart previews, edit data and backups are only shown.
-- **Final Cut libraries** (`.fcpbundle`) in Backup Manager's lists: click one, its drive connected, to see for each event the
+- **Final Cut libraries** (`.fcpbundle`), those in Backup Manager's lists and those you add (**Add Final Cut library…**): click one, its drive connected, to see for each event the
   missing originals, proxies, optimized media, render and analysis files. Each proxy says **original found** (same name and length, and
   readable), **only copy** or **not sure**. The proxies and optimized files whose original was found, and the render and analysis files
   of events with all their originals, can be moved to the Trash (Final Cut closed). The others always stay. It also
