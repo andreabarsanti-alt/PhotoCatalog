@@ -292,7 +292,7 @@ extension Catalog {
 }
 
 extension API {
-    /// GET explore: what can be searched. POST explore: `filters` (id → value), `catalogs`, `sort`, `offset`, `limit`;
+    /// GET explore: what can be searched. POST explore: `filters` (id → value), `catalogs` ("loose": only those in none), `sort`, `offset`, `limit`, `summary`;
     /// explore/values: what to suggest for a `field`; the others do something with the photos chosen (ExploreActions.swift).
     func exploreRequest(_ method: String, _ what: String, _ body: [String: Any]) throws -> String {
         if method == "GET" {
@@ -301,24 +301,42 @@ extension API {
                              "details": Explore.details.map { ["id": $0.0, "label": $0.1, "kind": Fields.kind($0.0), "suggest": Explore.suggested.contains($0.0)] },
                              "ops": Dictionary(uniqueKeysWithValues: ["number", "date", "flag", "text"].map { k in (k, Explore.ops(k).map { ["id": $0.0, "label": $0.1] }) })])
         }
-        if what == "values" { let x = cat.explore(); return try json(x.values(body["field"] as? String ?? "", tags: exploreTags(x))) }
+        if what == "values" { let x = cat.explore(loose: Self.withLoose(body)); return try json(x.values(body["field"] as? String ?? "", tags: exploreTags(x))) }
         if !what.isEmpty { return try exploreAction(what, body) }
         let offset = max(0, body["offset"] as? Int ?? 0), limit = min(max(1, body["limit"] as? Int ?? 120), 1000)
-        let x = cat.explore(loose: Catalog.all(body["catalogs"] as? [String])), tags = exploreTags(x), found = try exploreFind(x, body, tags)
+        let x = cat.explore(loose: Self.withLoose(body)), tags = exploreTags(x), found = try exploreFind(x, body, tags)
         struct Ref: Encodable { var id: String; var name: String; var library: String? }
         struct Hit: Encodable { var photo: ItemView; var place: String; var catalogs: [Ref]; var date: String?; var fileDate: Bool; var tags: [String]; var keywords: [String] }
-        struct Page: Encodable { var total: Int; var photos: [Hit] }
+        struct Page: Encodable { var total: Int; var photos: [Hit]; var summary: Summary? }
         cat.lock.lock(); defer { cat.lock.unlock() }
         return try JSON.string(Page(total: found.count, photos: found.dropFirst(offset).prefix(limit).map { i in
             let r = x.rows[i]
             return Hit(photo: itemView(r.item, others: []), place: Place.label(x.sources[r.source], r.photo), catalogs: r.catalogs.map { Ref(id: $0, name: r.library.map(Lightroom.name) ?? cat.catalogName($0), library: r.library) }, date: r.date, fileDate: r.fileDate,
                        tags: tags[i] ?? [], keywords: r.photo.keywords ?? [])
-        }))
+        }, summary: body["summary"] as? Bool == true ? summary(x, found) : nil))
     }
+
+    /// What was found, in short (for the Assistant): the most common types, years and folders.
+    struct Summary: Encodable { struct Count: Encodable { var name: String; var photos: Int }; var bytes: Int64; var types: [Count]; var years: [Count]; var folders: [Count] }
+    private func summary(_ x: Explore, _ found: [Int]) -> Summary {
+        func top(_ f: (Explore.Row) -> String?) -> [Summary.Count] {
+            found.reduce(into: [String: Int]()) { if let k = f(x.rows[$1]) { $0[k, default: 0] += 1 } }.sorted { ($1.value, $0.key) < ($0.value, $1.key) }.prefix(25).map { .init(name: $0.key, photos: $0.value) }
+        }
+        return Summary(bytes: found.reduce(0) { $0 + (x.rows[$1].photo.size ?? 0) }, types: top { Fields.value("type", x.sources[$0.source], $0.photo) ?? "unknown" },
+                       years: top { $0.date.map { String($0.prefix(4)) } ?? "unknown" }, folders: top { $0.item.dir })
+    }
+
+    /// Whether what is asked needs the photos in no catalog in the index.
+    static func withLoose(_ body: [String: Any]) -> Bool { let c = body["catalogs"] as? [String]; return Catalog.all(c) || c?.contains(looseId) == true }
 
     func exploreTags(_ x: Explore) -> [Int: [String]] { cat.lock.lock(); defer { cat.lock.unlock() }; return x.tags(cat) }
 
     func exploreFind(_ x: Explore, _ body: [String: Any], _ tags: [Int: [String]]) throws -> [Int] {
-        try x.find(body["filters"] as? [String: Any] ?? [:], catalogs: body["catalogs"] as? [String] ?? [], sort: body["sort"] as? String ?? "newest", tags: tags)
+        let catalogs = body["catalogs"] as? [String] ?? [], only = catalogs.contains(Self.looseId)
+        let found = try x.find(body["filters"] as? [String: Any] ?? [:], catalogs: only ? [Catalog.everything] : catalogs, sort: body["sort"] as? String ?? "newest", tags: tags)
+        guard only else { return found }
+        // the same photos as the page of Photos in no catalog
+        let ids = Set(looseCatalog(fresh: true).content.items.compactMap { x.row($0.id)?.n })
+        return found.filter(ids.contains)
     }
 }

@@ -369,6 +369,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         if let route = sender.representedObject as? String { webView?.evaluateJavaScript("location.hash = '\(route)'") }
         window?.makeKeyAndOrderFront(nil)
     }
+    @objc func toggleAssistant(_ sender: Any?) { webView?.evaluateJavaScript("window.chat && window.chat.toggle(); 1") }
     @objc func syncData(_ sender: Any?) { webView?.evaluateJavaScript("window.actions && window.actions.sync()") }
 
     func alert(_ title: String, _ text: String) {
@@ -456,6 +457,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
             route("Catalogs", "#/", "1"), route("Explore", "#/explore", "f"), route("Find Duplicates", "#/find", "2"), route("Review", "#/review", "3"),
             route("Clean & Export", "#/clean", "4"), route("Help", "#/help", "?"),
             .separator(),
+            item("Show or Hide the Assistant", #selector(toggleAssistant(_:)), "a", mods: [.command, .shift]),
             item("Reload", #selector(reload(_:)), "r"),
         ])
         sub("Window", [

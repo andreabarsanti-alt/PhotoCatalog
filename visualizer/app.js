@@ -71,13 +71,13 @@ let BAND = true, MODE = "flow", SEQ = { name: "", presets: [], replace: true }, 
 const FLOWS = () => PRESETS.filter(p => !p.presets), SEQS = () => PRESETS.filter(p => p.presets);
 let DRAFT = { action: "prefer_resolution", field: "taken", op: "earliest", value: "", negate: false };
 let EDIT = null;   // the rule being changed in the editor (its index), or null: the editor adds a new one
-function saveFlow() { post("draft", { ...FLOW, signals: [...FILT], video: ONLY_VIDEO, here: ONLY_HERE, drives: ACROSS, catalogs: ONLY_CATS, mode: MODE, seq: SEQ, scope: SCOPE, places: PLACES, fold: FOLD, ckind: CKIND }).catch(() => {}); }
+function saveFlow() { post("draft", { ...FLOW, signals: [...FILT], video: ONLY_VIDEO, here: ONLY_HERE, drives: ACROSS, catalogs: ONLY_CATS, mode: MODE, seq: SEQ, scope: SCOPE, places: PLACES, fold: FOLD, ckind: CKIND, chat: chat.on }).catch(() => {}); }
 async function loadFlow() {
   try {
     const d = await get("draft"); if (!d) return;
     FLOW = { name: d.name || "", steps: d.steps || [], replace: d.replace !== false, finish: d.finish !== false };
     FILT = new Set(d.signals || []); ONLY_VIDEO = !!d.video; ONLY_HERE = !!d.here; ACROSS = !!d.drives; ONLY_CATS = !!d.catalogs;
-    SCOPE = d.scope || []; PLACES = d.places || []; FOLD = { ...FOLD, ...d.fold }; CKIND = d.ckind || "";
+    SCOPE = d.scope || []; PLACES = d.places || []; FOLD = { ...FOLD, ...d.fold }; CKIND = d.ckind || ""; chat.on = !!d.chat;
     MODE = d.mode === "seq" ? "seq" : "flow"; if (d.seq) SEQ = { name: d.seq.name || "", presets: d.seq.presets || [], replace: d.seq.replace !== false };
   } catch (e) { }
 }
@@ -101,7 +101,7 @@ async function load() {
         // after the page: it looks through all the videos
         if (r.here) post("finalcut/outside", { path }).then(o => { if (FC?.path === path) { FCOUT = o; if (route() === "finalcut" && !document.querySelector(".dlg")) render(); } }).catch(() => {}); }
     }
-    if (route() === "explore") { XF = XF || await get("explore"); XQ.catalogs = XQ.catalogs.filter(isScope); XV = {}; await Promise.all([explore(false, true), xSuggest()]); }
+    if (route() === "explore") { XF = XF || await get("explore"); XQ.catalogs = XQ.catalogs.filter(c => c === LOOSE || c === "finalcut" || isScope(c)); XV = {}; await Promise.all([explore(false, true), xSuggest()]); }
     if (route() === "files") {
       const id = filesDrive(), other = FOTHER; if (FD && (FD.id || "") !== id) FD = null;
       const r = id ? await post("file-duplicates/drive", { drive: id, other: FOTHER, limit: FLIMIT }) : { rows: await post("file-duplicates", {}) };
@@ -162,7 +162,8 @@ function header() {
   return `<div class="head"><div class="top">
       <div><h1>PhotoCatalog</h1><div class="sub">This Mac: <b>${esc(S?.machine)}</b> · ${esc(S?.user)} · ${headCounts()}</div></div>
       <div class="sync"><span id="syncline">${syncLine()}</span><button onclick="actions.sync()" ${S?.busy ? "disabled" : ""}>⇅ Sync</button>
-        <button onclick="actions.discardLocal()" ${S?.busy ? "disabled" : ""} title="Drop this Mac's changes not synced and take GitHub's version">Discard this Mac's changes…</button></div>
+        <button onclick="actions.discardLocal()" ${S?.busy ? "disabled" : ""} title="Drop this Mac's changes not synced and take GitHub's version">Discard this Mac's changes…</button>
+        <button onclick="chat.toggle()" title="Ask a language model about your photos (⇧⌘A)">Assistant</button></div>
     </div>
     <div id="syncalert">${syncAlert()}</div>
     ${UPDATE?.newer ? `<div class="job">PhotoCatalog ${esc(UPDATE.latest)} is available (you have ${esc(UPDATE.current)}). <button class="primary" onclick="actions.installUpdate()">Download & Install</button></div>` : ""}
@@ -219,7 +220,7 @@ function tick(l, id, all) {
 const allCats = () => CATS;
 // Explore also looks in the Final Cut libraries: together they are like one more catalog there
 const xCats = () => XF?.finalcut ? [...CATS, { id: "finalcut", name: "Final Cut libraries", kind: "finalcut", photos: XF.finalcut }] : CATS;
-const tickCat = (l, id, cats = CATS) => id === EVERY ? (l.includes(EVERY) ? [] : [EVERY]) : tick(l.includes(EVERY) ? [] : l, id, cats.map(c => c.id));
+const tickCat = (l, id, cats = CATS) => [EVERY, LOOSE].includes(id) ? (l.includes(id) ? [] : [id]) : tick(l.includes(EVERY) || l.includes(LOOSE) ? [] : l, id, cats.map(c => c.id));
 const chosenText = (names, of, what) => names.length === of ? `all ${plural(of, what)}` : !names.length ? `<span class="warnt">none chosen</span>` : `${num(names.length)} of ${plural(of, what)} · ${esc(names.join(", "))}`;
 const fold = (k, title, html) => `<details class="pick" ${FOLD[k] ? "open" : ""} ontoggle="if (FOLD.${k} !== this.open) { FOLD.${k} = this.open; saveFlow(); }"><summary>${title}</summary>${html}</details>`;
 
@@ -236,13 +237,14 @@ function driveBar() {
 // What Duplicates (or Explore) works on: all the catalogs, those chosen, or all photos.
 function scopeBar(chosen = SCOPE, action = "scope", CATS = allCats()) {
   if (!CATS.length) return "";
-  const every = chosen.includes(EVERY); if (every) chosen = [];
-  const on = CATS.filter(c => ticked(chosen, c.id));
+  const every = chosen.includes(EVERY), none = chosen.includes(LOOSE); if (every || none) chosen = [];
+  const on = none ? [] : CATS.filter(c => ticked(chosen, c.id));
   const row = (id, name, sub, checked, part, photos) => `<tr><td><label class="ck"><input type="checkbox" ${checked ? "checked" : ""} data-part="${part ? 1 : 0}" onchange="actions.${action}(${id})"> ${name}</label> ${sub}</td><td class="r num">${photos}</td></tr>`;
-  return fold("cats", `<b>Look in</b>: ${every ? "all photos" : chosenText(on.map(c => c.name), CATS.length, "catalog")}`, `<div class="tw" style="margin-top:8px"><table>
+  return fold("cats", `<b>Look in</b>: ${every ? "all photos" : none ? "photos in no catalog" : chosenText(on.map(c => c.name), CATS.length, "catalog")}`, `<div class="tw" style="margin-top:8px"><table>
     ${row(J(EVERY), "<b>All photos</b>", `<span class="sub">also those in no catalog</span>`, every, false, num(S.stats?.all_photos ?? 0))}
+    ${action === "xScope" ? row(J(LOOSE), "<b>Photos in no catalog</b>", "", none, false, "") : ""}
     ${row("null", "<b>All catalogs</b>", on.length < CATS.length ? `<span class="sub">${num(on.length)} of ${num(CATS.length)} chosen</span>` : "", on.length > 0, on.length > 0 && on.length < CATS.length, "")}
-    ${CATS.map(c => row(J(c.id), esc(c.name), `${kindPill(c)} <span class="sub">${esc(c.place || "")}</span>`, ticked(chosen, c.id), false, num(c.photos))).join("")}</table></div>`);
+    ${CATS.map(c => row(J(c.id), esc(c.name), `${kindPill(c)} <span class="sub">${esc(c.place || "")}</span>`, !none && ticked(chosen, c.id), false, num(c.photos))).join("")}</table></div>`);
 }
 
 // A photo in a grid (Catalogs, Explore). `pick`: chosen by a click ({ on, click }); `date`, `more`: html to show instead of the date taken, and below; `tip`: shown over it.
@@ -1061,6 +1063,8 @@ function helpPage() {
     <p><b>Photos in no catalog.</b> The last of the list, made by PhotoCatalog and always up to date: what no catalog has, to look through by folder like the others. Open a folder to add its photos to a local catalog, copy them to Photos or import them in Lightroom: they then leave it.</p>
     <p><b>Hidden and zipped catalogs.</b> <b>Hide…</b> in a catalog's page leaves it out of Explore, Duplicates (Images), Clean and Export, and its ratings and keywords are not used. Nothing is forgotten: it is under <b>Hidden</b> in Catalogs, where it can be opened or shown again (then run Find duplicates again).
     A zipped Lightroom catalog (.lrcat.zip, or a backup's .zip) can be read too. It starts hidden, is never changed, and doesn't count as the other catalog when photos are taken out of one. Clean says how many files hidden or zipped catalogs also have: those catalogs will list them as missing.</p>
+    <p><b>Assistant.</b> A column on the right (<b>Assistant</b>, at the top, or ⇧⌘A) where you ask in your own words: it searches the catalogs, shows what it finds in Explore, and makes local catalogs, adds to them or tags, each time after you click <b>Do it</b>. It can't move or delete files, or change Lightroom or Photos.
+    It uses Claude through Claude Code on this Mac, within your claude.ai plan and at no extra cost; not signed in, it stops. Its <b>Settings</b> take a local model or another service instead. Names, folders, dates and details of the photos it finds are sent to that service, never the pictures.</p>
     <p><b>Explore.</b> Finds photos in all the catalogs, or those you choose, by name, folder, date, tag, keyword and any other detail (camera, rating, size…), on drives not connected too. The original videos in Final Cut libraries are found too, by name, library, event, date, size and tag (<b>Look in</b> can leave them out). A photo whose capture date is not known is found by its file's date.
     Click photos to choose them, then give them <b>tags</b> (PhotoCatalog's own), a <b>Lightroom</b> keyword or collection, put them in a <b>Photos</b> album or a local catalog, or copy them to a folder. Details of files are read when a folder is added; those of Lightroom and Photos at once.</p>
     <p><b>Backup Manager keeps the files.</b> Its drives and Mac folders are where a local catalog's folders are chosen, connected or not, and where the files of the catalogs are looked up. What PhotoCatalog moves is reported to it. After moving files in Finder, scan there, or Refresh a catalog here.
@@ -1529,4 +1533,4 @@ window.actions = {
   installUpdate: () => act(() => post("update/install"), "Installing… PhotoCatalog restarts by itself."),
 };
 
-Promise.all([get("fields").then(f => { FIELDS = f; }), loadFlow()]).finally(() => { load(); actions.checkUpdate(false); post("fetch").then(load).catch(() => {}); });
+Promise.all([get("fields").then(f => { FIELDS = f; }), loadFlow()]).finally(() => { load(); if (chat.on) chat.open(); actions.checkUpdate(false); post("fetch").then(load).catch(() => {}); });

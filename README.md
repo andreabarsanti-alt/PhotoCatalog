@@ -81,6 +81,16 @@ Choose some of the photos found, or all, and:
 - put them in a **Photos album** (a library must be the System Photo Library then);
 - add them to a **local catalog**, or **copy** them to a folder by date.
 
+### Assistant
+
+A column on the right, shown or hidden with **Assistant** (⇧⌘A), where you ask a language model in your own words: "put all the TIFF files that are in no catalog in a
+local catalog Tif files". It searches the catalogs, shows photos in Explore, makes local catalogs, adds to them and tags. Every change waits for your click; it can't move or delete files, or
+change Lightroom or Photos.
+
+By default it is Claude through [Claude Code](https://claude.com/claude-code), signed in on this Mac with a claude.ai plan: no key and no extra cost, it counts towards the plan's
+limits. It stops if Claude Code is not signed in with a plan, and, as soon as Claude Code reports it, when going on would use paid extra usage. **Settings** in the column takes another Claude model, or instead a
+model on your Mac (such as [Ollama](https://ollama.com), at `http://localhost:11434/v1`) or any other service that takes OpenAI's chat completions; a key for it is kept in the Keychain. What you ask and the names, folders, dates, details and tags found are sent to whoever answers, never the pictures.
+
 ### Duplicates (File)
 
 Photos and videos whose file is more than once on the same physical drive, straight from Backup Manager's lists (its own

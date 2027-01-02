@@ -16,7 +16,7 @@ rm -rf build && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/web"
 lipo -create "$ARM/PhotoCatalog" "$X86/PhotoCatalog" -output "$APP/Contents/MacOS/PhotoCatalog"
 cp app/Info.plist "$APP/Contents/"
 cp app/AppIcon.icns "$APP/Contents/Resources/"
-cp visualizer/index.html visualizer/app.js "$APP/Contents/Resources/web/"
+cp visualizer/index.html visualizer/app.js visualizer/assistant.js visualizer/assistant-tools.js "$APP/Contents/Resources/web/"
 
 # Ad-hoc signature: enough to run locally; another Mac needs "Open Anyway" once.
 codesign --force --deep -s - "$APP"

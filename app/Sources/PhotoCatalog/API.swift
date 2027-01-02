@@ -221,6 +221,7 @@ final class API: @unchecked Sendable {
         case ("POST", "finalcut"): return try finalCutRequest(parts.dropFirst().first ?? "", body)
         case ("POST", "catalog"): return try catalogRequest(parts.dropFirst().first ?? "", body)
         case (_, "explore"): return try exploreRequest(method, parts.dropFirst().first ?? "", body)
+        case (_, "assistant"): return try Assistant.request(method, parts.dropFirst().first ?? "", body)
         case ("GET", "job"): return try JSON.string(jobView())
         case ("POST", "job"): // cancel
             jobLock.lock(); job?.lock.lock(); job?.cancelled = true; job?.lock.unlock(); jobLock.unlock()
