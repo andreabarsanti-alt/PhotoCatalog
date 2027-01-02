@@ -63,7 +63,9 @@ Requires macOS 13 or later; runs on Apple silicon and Intel Macs (universal).
   are not used. Nothing is forgotten; it is under **Hidden**, to open or show again (then run Find duplicates again).
 - **Zipped Lightroom catalogs** (`Name.lrcat.zip`, or the `.zip` of a Lightroom backup) can be read without unzipping them. They
   start hidden and are never changed.
-- **Are all photos in a catalog?** The folders in none, to add to a local catalog, copy to Photos or import in Lightroom.
+- **Photos in no catalog** is the last of the list, made by PhotoCatalog and always up to date: open it to look through the photos that no catalog has,
+  by folder like in any other. Choose a folder to add its photos to a local catalog, copy them to Photos or import them in Lightroom; they then leave it.
+- **Are all photos in a catalog?** How many are in one, in none and in several.
 
 ### Explore
 

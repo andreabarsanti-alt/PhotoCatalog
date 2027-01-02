@@ -292,7 +292,7 @@ final class Content {
     func count(_ s: Status) -> Int { items.reduce(0) { $0 + ($1.status == s ? 1 : 0) } }
     var multi: Int { items.reduce(0) { $0 + ($1.others.isEmpty || $1.leaving ? 0 : 1) } }
 
-    fileprivate func finish(library: Bool) {
+    func finish(library: Bool) {
         let by = Dictionary(grouping: items) { $0.dir }
         own = by.mapValues(\.count)
         items = by.keys.sorted().flatMap { by[$0]!.sorted { $0.name < $1.name } }

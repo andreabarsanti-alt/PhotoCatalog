@@ -211,7 +211,7 @@ extension API {
 
     func catalogRequest(_ what: String, _ body: [String: Any]) throws -> String {
         let id = body["id"] as? String ?? ""
-        func content() throws -> Content { guard let c = cat.content(id) else { throw AppError("Unknown catalog.") }; return c }
+        func content() throws -> Content { if id == Self.looseId { return looseCatalog().content }; guard let c = cat.content(id) else { throw AppError("Unknown catalog.") }; return c }
         switch what {
         case "new":
             let name = (body["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -241,10 +241,10 @@ extension API {
             git.commit("Remove the local catalog \(l.name)")
         case "open":
             cat.lock.lock(); defer { cat.lock.unlock() }
-            let c = try content()
+            let c = id == Self.looseId ? looseCatalog(fresh: true).content : try content()
             struct Unlisted: Encodable { var dir: String; var photos: Int }
             struct Open: Encodable { var row: CatalogRow; var folders: [FolderRow]?; var single: Int; var missing: [MissingRow]; var unlisted: [Unlisted]; var left: Int; var only: Int; var takeOut: String }
-            guard let row = catalogRows().first(where: { $0.id == id }) else { throw AppError("Unknown catalog.") }
+            guard let row = id == Self.looseId ? looseRow(c) : catalogRows().first(where: { $0.id == id }) else { throw AppError("Unknown catalog.") }
             var folders = cat.catalogs[id].map(folderRows)
             if folders != nil {
                 // what was known of a missing folder's photos says where they are now
@@ -263,17 +263,22 @@ extension API {
             cat.lock.lock(); defer { cat.lock.unlock() }
             let c = try content(), dir = body["dir"] as? String ?? ""
             struct Dir: Encodable { var dir: String; var name: String; var photos: Int; var folders: Int }
-            return try JSON.string(c.children(dir).map { Dir(dir: $0.dir, name: $0.name, photos: c.total[$0.dir] ?? 0, folders: c.kids[$0.dir]?.count ?? 0) })
+            let top = id == Self.looseId && dir.isEmpty
+            let list = c.children(dir).map { Dir(dir: $0.dir, name: top ? looseName($0.dir) : $0.name, photos: c.total[$0.dir] ?? 0, folders: c.kids[$0.dir]?.count ?? 0) }
+            return try JSON.string(top ? list.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending } : list)
+        case "loose": return try looseFolder(body["dir"] as? String ?? "")
         case "photos":
             cat.lock.lock(); defer { cat.lock.unlock() }
             return try photosView(id, content(), body)
         case "include":
-            // a folder of Backup Manager's drives, taken in or left out
+            // a folder of Backup Manager's drives, taken in or left out; `loose`: only what is in no catalog in it
             try free()
             let l = try local(body), dir = body["dir"] as? String ?? "", on = body["on"] as? Bool ?? true
             guard let sid = body["source"] as? String, let s = cat.sources[sid], s.kind == .folder else { throw AppError("Unknown folder.") }
-            if on { try takeIn(s, dir) }
-            try cat.updateCatalog(l.id) { c in var m = c.marks(sid); m.set(dir, on); c.set(sid, m) }
+            let dirs = on && body["loose"] as? Bool == true ? looseCatalog(fresh: true).folders(cat, sid, dir).map(\.dir) : [dir]
+            guard !dirs.isEmpty else { throw AppError("Nothing in no catalog there any more.") }
+            if on { for d in dirs { try takeIn(s, d) } }
+            try cat.updateCatalog(l.id) { c in var m = c.marks(sid); for d in dirs { m.set(d, on) }; c.set(sid, m) }
             if !on { try letGo(sid) }
             git.commit("\(l.name): \(on ? "take in" : "leave out") \(s.name)\(dir.isEmpty ? "" : "/" + dir)")
         case "add-folder":

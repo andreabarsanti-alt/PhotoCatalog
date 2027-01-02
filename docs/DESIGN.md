@@ -32,6 +32,7 @@
 | `Formula.swift` | formula rules: a JavaScript expression (JavaScriptCore) per photo; fields read through a proxy, so a photo lacking a field the formula uses stays undecided |
 | `Actions.swift` | moving discards (never a file another folder source keeps; marked first in the Lightroom catalogs that list them), Photos album, export |
 | `Coverage.swift` | photos in no catalog, pictures in several; Add to Photos |
+| `Loose.swift` | "Photos in no catalog" opened like a catalog |
 | `Sync.swift` | Sync, by hand and automatic |
 | `Git.swift`, `Update.swift`, `System.swift` | as in RunLog (local commits, releases, helpers); `Machine` = this Mac's name |
 
@@ -86,6 +87,10 @@ what is known and decided of its photos, but nothing is done with them; groups l
 - **Taking out**: Lightroom collection or Photos album `Lightroom.takeOut`; the entry gets `leaving` and counts as out. Reading
   the Lightroom catalog sets it again from the collection; for Photos it stays until the photo is gone or the user takes it back.
 - **Only in this catalog** (`onlyHere`): in no other one, as the file or as a copy in the groups; those being taken out are left out.
+- **Photos in no catalog** (`LooseCatalog`, id `loose`) is a `Content` made from `Coverage`'s `loose`; nothing is stored. Only `catalog/open`, `folders`, `photos` and
+  `loose` (the folder open, and what can be done with it) know the id: it is not in `catalogIds`, nor a scope (that is All photos). `open` makes it again, since decisions
+  and groups count and don't change `version`. Its folders are `<source>/<folder>`, as two Macs may have the same paths. What is done with a folder takes only what is in no
+  catalog in it (`LooseCatalog.folders`; `loose` in `catalog/include`).
 - `Content` is cached until `Catalog.version` or the connected drives change.
 
 ### Hidden catalogs
@@ -309,7 +314,7 @@ when its copy is there.
 A catalog may list a folder at a place where it no longer is (moved), or at a place that still has it while a folder
 source holds a copy. `Lightroom.namesakes` matches a folder source's subfolder whose photos no catalog lists by path
 with a catalog folder of the same name holding the same file names (at least 80% of the subfolder's, or 80% of the
-catalog folder's when 10 or more). The Catalogs tab (In no catalog) offers **It's a copy** (stored in the source's
+catalog folder's when 10 or more). The page of Photos in no catalog offers **It's a copy** (stored in the source's
 `copies`; those photos count as catalogued, nothing is written to the catalog) and **Lightroom's folder moved here**
 (`lightroom-move` with `new`: the catalog folder is repointed, after a backup).
 

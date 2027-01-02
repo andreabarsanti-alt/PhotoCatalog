@@ -26,6 +26,7 @@ final class API: @unchecked Sendable {
     var fileOtherCache: [String: (stamp: String, groups: [FileDuplicates.Group])] = [:]
     var fileDupListed: (version: Int, files: [String: String])?
     var fileDupUse: (version: Int, use: FileDuplicates.LightroomUse)?
+    var looseKept: LooseCatalog?    // Loose.swift
     private var photoCounted = (version: -1, n: (catalogs: 0, all: 0))
 
     /// `bm`: Backup Manager's data folder (its drives and folders are followed; `now`: before anything else).
@@ -391,8 +392,7 @@ final class API: @unchecked Sendable {
         case ("POST", "add-to-photos"):
             guard let sid = body["source"] as? String, let s = cat.sources[sid], s.kind == .folder else { throw AppError("Unknown folder source.") }
             guard Place.sourceHere(s) else { throw AppError("\(s.name) is on \(Place.label(s, nil)): do this there.") }
-            let dirs = (body["dirs"] as? [String]).map(Set.init)
-            let ids = (coverage().loose.first { $0.source == sid }?.folders ?? []).filter { dirs == nil || dirs!.contains($0.dir) }.flatMap(\.ids)
+            let ids = looseCatalog(fresh: true).folders(cat, sid, body["dir"] as? String ?? "").flatMap(\.ids)
             let album = ((body["album"] as? String) ?? "").trimmingCharacters(in: .whitespaces)
             let a = album.isEmpty ? "Added by PhotoCatalog" : album
             return try start("Adding photos of \(s.name) to Photos", commit: { "Add photos of \(s.name) to Photos: \($0)" }) { [cat] job in
@@ -403,9 +403,8 @@ final class API: @unchecked Sendable {
             // clipboard, shown in Finder (drag them onto Lightroom), Lightroom opened (on the catalog chosen)
             guard let sid = body["source"] as? String, let s = cat.sources[sid], s.kind == .folder else { throw AppError("Unknown folder source.") }
             guard Place.sourceHere(s) else { throw AppError("\(s.name) is on \(Place.label(s, nil)): do this there.") }
-            let dirs = (body["dirs"] as? [String]).map(Set.init)
-            let chosen = (coverage().loose.first { $0.source == sid }?.folders ?? []).filter { dirs == nil || dirs!.contains($0.dir) }
-            guard !chosen.isEmpty else { throw AppError("No folder chosen.") }
+            let chosen = looseCatalog(fresh: true).folders(cat, sid, body["dir"] as? String ?? "")
+            guard !chosen.isEmpty else { throw AppError("Nothing in no catalog there any more.") }
             let paths = chosen.map { f -> String in let d = Marks.ownParent(f.dir) ?? f.dir; return d.isEmpty ? s.path : (s.path as NSString).appendingPathComponent(d) }
             let lrcat = (body["catalog"] as? String).flatMap { cat.sources[$0] }.flatMap { $0.kind == .lightroom && !$0.isZip && Place.sourceHere($0) ? $0 : nil }
             let r = try runCommand("/usr/bin/open", ["-a", "Adobe Lightroom Classic"] + (lrcat.map { [$0.path] } ?? []))
